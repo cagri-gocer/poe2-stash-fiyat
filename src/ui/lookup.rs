@@ -48,6 +48,9 @@ struct Draft {
 const PAUSE: f64 = 0.8;
 /// Height of the listings: the same whether they are loading, missing or many.
 const LISTINGS: f32 = 264.0;
+/// Height of a line of the search, and of the rule between the two kinds.
+const LINE_HIGH: f32 = 25.0;
+const GAP: f32 = 7.0;
 /// Width of a box for a number.
 const BOX: f32 = 56.0;
 
@@ -114,6 +117,25 @@ impl Draft {
             (self.rows, self.options) = before;
         }
     }
+}
+
+/// Whether the site did not answer because it was asked too often.
+fn limit(error: &str) -> bool {
+    error.contains("hız sınırı") || error.contains("limit")
+}
+
+/// The most that fits into `room` without a line cut in half. `own`: for every line, whether it is one
+/// of the item's own numbers, which stand apart from its modifiers.
+fn whole_lines(own: impl Iterator<Item = bool>, room: f32) -> f32 {
+    let (mut sum, mut last) = (0.0, None);
+    for own in own {
+        let gap = if last.replace(own).is_some_and(|l| l != own) { GAP } else { 0.0 };
+        if sum + gap + LINE_HIGH > room {
+            break;
+        }
+        sum += gap + LINE_HIGH;
+    }
+    sum
 }
 
 /// How many modifiers a listing would need if it could have one fewer.
@@ -242,7 +264,7 @@ impl hud::Panel for Lookup {
         let mut search = presets(ui, w, &c, x);
         search |= self.filters(ui, w, &c);
         // The trial has no site to ask, so there is always room.
-        let alone = !c.busy && (w.app.may_search_alone() || actions::trial());
+        let alone = !c.busy && if actions::trial() { !c.error.as_deref().is_some_and(limit) } else { w.app.may_search_alone() };
         let (go, sure) = self.options(ui, &c, alone);
         search |= go;
         if let Some(x) = &mut self.draft {
@@ -253,7 +275,19 @@ impl hud::Panel for Lookup {
                 x.take_back();
                 search = true;
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, &c, doing, Some(&mut self.why)));
+            let wrong = check::problem(&x.rows).is_some();
+            let waits = x.edited() && !c.busy;
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if wrong {
+                    text(ui, page::over_max(), 13.0, BAD);
+                } else if waits && alone {
+                    text(ui, t("Değişiklikler toplanıyor, birazdan aranacak", "Collecting your changes, the search starts in a moment"), 13.0, MOLTEN);
+                } else if waits {
+                    text(ui, t("Site sınırına az kaldı: hazır olunca Ara'ya bas", "Near the site's limit: press Search when ready"), 13.0, AMBER);
+                } else {
+                    state(ui, &c, doing, Some(&mut self.why));
+                }
+            });
         }
         if let Some(x) = &mut self.draft {
             search |= columns_head(ui, &c, x, rates);
@@ -264,8 +298,12 @@ impl hud::Panel for Lookup {
         let now = ui.input(|i| i.time);
         let typing = ui.ctx().wants_keyboard_input();
         let Some(x) = &mut self.draft else { return };
+        // What is half typed may be on its way to more modifiers.
+        if !typing {
+            check::tidy(&x.rows, &mut x.options);
+        }
         x.watch(now, typing);
-        if c.busy {
+        if c.busy || check::problem(&x.rows).is_some() {
             return;
         }
         let wait = x.due(now);
@@ -276,6 +314,8 @@ impl hud::Panel for Lookup {
         } else if let (Some(s), false) = (wait, typing) {
             // Without room for a search the button is lit, and it is looked again now and then.
             ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if alone { s + 0.02 } else { s.max(3.0) }));
+        } else if !alone {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
         }
     }
 }
@@ -520,19 +560,23 @@ fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
         return false;
     }
     let mut chosen = None;
+    let share = w.app.lock().prefs.fiyat_pay;
     chips(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for p in Preset::ALL {
             if p == Preset::Taban && check::kind_of(&c.item).category.is_none() {
                 continue;
             }
-            if pill(ui, p.name(), p == x.options.onayar).on_hover_text(p.about()).clicked() {
+            // Without the base there is nothing left of "Craft base".
+            let on = p == x.options.onayar && (p != Preset::Taban || x.options.taban);
+            let same = page::needless(p, c, share);
+            let r = ui.add_enabled_ui(!same, |ui| pill(ui, p.name(), on)).inner;
+            if r.on_hover_text(page::about(p, c)).on_disabled_hover_text(page::needless_why()).clicked() {
                 chosen = Some(p);
             }
         }
     });
     let Some(p) = chosen else { return false };
-    let share = w.app.lock().prefs.fiyat_pay;
     let (rows, options) = check::apply(&c.item, &c.first, p, share);
     // How things are sold has nothing to do with the item.
     let old = std::mem::replace(&mut x.options, options);
@@ -581,18 +625,22 @@ impl Lookup {
         if !x.rows.is_empty() {
             search |= numbers(ui, c.id, &mut x.rows);
             let before = x.undo.as_ref().map(|u| &u.0 .0);
-            ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(if self.adding.trim().len() < 2 { 286.0 } else { 160.0 }).show(ui, |ui| {
+            let own = x.rows.iter().filter(|r| own_number(&r.id).is_none()).map(|r| r.id.starts_with("alan:"));
+            let high = whole_lines(own, if self.adding.trim().len() < 2 { 286.0 } else { 160.0 });
+            // The bar has its place whether there is one or not.
+            let wide = ui.available_width() - 10.0;
+            ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(high).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut group = None;
                 for (n, r) in x.rows.iter_mut().enumerate().filter(|(_, r)| own_number(&r.id).is_none()) {
                     // The item's own numbers stand apart from its modifiers.
                     let own = r.id.starts_with("alan:");
                     if group.replace(own).is_some_and(|g| g != own) {
-                        let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
+                        let (at, _) = ui.allocate_exact_size(vec2(wide, GAP), Sense::hover());
                         ui.painter().hline(at.x_range(), at.center().y, Stroke::new(1.0_f32, AXIS));
                     }
                     let was = before.and_then(|b| b.iter().find(|b| b.id == r.id)).and_then(|b| b.min).filter(|m| r.min != Some(*m));
-                    search |= line(ui, (c.id, n), r, was, &mut drop, n);
+                    search |= line(ui, wide, (c.id, n), r, was, &mut drop, n);
                 }
             });
         }
@@ -687,7 +735,13 @@ impl Lookup {
                 let first = c.link.is_none();
                 let label = if first && c.listings.is_empty() { t("İlanları getir", "Show listings") } else if edited { t("Ara", "Search") } else { t("Yenile", "Refresh") };
                 let lit = first || edited && !c.busy && (!alone || ui.ctx().wants_keyboard_input());
-                let r = ui.add_enabled_ui(!c.busy, |ui| if lit { main_btn(ui, label) } else { btn(ui, label) }).inner;
+                // The same question again has to wait for the site, and one nothing can answer is not asked.
+                let resting = !first && !edited && !alone;
+                let ready = !c.busy && !resting && check::problem(&x.rows).is_none();
+                let mut r = ui.add_enabled_ui(ready, |ui| if lit { main_btn(ui, label) } else { btn(ui, label) }).inner;
+                if resting && !c.busy {
+                    r = r.on_disabled_hover_text(t("Site sınırı doldu, birazdan yeniden açılır", "The site's limit is reached, this opens again in a moment"));
+                }
                 sure = r.clicked();
             });
         });
@@ -869,9 +923,9 @@ const ADDED: &str = "eklenen";
 
 /// One line of the search: pressing it anywhere but in its numbers puts it in or takes it out.
 /// `was`: its least value before the search was loosened.
-fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
+fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
     let bounded = r.value.is_some() || r.kind == ADDED && r.text.contains('#');
-    let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 10.0, 25.0), Sense::click());
+    let (at, resp) = ui.allocate_exact_size(vec2(wide, LINE_HIGH), Sense::click());
     name(ui, &resp, &r.text);
     if !ui.is_rect_visible(at) {
         return false;
@@ -905,6 +959,7 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
     }
     let mut enter = false;
     if bounded {
+        let wrong = check::problem(std::slice::from_ref(r)).is_some();
         let wide = 2.0 * BOX + 5.0;
         right -= wide;
         let spot = Rect::from_min_size(pos2(right, at.top()), vec2(wide, at.height()));
@@ -915,6 +970,12 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
         // An upper limit is rare: only where it can matter is there a word for it.
         let hint = if r.on || over { t("en çok", "max") } else { "" };
         enter |= bound(&mut boxes, ("cok", id), &mut r.max, base, &mut r.on, hint, &format!("{}: {}", t("en çok", "max"), r.text));
+        if wrong {
+            for x in [0.0, BOX + 5.0] {
+                let at = Rect::from_min_size(spot.min + vec2(x, 0.0), vec2(BOX, spot.height()));
+                boxes.painter().rect_stroke(at, 3.0, Stroke::new(1.5_f32, BAD), StrokeKind::Inside);
+            }
+        }
         right -= 8.0;
     }
     let p = ui.painter();
@@ -1292,6 +1353,15 @@ mod tests {
         d.rows[0].on = false;
         d.watch(3.0, false);
         assert!(d.undo.is_none());
+    }
+
+    #[test]
+    fn the_list_ends_with_a_whole_line() {
+        assert_eq!(whole_lines([true, false, false].into_iter(), 286.0), 82.0);
+        assert_eq!(whole_lines([false; 20].into_iter(), 286.0), 275.0);
+        assert_eq!(whole_lines([true; 20].into_iter(), 160.0), 150.0);
+        // A rule that would end the list goes with the line below it.
+        assert_eq!(whole_lines([true, true, false].into_iter(), 60.0), 50.0);
     }
 
     #[test]

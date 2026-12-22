@@ -642,6 +642,24 @@ pub fn centre(ui: &mut egui::Ui, s: String, c: Color32) {
     }
 }
 
+/// What a ready-made search does, and with which switched-off lines it may surprise.
+pub fn about(p: Preset, c: &Check) -> String {
+    let own = c.first.iter().any(|r| r.id.starts_with("alan:") && !r.id.starts_with("alan:type_filters") && r.on);
+    match p {
+        Preset::Birebir if own => tf!("{}\nArmour ve DPS gibi sonuç sayılarına bakmaz: onları zaten modlar ve taban belirler", "{}\nLeaves out totals such as Armour or DPS: the modifiers and the base make them already", p.about()),
+        _ => p.about().into(),
+    }
+}
+
+/// Whether this one would search for just what the quick one does, so pressing it is no use.
+pub fn needless(p: Preset, c: &Check, share: f64) -> bool {
+    p == Preset::Genis && c.options.onayar != p && check::same_as_quick(&c.item, &c.first, p, share)
+}
+
+pub fn needless_why() -> &'static str {
+    t("Bu eşyada Hızlı ile aynı şeyi arar: eksik kalabilecek mod yok", "The same as Quick for this item: there is no modifier to do without")
+}
+
 /// Ready-made searches; the chosen one can be kept for this kind of item.
 fn presets(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
     let now = c.options.onayar;
@@ -654,7 +672,9 @@ fn presets(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
             if p == Preset::Taban && check::kind_of(&c.item).category.is_none() {
                 continue;
             }
-            if pill(ui, p.name(), p == now).on_hover_text(p.about()).clicked() && !c.busy {
+            let same = needless(p, c, share);
+            let r = ui.add_enabled_ui(!same, |ui| pill(ui, p.name(), p == now)).inner;
+            if r.on_hover_text(about(p, c)).on_disabled_hover_text(needless_why()).clicked() && !c.busy {
                 chosen = Some(p);
             }
         }
@@ -683,8 +703,10 @@ fn presets(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
     }
     if let Some(p) = chosen {
         let (rows, options) = check::apply(&c.item, &c.first, p, share);
-        u.app.check_again(rows, options);
-        u.run(Ok(()));
+        if rows != c.rows || options != c.options {
+            u.app.check_again(rows, options);
+            u.run(Ok(()));
+        }
     }
 }
 
@@ -902,11 +924,21 @@ fn conditions(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
             search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, t("Yeniden ara", "Search again"))).inner.clicked();
         });
     });
+    if check::problem(&x.rows).is_some() {
+        text(ui, over_max(), 13.0, BAD);
+        return;
+    }
+    check::tidy(&x.rows, &mut x.options);
     if search && !c.busy {
         let (rows, options) = (x.rows.clone(), x.options.clone());
         u.app.check_again(rows, options);
         u.run(Ok(()));
     }
+}
+
+/// Why a search does not start.
+pub fn over_max() -> &'static str {
+    t("En az, en çoktan büyük: böyle bir ilan olamaz", "Min is above max: nothing can match")
 }
 
 /// A line of the search: its switch, tier and text.
