@@ -1,0 +1,257 @@
+use crate::layout::TabKind;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+const TEMPLATE: &str = include_str!("../config.ornek.toml");
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Source {
+    Karma,
+    Trade,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum View {
+    Hepsi,
+    Tek,
+}
+
+fn report_key() -> String {
+    "F11".into()
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Keys {
+    pub esya_oku: String,
+    pub elle_temizle: String,
+    pub sonraki_sekme: String,
+    pub sekmeleri_yenile: String,
+    pub duzen: String,
+    pub klasor: String,
+    pub kalibre: String,
+    pub goster_gizle: String,
+    pub gosterim_degistir: String,
+    /// Added later, so older config files may lack it.
+    #[serde(default = "report_key")]
+    pub rapor: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub lig: String,
+    pub hesap: String,
+    /// Tab names hidden at first; afterwards the window decides.
+    #[serde(default)]
+    pub gizli_sekmeler: Vec<String>,
+    pub fiyat_kaynagi: Source,
+    pub gosterim: View,
+    pub imlec_ustunde_opaklik: f32,
+    pub esc_gizler: bool,
+    pub tuslar: Keys,
+    #[serde(skip)]
+    pub dir: PathBuf,
+}
+
+impl Config {
+    /// Loads `config.toml` from the working directory, else next to the exe,
+    /// creating it from the template on first run.
+    pub fn load() -> Result<Config> {
+        let cwd = std::env::current_dir()?;
+        let dir = if cwd.join("config.toml").exists() || cwd.join("Cargo.toml").exists() {
+            cwd
+        } else {
+            let exe = std::env::current_exe()?;
+            exe.parent().unwrap_or(Path::new(".")).to_path_buf()
+        };
+        let path = dir.join("config.toml");
+        if !path.exists() {
+            std::fs::write(&path, TEMPLATE).with_context(|| format!("{} yazılamadı", path.display()))?;
+            println!("Ayar dosyası oluşturuldu: {}", path.display());
+        }
+        let text = std::fs::read_to_string(&path)?;
+        let mut cfg: Config = toml::from_str(text.trim_start_matches('\u{feff}'))
+            .with_context(|| format!("{} okunamadı", path.display()))?;
+        std::fs::create_dir_all(dir.join("cache"))?;
+        cfg.dir = dir;
+        Ok(cfg)
+    }
+
+    /// Writes the account name into `config.toml`, leaving the rest of the file as it is.
+    pub fn save_account(&self, name: &str) -> Result<()> {
+        let path = self.dir.join("config.toml");
+        let text = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, with_account(&text, name))?;
+        Ok(())
+    }
+
+    pub fn cache(&self, name: &str) -> PathBuf {
+        self.dir.join("cache").join(name)
+    }
+}
+
+fn with_account(text: &str, name: &str) -> String {
+    let line = format!("hesap = {}", toml::Value::String(name.into()));
+    let mut done = false;
+    let mut lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            if !done && l.trim_start().split('=').next().is_some_and(|k| k.trim() == "hesap") {
+                done = true;
+                return line.clone();
+            }
+            l.to_string()
+        })
+        .collect();
+    if !done {
+        lines.insert(0, line); // before any [section]
+    }
+    lines.join("\n") + "\n"
+}
+
+/// A line written into the game by one key press or click.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Macro {
+    pub ad: String,
+    /// Empty: only a button in the window.
+    pub tus: String,
+    /// Written into the search box instead of the chat.
+    #[serde(default)]
+    pub arama: bool,
+    /// `{son}` stands for the last player who whispered.
+    pub metin: String,
+}
+
+/// Tells the user once a market price passes a limit.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Alarm {
+    /// Name and category as in the market list.
+    pub ad: String,
+    pub tur: String,
+    /// Above the limit; otherwise below it.
+    pub ustune: bool,
+    pub sinir: f64,
+    /// "divine", "exalted" or "chaos".
+    pub birim: String,
+    /// Unix time it went off; it stays quiet afterwards.
+    #[serde(default)]
+    pub caldi: Option<u64>,
+}
+
+/// Where the strip with the running map sits over the game.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Strip {
+    Kapali,
+    Sol,
+    Orta,
+    Sag,
+}
+
+fn macros() -> Vec<Macro> {
+    let m = |ad: &str, tus: &str, metin: &str| Macro { ad: ad.into(), tus: tus.into(), arama: false, metin: metin.into() };
+    vec![
+        m("Hideout'a dön", "F5", "/hideout"),
+        m("Son yazanı davet et", "", "/invite {son}"),
+        m("Son yazana teşekkür", "", "@{son} thanks, have fun!"),
+        m("Karakter ekranı", "", "/exit"),
+        m("Rahatsız etmeyin", "", "/dnd"),
+    ]
+}
+
+/// Choices made in the window, kept between runs.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Prefs {
+    /// Keep the window above the game.
+    pub ustte: bool,
+    pub kisayollar: bool,
+    pub esc_gizler: bool,
+    pub gosterim: View,
+    pub gizli: Vec<String>,
+    /// Layout set by hand per tab: kind and whether it sits in a folder.
+    pub duzen: BTreeMap<String, (TabKind, bool)>,
+    /// Shortcuts for the price check, the macros and the window; independent of `kisayollar`.
+    pub oyun_tuslari: bool,
+    pub tus_fiyat: String,
+    pub tus_pencere: String,
+    /// Opens the item under the cursor on poe2db.
+    pub tus_wiki: String,
+    /// Searches the open stash for more of the item under the cursor.
+    pub tus_bul: String,
+    pub makrolar: Vec<Macro>,
+    /// Show a card over the game when someone wants to buy something.
+    pub ticaret_uyari: bool,
+    pub alarmlar: Vec<Alarm>,
+    pub serit: Strip,
+    /// Last known place of the game's log.
+    pub gunluk: Option<String>,
+}
+
+impl Prefs {
+    /// The config file gives the first values; what was chosen in the window wins.
+    pub fn load(cfg: &Config) -> Prefs {
+        let first = Prefs {
+            ustte: true,
+            kisayollar: false,
+            esc_gizler: cfg.esc_gizler,
+            gosterim: cfg.gosterim,
+            gizli: cfg.gizli_sekmeler.clone(),
+            duzen: BTreeMap::new(),
+            oyun_tuslari: true,
+            tus_fiyat: "Ctrl+D".into(),
+            tus_pencere: "Ctrl+Shift+D".into(),
+            tus_wiki: "Ctrl+Shift+W".into(),
+            tus_bul: "Ctrl+Shift+F".into(),
+            makrolar: macros(),
+            ticaret_uyari: true,
+            alarmlar: vec![],
+            serit: Strip::Kapali,
+            gunluk: None,
+        };
+        let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+        match (serde_json::to_value(&first), saved) {
+            (Ok(serde_json::Value::Object(mut all)), Some(serde_json::Value::Object(saved))) => {
+                all.extend(saved);
+                serde_json::from_value(all.into()).unwrap_or(first)
+            }
+            _ => first,
+        }
+    }
+
+    pub fn save(&self, cfg: &Config) {
+        let write = || anyhow::Ok(std::fs::write(cfg.cache("pencere.json"), serde_json::to_vec_pretty(self)?)?);
+        if let Err(e) = write() {
+            eprintln!("Pencere ayarları kaydedilemedi: {e}");
+        }
+    }
+
+    pub fn hides(&self, tab: &str) -> bool {
+        self.gizli.iter().any(|h| h.trim().eq_ignore_ascii_case(tab.trim()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_is_written_in_place() {
+        let t = with_account(TEMPLATE, "Ada \"x\"#12");
+        let c: Config = toml::from_str(&t).unwrap();
+        assert_eq!(c.hesap, "Ada \"x\"#12");
+        assert_eq!(t.lines().count(), TEMPLATE.lines().count());
+        assert!(with_account("[tuslar]\na = 1\n", "A#1").starts_with("hesap"));
+    }
+
+    #[test]
+    fn shipped_template_is_valid() {
+        let c: Config = toml::from_str(TEMPLATE).unwrap();
+        assert_eq!((c.lig.as_str(), c.hesap.as_str()), ("auto", ""));
+        assert!(crate::window::parse_key(&c.tuslar.kalibre).is_ok());
+    }
+}

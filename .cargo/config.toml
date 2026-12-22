@@ -1,0 +1,3 @@
+# C çalışma kitaplığı exe'ye gömülür; başka bilgisayarda ek kurulum gerekmez.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

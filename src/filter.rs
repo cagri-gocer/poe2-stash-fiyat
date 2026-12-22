@@ -1,0 +1,473 @@
+//! Loot filtresi: hangi kuralın eşyayı yakaladığını bulur, piyasa değerine göre denetler ve
+//! dosyanın başına kendi bölümünü yazar. Filtrenin geri kalanına dokunulmaz.
+
+use crate::data;
+use crate::item::{Item, Rarity};
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+#[derive(Debug, Clone, PartialEq)]
+struct Condition {
+    key: String,
+    op: String,
+    values: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Block {
+    show: bool,
+    line: usize,
+    /// Comment behind Show/Hide, usually the filter author's name for the rule.
+    pub note: String,
+    conditions: Vec<Condition>,
+    actions: Vec<(String, Vec<String>)>,
+    goes_on: bool,
+}
+
+/// What a filter can know about something lying on the ground.
+#[derive(Debug, Clone, Default)]
+pub struct Drop {
+    pub class: String,
+    pub base: String,
+    /// 0 normal, 1 magic, 2 rare, 3 unique
+    pub rarity: usize,
+    pub stack: f64,
+    pub ilvl: f64,
+    pub area: f64,
+    pub quality: f64,
+    pub sockets: f64,
+    pub gem_level: f64,
+    pub size: (f64, f64),
+    pub corrupted: bool,
+    pub identified: bool,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Verdict {
+    pub shown: bool,
+    /// Line of the deciding rule; `None` if no rule matched and the game shows it plainly.
+    pub line: Option<usize>,
+    pub note: String,
+    pub style: BTreeMap<String, String>,
+    /// Which of our own levels decided, if any.
+    pub own: Option<Level>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Level {
+    Vurgula,
+    Goster,
+    Gizle,
+}
+
+const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
+const BEGIN: &str = "#==== STASH FIYAT BASLANGIC ====";
+const END: &str = "#==== STASH FIYAT BITIS ====";
+
+fn words(s: &str) -> (Vec<String>, String) {
+    let (mut out, mut rest) = (Vec::new(), s.trim());
+    while !rest.is_empty() {
+        if let Some(r) = rest.strip_prefix('#') {
+            return (out, r.trim().to_string());
+        }
+        let (word, tail) = if let Some(r) = rest.strip_prefix('"') {
+            r.split_once('"').unwrap_or((r, ""))
+        } else {
+            let end = rest.find(|c: char| c.is_whitespace() || c == '#').unwrap_or(rest.len());
+            rest.split_at(end)
+        };
+        out.push(word.to_string());
+        rest = tail.trim_start();
+    }
+    (out, String::new())
+}
+
+pub fn parse(text: &str) -> Vec<Block> {
+    let mut blocks: Vec<Block> = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let (mut w, note) = words(line);
+        if w.is_empty() {
+            continue;
+        }
+        let key = w.remove(0);
+        match key.as_str() {
+            "Show" | "Hide" | "Minimal" => {
+                blocks.push(Block { show: key != "Hide", line: n + 1, note, conditions: vec![], actions: vec![], goes_on: false });
+                continue;
+            }
+            _ => {}
+        }
+        let Some(b) = blocks.last_mut() else { continue };
+        let action = ["Set", "Play", "Custom", "Disable", "Enable", "Minimap", "AlwaysShow"].iter().any(|p| key.starts_with(p));
+        if key == "Continue" {
+            b.goes_on = true;
+        } else if action {
+            b.actions.push((key, w));
+        } else {
+            let op = w.first().filter(|o| matches!(o.as_str(), "=" | "==" | "!" | "!=" | "<" | ">" | "<=" | ">=")).cloned();
+            if op.is_some() {
+                w.remove(0);
+            }
+            b.conditions.push(Condition { key, op: op.unwrap_or_default(), values: w });
+        }
+    }
+    blocks
+}
+
+fn compare(op: &str, have: f64, want: f64) -> bool {
+    match op {
+        "<" => have < want,
+        ">" => have > want,
+        "<=" => have <= want,
+        ">=" => have >= want,
+        "!" | "!=" => have != want,
+        _ => have == want,
+    }
+}
+
+impl Condition {
+    /// Conditions about things we cannot know count as not met.
+    fn met(&self, d: &Drop) -> bool {
+        let negated = matches!(self.op.as_str(), "!" | "!=");
+        let text = |have: &str| {
+            let have = have.to_lowercase();
+            let hit = self.values.iter().map(|v| v.to_lowercase()).any(|v| if self.op == "==" { have == v } else { have.contains(&v) });
+            hit != negated
+        };
+        let number = |have: f64| {
+            let mut wanted = self.values.iter().filter_map(|v| v.parse::<f64>().ok());
+            if negated { wanted.all(|w| have != w) } else { wanted.any(|w| compare(&self.op, have, w)) }
+        };
+        let flag = |have: bool| self.values.first().is_none_or(|v| v.eq_ignore_ascii_case("true")) == have;
+        match self.key.as_str() {
+            "Class" => text(&d.class),
+            "BaseType" => text(&d.base),
+            "Rarity" => {
+                let mut ranks = self.values.iter().filter_map(|v| RARITIES.iter().position(|r| v.eq_ignore_ascii_case(r)));
+                if negated { ranks.all(|r| d.rarity != r) } else { ranks.any(|r| compare(&self.op, d.rarity as f64, r as f64)) }
+            }
+            "ItemLevel" => number(d.ilvl),
+            "AreaLevel" => number(d.area),
+            "StackSize" => number(d.stack),
+            "Quality" => number(d.quality),
+            "Sockets" => number(d.sockets),
+            "GemLevel" => number(d.gem_level),
+            "Width" => number(d.size.0),
+            "Height" => number(d.size.1),
+            "WaystoneTier" => match d.base.split_once("(Tier ").and_then(|(_, r)| r.trim_end_matches(')').parse().ok()) {
+                Some(t) => number(t),
+                None => false,
+            },
+            "UnidentifiedItemTier" => number(0.0),
+            "Corrupted" => flag(d.corrupted),
+            "Identified" => flag(d.identified),
+            "Mirrored" | "TwiceCorrupted" | "AnyEnchantment" | "Replica" | "IsVaalUnique" | "HasVaalUniqueMod" => flag(false),
+            _ => false,
+        }
+    }
+}
+
+pub fn judge(blocks: &[Block], d: &Drop) -> Verdict {
+    let mut v = Verdict { shown: true, line: None, note: String::new(), style: BTreeMap::new(), own: None };
+    for b in blocks {
+        if !b.conditions.iter().all(|c| c.met(d)) {
+            continue;
+        }
+        for (k, w) in &b.actions {
+            v.style.insert(k.clone(), w.join(" "));
+        }
+        (v.shown, v.line, v.note) = (b.show, Some(b.line), b.note.clone());
+        v.own = [("vurgula", Level::Vurgula), ("goster", Level::Goster), ("gizle", Level::Gizle)]
+            .into_iter()
+            .find(|(n, _)| b.note.strip_prefix("Stash Fiyat: ") == Some(n))
+            .map(|(_, l)| l);
+        if !b.goes_on {
+            break;
+        }
+    }
+    v
+}
+
+impl Drop {
+    /// Something of this base lying in an endgame map.
+    pub fn of_base(base: &str, unique: bool) -> Drop {
+        let b = data::base(base);
+        let gem_level = base.split_once("(Level ").and_then(|(_, r)| r.trim_end_matches(')').parse().ok()).unwrap_or(0.0);
+        Drop {
+            class: b.and_then(|b| data::class_name(b.class)).unwrap_or("").into(),
+            base: base.into(),
+            rarity: if unique { 3 } else { 0 },
+            stack: 1.0,
+            ilvl: 80.0,
+            area: 80.0,
+            gem_level,
+            size: b.map_or((1.0, 1.0), |b| (b.w as f64, b.h as f64)),
+            ..Drop::default()
+        }
+    }
+
+    pub fn of_item(i: &Item) -> Drop {
+        let plain = Drop::of_base(&i.base, i.rarity == Rarity::Unique);
+        Drop {
+            class: if i.class.is_empty() { plain.class.clone() } else { i.class.clone() },
+            rarity: match i.rarity {
+                Rarity::Magic => 1,
+                Rarity::Rare => 2,
+                Rarity::Unique => 3,
+                _ => 0,
+            },
+            stack: i.stack as f64,
+            ilvl: if i.item_level > 0 { i.item_level as f64 } else { plain.ilvl },
+            quality: i.number("Quality").unwrap_or(0.0),
+            sockets: i.prop("Sockets").map_or(0.0, |s| s.split_whitespace().filter(|p| *p == "S").count() as f64),
+            corrupted: i.corrupted,
+            identified: i.identified && !matches!(i.rarity, Rarity::Normal | Rarity::Currency),
+            ..plain
+        }
+    }
+}
+
+/// Our rules: base type to level.
+pub type Rules = BTreeMap<String, Level>;
+
+fn own_section(text: &str) -> Option<(usize, usize)> {
+    let from = text.find(BEGIN)?;
+    let end = from + text[from..].find(END)? + END.len();
+    let rest = &text[end..];
+    let newline = if rest.starts_with("\r\n") { 2 } else { rest.starts_with('\n') as usize };
+    Some((from, end + newline))
+}
+
+pub fn own_rules(text: &str) -> Rules {
+    let Some((a, b)) = own_section(text) else { return Rules::new() };
+    let mut out = Rules::new();
+    for b in parse(&text[a..b]) {
+        let level = match b.note.strip_prefix("Stash Fiyat: ") {
+            Some("vurgula") => Level::Vurgula,
+            Some("goster") => Level::Goster,
+            _ => Level::Gizle,
+        };
+        out.extend(b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| c.values.iter().map(|v| (v.clone(), level))));
+    }
+    out
+}
+
+/// The file with our section replaced; an empty rule set removes the section.
+pub fn with_rules(text: &str, rules: &Rules) -> String {
+    let rest = match own_section(text) {
+        Some((a, b)) => format!("{}{}", &text[..a], &text[b..]),
+        None => text.to_string(),
+    };
+    if rules.is_empty() {
+        return rest;
+    }
+    let nl = if rest.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut lines = vec![BEGIN.to_string(), "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil.".into()];
+    for (level, word, name, style) in [
+        (Level::Vurgula, "Show", "vurgula", &["SetFontSize 45", "SetTextColor 20 16 8 255", "SetBackgroundColor 240 200 90 255", "SetBorderColor 255 255 255 255", "PlayAlertSound 1 300", "PlayEffect Yellow", "MinimapIcon 0 Yellow Star"][..]),
+        (Level::Goster, "Show", "goster", &["SetFontSize 40", "SetTextColor 245 235 200 255", "SetBackgroundColor 40 34 20 255", "SetBorderColor 200 170 90 255"][..]),
+        (Level::Gizle, "Hide", "gizle", &[][..]),
+    ] {
+        let names: Vec<String> = rules.iter().filter(|(_, l)| **l == level).map(|(b, _)| format!("\"{b}\"")).collect();
+        if names.is_empty() {
+            continue;
+        }
+        lines.push(format!("{word} # Stash Fiyat: {name}"));
+        lines.push(format!("\tBaseType == {}", names.join(" ")));
+        lines.extend(style.iter().map(|s| format!("\t{s}")));
+    }
+    lines.push(END.into());
+    // A byte order mark has to stay the first thing in the file.
+    let (mark, rest) = match rest.strip_prefix('\u{feff}') {
+        Some(r) => ("\u{feff}", r),
+        None => ("", rest.as_str()),
+    };
+    format!("{mark}{}{nl}{rest}", lines.join(nl))
+}
+
+/// One filter file the game can load.
+#[derive(Clone, Debug, Serialize)]
+pub struct FilterFile {
+    pub name: String,
+    /// Followed on the site; the game overwrites it, so it is only read.
+    pub online: bool,
+    pub active: bool,
+    #[serde(skip)]
+    pub path: PathBuf,
+}
+
+pub fn files(folder: &Path) -> Vec<FilterFile> {
+    let active = std::fs::read_to_string(folder.join("poe2_production_Config.ini"))
+        .ok()
+        .and_then(|t| t.lines().find_map(|l| l.strip_prefix("item_filter=").map(|v| v.trim().to_string())))
+        .unwrap_or_default();
+    let list = |dir: PathBuf| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file());
+    let mut out: Vec<FilterFile> = list(folder.to_path_buf())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("filter")))
+        .map(|p| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            FilterFile { active: name == active, name, online: false, path: p }
+        })
+        .collect();
+    out.extend(list(folder.join("OnlineFilters")).filter_map(|p| {
+        let id = p.file_name()?.to_string_lossy().into_owned();
+        let head = String::from_utf8_lossy(&std::fs::read(&p).ok()?.into_iter().take(400).collect::<Vec<u8>>()).into_owned();
+        let name = head.lines().find_map(|l| l.strip_prefix("#name:")).map_or(id.clone(), |n| n.trim().to_string());
+        Some(FilterFile { active: id == active, name, online: true, path: p })
+    }));
+    out.sort_by_key(|f| (!f.active, f.online, f.name.to_lowercase()));
+    out
+}
+
+pub fn read(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).with_context(|| format!("{} okunamadı", path.display()))?;
+    String::from_utf8(bytes).ok().context("filtre dosyasının kodlaması tanınmadı (UTF-8 değil)")
+}
+
+/// Copies kept of a file: name and when each was made, newest first.
+pub fn backups(path: &Path, folder: &Path) -> Vec<(String, u64)> {
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned() + "-";
+    let mut out: Vec<(String, u64)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            let at = n.strip_prefix(&stem)?.strip_suffix(".filter")?.parse().ok()?;
+            Some((n, at))
+        })
+        .collect();
+    out.sort_by_key(|b| std::cmp::Reverse(b.1));
+    out
+}
+
+/// Puts a kept copy back in place of the file, keeping the file as it was among the copies.
+pub fn restore(path: &Path, folder: &Path, name: &str) -> Result<()> {
+    let list = backups(path, folder);
+    let Some((name, _)) = list.iter().find(|b| b.0 == name) else { bail!("bu yedek bulunamadı") };
+    let (old, now) = (std::fs::read(folder.join(name))?, std::fs::read(path)?);
+    if !list.iter().any(|b| std::fs::read(folder.join(&b.0)).is_ok_and(|b| b == now)) {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        std::fs::write(folder.join(format!("{stem}-{}.filter", crate::app::unix_now())), &now)?;
+    }
+    replace(path, &old)
+}
+
+/// Swaps the content in one step, so the game never sees half a file.
+fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let part = path.with_extension("filter-yeni");
+    std::fs::write(&part, bytes)?;
+    std::fs::rename(&part, path).with_context(|| format!("{} yazılamadı", path.display()))
+}
+
+/// Writes the rules after saving a copy of the file as it was.
+pub fn save(path: &Path, rules: &Rules, backups: &Path) -> Result<()> {
+    if rules.keys().any(|b| b.is_empty() || b.contains(['"', '\n', '\r'])) {
+        bail!("eşya adı geçersiz");
+    }
+    let old = read(path)?;
+    let new = with_rules(&old, rules);
+    if new == old {
+        return Ok(());
+    }
+    // What the author wrote must come out unchanged.
+    if with_rules(&new, &Rules::new()) != with_rules(&old, &Rules::new()) {
+        bail!("filtre güvenle değiştirilemedi, dosyaya dokunulmadı");
+    }
+    std::fs::create_dir_all(backups)?;
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+    // Our own edits need no copies of each other, only the file as someone else left it.
+    let untouched = with_rules(&old, &Rules::new());
+    let known = std::fs::read_dir(backups)?.flatten().any(|e| {
+        e.file_name().to_string_lossy().starts_with(stem.as_ref()) && std::fs::read(e.path()).is_ok_and(|b| b == untouched.as_bytes())
+    });
+    if !known {
+        std::fs::write(backups.join(format!("{stem}-{}.filter", crate::app::unix_now())), untouched.as_bytes())?;
+    }
+    replace(path, new.as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const F: &str = "# baslik\r\nShow # $type->currency\r\n\tClass == \"Stackable Currency\"\r\n\tBaseType == \"Divine Orb\" \"Mirror of Kalandra\"\r\n\tSetFontSize 45\r\n\r\nHide\r\n\tBaseType \"Orb of\"\r\n\tStackSize < 3\r\n\r\nShow\r\n\tRarity >= Rare\r\n\tItemLevel >= 80\r\n\tSetFontSize 30\r\n\tContinue\r\nHide\r\n\tRarity Rare\r\n\tWidth 2\r\n";
+
+    #[test]
+    fn an_earlier_copy_can_be_put_back() {
+        let dir = std::env::temp_dir().join(format!("stash-fiyat-geri-{}", std::process::id()));
+        let (file, kept) = (dir.join("a.filter"), dir.join("yedek"));
+        std::fs::create_dir_all(&kept).unwrap();
+        std::fs::write(&file, F).unwrap();
+        // A file whose name only starts the same is not a copy of this one.
+        std::fs::write(kept.join("a-b-5.filter"), "x").unwrap();
+        save(&file, &Rules::from([("Divine Orb".to_string(), Level::Gizle)]), &kept).unwrap();
+        let edited = std::fs::read_to_string(&file).unwrap();
+        assert!(edited != F);
+        let list = backups(&file, &kept);
+        assert_eq!(list.len(), 1);
+        assert!(restore(&file, &kept, "a-b-5.filter").is_err() && restore(&file, &kept, "..\\a.filter").is_err());
+        std::fs::rename(kept.join(&list[0].0), kept.join("a-7.filter")).unwrap();
+        restore(&file, &kept, "a-7.filter").unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), F);
+        // The state before going back is kept as well.
+        let list = backups(&file, &kept);
+        assert_eq!((list.len(), list[1].1), (2, 7));
+        restore(&file, &kept, &list[0].0).unwrap();
+        assert_eq!((std::fs::read_to_string(&file).unwrap(), backups(&file, &kept).len()), (edited, 2));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_deciding_rule() {
+        let b = parse(F);
+        assert_eq!(b.len(), 4);
+        let v = judge(&b, &Drop::of_base("Divine Orb", false));
+        assert_eq!((v.shown, v.line, v.note.as_str()), (true, Some(2), "$type->currency"));
+        assert!(!judge(&b, &Drop::of_base("Orb of Alchemy", false)).shown);
+        assert!(judge(&b, &Drop { stack: 5.0, ..Drop::of_base("Orb of Alchemy", false) }).line.is_none());
+        let ring = Drop { rarity: 2, ..Drop::of_base("Iron Ring", false) };
+        let v = judge(&b, &ring);
+        assert_eq!((v.shown, v.style["SetFontSize"].as_str()), (true, "30"));
+        assert!(!judge(&b, &Drop { size: (2.0, 3.0), ..ring }).shown);
+        assert_eq!(Drop::of_base("Divine Orb", false).class, "Stackable Currency");
+    }
+
+    #[test]
+    fn own_section_comes_and_goes_without_touching_the_rest() {
+        let rules = Rules::from([("Orb of Alchemy".into(), Level::Vurgula), ("Divine Orb".into(), Level::Gizle), ("Chaos Orb".into(), Level::Goster)]);
+        let t = with_rules(F, &rules);
+        assert_eq!(own_rules(&t), rules);
+        let b = parse(&t);
+        let v = judge(&b, &Drop::of_base("Orb of Alchemy", false));
+        assert_eq!((v.shown, v.own), (true, Some(Level::Vurgula)));
+        assert!(!judge(&b, &Drop::of_base("Divine Orb", false)).shown);
+        assert!(!t.replace("\r\n", "").contains('\n'));
+        assert_eq!(with_rules(&with_rules(&t, &rules), &Rules::new()), F);
+        let marked = with_rules(&format!("\u{feff}{F}"), &rules);
+        assert!(marked.starts_with('\u{feff}') && marked.matches('\u{feff}').count() == 1);
+        assert_eq!(with_rules(&marked, &Rules::new()), format!("\u{feff}{F}"));
+    }
+
+    #[test]
+    fn saving_keeps_the_original() {
+        let dir = std::env::temp_dir().join(format!("stash-fiyat-filtre-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, copies) = (dir.join("a.filter"), dir.join("yedek"));
+        std::fs::write(&file, F).unwrap();
+        let mut rules = Rules::from([("Chaos Orb".into(), Level::Gizle)]);
+        save(&file, &rules, &copies).unwrap();
+        rules.insert("Divine Orb".into(), Level::Goster);
+        save(&file, &rules, &copies).unwrap();
+        assert_eq!(own_rules(&read(&file).unwrap()), rules);
+        let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().flatten().collect();
+        assert_eq!((kept.len(), std::fs::read_to_string(kept[0].path()).unwrap().as_str()), (1, F));
+        assert!(save(&file, &Rules::from([("a\"b".into(), Level::Gizle)]), &copies).is_err());
+        save(&file, &Rules::new(), &copies).unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), F);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

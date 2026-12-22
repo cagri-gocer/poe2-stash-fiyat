@@ -1,0 +1,311 @@
+//! Statik veri: eşya boyutları/sınıfları ve trade sitesinin stat tablosu.
+
+use crate::item::Mod;
+use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+pub struct Base {
+    pub w: u32,
+    pub h: u32,
+    pub class: &'static str,
+}
+
+fn bases() -> &'static HashMap<&'static str, Base> {
+    static B: OnceLock<HashMap<&'static str, Base>> = OnceLock::new();
+    B.get_or_init(|| {
+        include_str!("../data/bases.tsv")
+            .lines()
+            .filter_map(|l| {
+                let mut f = l.trim_end().split('\t');
+                let name = f.next()?;
+                Some((name, Base { w: f.next()?.parse().ok()?, h: f.next()?.parse().ok()?, class: f.next()? }))
+            })
+            .collect()
+    })
+}
+
+pub fn base(name: &str) -> Option<&'static Base> {
+    bases().get(name)
+}
+
+/// Longest known base name contained as whole words in a magic item's full name.
+pub fn find_base_in(full: &str) -> Option<&'static str> {
+    let words: Vec<&str> = full.split(' ').collect();
+    for len in (1..=words.len()).rev() {
+        for start in 0..=words.len() - len {
+            if let Some((k, _)) = bases().get_key_value(words[start..start + len].join(" ").as_str()) {
+                return Some(k);
+            }
+        }
+    }
+    None
+}
+
+/// Name the game prints for a class id ("TowerShield" -> "Tower Shields").
+pub fn class_name(id: &str) -> Option<&'static str> {
+    tables().classes.get(id).map(String::as_str)
+}
+
+/// Areas, modifiers and search tokens, prepared by `stash-fiyat veri`.
+const GAME: &str = include_str!("../data/oyun.json");
+
+/// Modifiers of one kind, best tier first.
+#[derive(serde::Deserialize)]
+pub struct Family {
+    /// "p" prefix, "s" suffix.
+    pub k: String,
+    /// 1 if only desecration gives it.
+    #[serde(default)]
+    pub d: u8,
+    /// Words the game files it under.
+    pub g: Vec<String>,
+    /// Name, item level it needs and text.
+    pub t: Vec<(String, u32, String)>,
+}
+
+/// A modifier and the shortest text that finds it in the game's search.
+#[derive(serde::Deserialize)]
+pub struct Token {
+    pub k: String,
+    pub t: String,
+    pub r: String,
+}
+
+/// The game's own data as the pages use it.
+#[derive(serde::Deserialize)]
+pub struct Tables {
+    /// Name the game prints by class id.
+    classes: HashMap<String, String>,
+    /// Name, act, level and kind (as in `Area`) by code.
+    pub areas: std::collections::BTreeMap<String, (String, u32, u32, String)>,
+    pub links: HashMap<String, Vec<String>>,
+    pub families: Vec<Family>,
+    /// Item kinds and their families.
+    pub groups: std::collections::BTreeMap<String, Vec<usize>>,
+    pub regex: HashMap<String, Vec<Token>>,
+}
+
+pub fn tables() -> &'static Tables {
+    static T: OnceLock<Tables> = OnceLock::new();
+    T.get_or_init(|| serde_json::from_str(GAME).expect("data/oyun.json"))
+}
+
+pub struct Area {
+    pub name: &'static str,
+    /// h: hideout, t: town, c: campaign, m: map, o: other
+    pub kind: char,
+}
+
+pub fn area(code: &str) -> Option<Area> {
+    let (name, _, _, kind) = tables().areas.get(code)?;
+    Some(Area { name, kind: kind.chars().next()? })
+}
+
+/// Trade site category for a game item class; `None` means "search by base type".
+pub fn trade_category(class: &str) -> Option<&'static str> {
+    Some(match class {
+        "Two Hand Sword" => "weapon.twosword",
+        "One Hand Sword" => "weapon.onesword",
+        "Two Hand Axe" => "weapon.twoaxe",
+        "One Hand Axe" => "weapon.oneaxe",
+        "Two Hand Mace" => "weapon.twomace",
+        "One Hand Mace" => "weapon.onemace",
+        "Dagger" => "weapon.dagger",
+        "Claw" => "weapon.claw",
+        "Spear" => "weapon.spear",
+        "Flail" => "weapon.flail",
+        "Warstaff" => "weapon.warstaff",
+        "Talisman" => "weapon.talisman",
+        "Bow" => "weapon.bow",
+        "Crossbow" => "weapon.crossbow",
+        "Wand" => "weapon.wand",
+        "Sceptre" => "weapon.sceptre",
+        "Staff" => "weapon.staff",
+        "TrapTool" => "weapon.trap",
+        "Helmet" => "armour.helmet",
+        "Body Armour" => "armour.chest",
+        "Gloves" => "armour.gloves",
+        "Boots" => "armour.boots",
+        "Quiver" => "armour.quiver",
+        "TowerShield" => "armour.towershield",
+        "Targe" => "armour.targe",
+        "CrestShield" => "armour.crestshield",
+        "Buckler" => "armour.buckler",
+        "Focus" => "armour.focus",
+        "Ring" => "accessory.ring",
+        "Amulet" => "accessory.amulet",
+        "Belt" => "accessory.belt",
+        "Jewel" => "jewel",
+        _ => return None,
+    })
+}
+
+/// "[Resistances|Cold Resistance]" -> "Cold Resistance", "[Physical]" -> "Physical".
+pub fn strip_markup(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(open) = rest.find('[') {
+        let Some(len) = rest[open..].find(']') else { break };
+        out.push_str(&rest[..open]);
+        let inner = &rest[open + 1..open + len];
+        out.push_str(inner.rsplit('|').next().unwrap_or(inner));
+        rest = &rest[open + len + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn parse_number(s: &str) -> f64 {
+    // A separator followed by exactly three final digits groups thousands; else it is decimal.
+    let grouped = s
+        .rfind(['.', ','])
+        .is_some_and(|p| s.len() - p - 1 == 3 && !s.starts_with("0"));
+    let cleaned: String = if grouped {
+        s.chars().filter(char::is_ascii_digit).collect()
+    } else {
+        s.replace(',', ".")
+    };
+    cleaned.parse().unwrap_or(0.0)
+}
+
+/// Replaces numbers with '#', returning the lowercase template and the values.
+pub fn template(text: &str) -> (String, Vec<f64>) {
+    let chars: Vec<char> = text.chars().collect();
+    let (mut out, mut vals, mut i) = (String::new(), Vec::new(), 0);
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied().unwrap_or(' ');
+        let signed = matches!(c, '+' | '-') && (next.is_ascii_digit() || next == '#');
+        let word_before = i > 0 && chars[i - 1].is_alphanumeric();
+        if signed && !word_before && next == '#' {
+            i += 1; // "+#" and "#" are the same stat
+            continue;
+        }
+        if c.is_ascii_digit() || (signed && !word_before) {
+            let neg = c == '-';
+            let mut j = if signed { i + 1 } else { i };
+            let start = j;
+            while j < chars.len()
+                && (chars[j].is_ascii_digit()
+                    || (matches!(chars[j], '.' | ',') && chars.get(j + 1).is_some_and(char::is_ascii_digit)))
+            {
+                j += 1;
+            }
+            let v = parse_number(&chars[start..j].iter().collect::<String>());
+            vals.push(if neg { -v } else { v });
+            out.push('#');
+            i = j;
+            continue;
+        }
+        out.extend(c.to_lowercase());
+        i += 1;
+    }
+    (out.trim().to_string(), vals)
+}
+
+struct Stat {
+    id: String,
+    local: bool,
+    /// Number of real '#' placeholders; zero means the stat takes no value.
+    slots: usize,
+}
+
+/// Lookup from mod text to trade stat id.
+pub struct Stats(HashMap<String, Vec<Stat>>);
+
+#[derive(Debug, PartialEq)]
+pub struct StatFilter {
+    pub id: String,
+    pub value: Option<f64>,
+}
+
+impl Stats {
+    pub fn from_json(v: &Value) -> Stats {
+        let mut map: HashMap<String, Vec<Stat>> = HashMap::new();
+        for group in v["result"].as_array().into_iter().flatten() {
+            for e in group["entries"].as_array().into_iter().flatten() {
+                let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) else { continue };
+                let clean = strip_markup(text);
+                let bare = clean.strip_suffix(" (Local)");
+                let body = bare.unwrap_or(&clean);
+                let kind = id.split('.').next().unwrap_or("");
+                map.entry(format!("{kind}:{}", template(body).0)).or_default().push(Stat {
+                    id: id.to_string(),
+                    local: bare.is_some(),
+                    slots: body.matches('#').count(),
+                });
+            }
+        }
+        Stats(map)
+    }
+
+    /// Resolves a mod; `local` prefers the weapon/armour-local variant of a stat.
+    pub fn resolve(&self, m: &Mod, local: bool) -> Option<StatFilter> {
+        let (tpl, vals) = template(&strip_markup(&m.text));
+        let mean = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+        if let Some(id) = &m.stat_id {
+            return Some(StatFilter { id: id.clone(), value: mean(&vals) });
+        }
+        let flipped = if tpl.contains("reduced") {
+            tpl.replace("reduced", "increased")
+        } else {
+            tpl.replace("increased", "reduced")
+        };
+        let kinds = if m.kind == "explicit" { vec!["explicit"] } else { vec![m.kind.as_str(), "explicit"] };
+        for (t, sign) in [(&tpl, 1.0), (&flipped, -1.0)] {
+            for kind in &kinds {
+                if let Some(list) = self.0.get(&format!("{kind}:{t}")) {
+                    let s = list.iter().find(|s| s.local == local).unwrap_or(&list[0]);
+                    let value = if s.slots == 0 { None } else { mean(&vals).map(|v| v * sign) };
+                    return Some(StatFilter { id: s.id.clone(), value });
+                }
+            }
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn m(text: &str) -> Mod {
+        Mod { kind: "explicit".into(), text: text.into(), ..Mod::default() }
+    }
+
+    #[test]
+    fn templates() {
+        assert_eq!(template("+35% to Fire Resistance"), ("#% to fire resistance".into(), vec![35.0]));
+        assert_eq!(template("Adds 3 to 7 Cold Damage").1, vec![3.0, 7.0]);
+        assert_eq!(template("Leeches 5,41% of Damage").1, vec![5.41]);
+        assert_eq!(template("+1.234 to Armour").1, vec![1234.0]);
+        assert_eq!(template("-12% to Chaos Resistance").1, vec![-12.0]);
+        assert_eq!(strip_markup("+9 to [Intelligence|Int] and [Life]"), "+9 to Int and Life");
+    }
+
+    #[test]
+    fn stat_lookup() {
+        let s = Stats::from_json(&json!({"result":[{"entries":[
+            {"id":"explicit.a","text":"#% to [Resistances|Fire Resistance]"},
+            {"id":"explicit.loc","text":"# to Armour (Local)"},
+            {"id":"explicit.glob","text":"# to Armour"},
+            {"id":"explicit.red","text":"#% reduced Flask Charges used"},
+            {"id":"explicit.flag","text":"Cannot be Frozen"}
+        ]}]}));
+        assert_eq!(s.resolve(&m("+35% to Fire Resistance"), false), Some(StatFilter { id: "explicit.a".into(), value: Some(35.0) }));
+        assert_eq!(s.resolve(&m("+50 to Armour"), true).unwrap().id, "explicit.loc");
+        assert_eq!(s.resolve(&m("+50 to Armour"), false).unwrap().id, "explicit.glob");
+        assert_eq!(s.resolve(&m("10% increased Flask Charges used"), false).unwrap().value, Some(-10.0));
+        assert_eq!(s.resolve(&m("Cannot be Frozen"), false).unwrap().value, None);
+        assert!(s.resolve(&m("Some flavour text"), false).is_none());
+    }
+
+    #[test]
+    fn base_table() {
+        let b = base("Iron Ring").unwrap();
+        assert_eq!((b.w, b.h, trade_category(b.class)), (1, 1, Some("accessory.ring")));
+        assert_eq!(find_base_in("Runner's Padded Leggings of the Seal"), Some("Padded Leggings"));
+    }
+}

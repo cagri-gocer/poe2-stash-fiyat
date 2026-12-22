@@ -1,0 +1,546 @@
+//! Tek eşyaya fiyat bakma: eşyanın özelliklerinden düzenlenebilir bir arama kurar,
+//! benzer ilanları getirir.
+
+use crate::app::unix_now;
+use crate::data::{self, Stats};
+use crate::filter::Verdict;
+use crate::item::{self, Item, Rarity};
+use crate::net::Net;
+use crate::price::{self, Market, Price};
+use crate::render::Rates;
+use anyhow::Result;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+/// One line of the search the user can switch on or off and give bounds.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Row {
+    /// Trade stat id, or "alan:grup/ad" for a filter that is not a modifier.
+    pub id: String,
+    pub text: String,
+    /// "toplam", "ozellik", "explicit", "implicit" ...
+    pub kind: String,
+    pub tier: Option<String>,
+    pub roll: Option<f64>,
+    pub value: Option<f64>,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub on: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Options {
+    /// Trade site sale status: "securable" (instant), "available", "online", "any".
+    pub durum: String,
+    /// Same base type only, rather than the whole class.
+    pub taban: bool,
+    /// How many of the chosen lines a listing has to match; `None` means all.
+    pub en_az: Option<usize>,
+    /// "" does not matter, "evet", "hayir".
+    pub corrupted: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilterNote {
+    pub dosya: String,
+    pub online: bool,
+    pub sonuc: Verdict,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Listing {
+    pub amount: f64,
+    pub currency: String,
+    pub divine: Option<f64>,
+    pub seller: String,
+    pub online: bool,
+    /// Instant buyout, no whisper needed.
+    pub instant: bool,
+    /// Seconds since it was listed.
+    pub age: Option<u64>,
+    pub ilvl: u32,
+    pub corrupted: bool,
+    pub props: Vec<(String, String)>,
+    pub mods: Vec<(String, Option<String>)>,
+    pub whisper: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Check {
+    pub id: u64,
+    pub at: u64,
+    pub item: Item,
+    pub rows: Vec<Row>,
+    pub options: Options,
+    /// Price of the exact thing from the market snapshot (currency, uniques).
+    pub market: Option<Price>,
+    pub estimate: Option<Price>,
+    pub listings: Vec<Listing>,
+    pub total: u64,
+    /// Address of this search on the trade site.
+    pub link: Option<String>,
+    /// Modifiers of a waystone, tablet or relic the user does not want to meet.
+    pub warnings: Vec<String>,
+    /// Whether the user has listed any such modifiers for this kind of item.
+    pub watched: bool,
+    /// What the loot filter chosen in the game does with it.
+    pub filter: Option<FilterNote>,
+    pub busy: bool,
+    pub error: Option<String>,
+    /// The search was loosened by itself to find something.
+    pub loosened: bool,
+}
+
+fn round(v: f64) -> f64 {
+    if v.abs() >= 20.0 { v.floor() } else { (v * 100.0).round() / 100.0 }
+}
+
+/// Modifiers that hardly move a price.
+const JUNK: [&str; 16] = [
+    "light radius", "attribute requirements", "accuracy rating", "stun threshold", "stun buildup", "thorns",
+    "life regeneration per second", "life per enemy", "mana per enemy", "freeze buildup", "ailment threshold",
+    "stun recovery", "armour break", "bleeding on you", "poison on you", "freeze duration on you",
+];
+
+/// Whether the modifier only feeds a number the item already shows (damage, armour).
+fn feeds_property(text: &str, weapon: bool, armour: bool) -> bool {
+    let t = text.to_lowercase();
+    let damage = (t.starts_with("adds ") && t.contains(" damage") && !t.contains("to attacks"))
+        || t.ends_with("increased physical damage")
+        || t.ends_with("increased attack speed");
+    let defence = ["armour", "evasion rating", "energy shield"].iter().any(|d| t.contains(d))
+        && (t.starts_with('+') || t.contains("% increased"))
+        && !["recharge", "recovery", "per ", "faster", "gained", "elemental damage"].iter().any(|x| t.contains(x));
+    (weapon && damage) || (armour && defence)
+}
+
+pub struct Kind {
+    pub category: Option<&'static str>,
+    pub weapon: bool,
+    pub armour: bool,
+}
+
+pub fn kind_of(item: &Item) -> Kind {
+    let category = data::trade_category(data::base(&item.base).map_or("", |b| b.class));
+    let is = |p: &str| category.is_some_and(|c| c.starts_with(p));
+    Kind { category, weapon: is("weapon"), armour: is("armour") && category != Some("armour.quiver") }
+}
+
+fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
+    Row {
+        id: format!("alan:{group}/{name}"),
+        text: text.into(),
+        kind: "ozellik".into(),
+        tier: None,
+        roll: None,
+        value: Some(round(value)),
+        min: Some(round(value * 0.9)),
+        max: None,
+        on,
+    }
+}
+
+pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
+    let k = kind_of(item);
+    let modded = item.priced_by_mods();
+    let mut out = Vec::new();
+    // The site compares equipment as if it had 20% quality.
+    let quality = 1.2 / (1.0 + item.number("Quality").unwrap_or(0.0).min(20.0) / 100.0);
+
+    if k.weapon {
+        if let Some([phys, ele, chaos]) = item.dps() {
+            let phys = phys * quality;
+            let all = phys + ele + chaos;
+            let main = modded && all > 0.0;
+            out.push(field("equipment_filters", "dps", "Toplam DPS", all, main && phys > 0.25 * all && ele + chaos > 0.25 * all));
+            if phys > 0.0 {
+                out.push(field("equipment_filters", "pdps", "Fiziksel DPS", phys, main && ele + chaos <= 0.25 * all));
+            }
+            if ele > 0.0 {
+                out.push(field("equipment_filters", "edps", "Elemental DPS", ele, main && phys <= 0.25 * all));
+            }
+        }
+        for (name, key, text) in [("Critical Hit Chance", "crit", "Kritik şansı"), ("Attacks per Second", "aps", "Saniyede saldırı")] {
+            if let Some(v) = item.number(name) {
+                out.push(field("equipment_filters", key, text, v, false));
+            }
+        }
+    }
+    if k.armour {
+        let defences = [("Energy Shield", "es", "Energy Shield"), ("Evasion Rating", "ev", "Evasion"), ("Armour", "ar", "Armour"), ("Runic Ward", "ward", "Runic Ward")];
+        let has: Vec<_> = defences.iter().filter_map(|(n, f, t)| Some((item.number(n)?, *f, *t))).collect();
+        for (v, f, t) in has {
+            out.push(field("equipment_filters", f, t, v * quality, modded));
+        }
+        if let Some(v) = item.number("Block chance") {
+            out.push(field("equipment_filters", "block", "Block şansı", v, false));
+        }
+    }
+    if let Some(v) = item.number("Spirit") {
+        out.push(field("equipment_filters", "spirit", "Spirit", v, modded));
+    }
+    let sockets = item.prop("Sockets").map_or(0, |s| s.split_whitespace().filter(|p| *p == "S").count());
+    if sockets > 0 {
+        out.push(Row { min: Some(sockets as f64), ..field("equipment_filters", "rune_sockets", "Rune yuvası", sockets as f64, false) });
+    }
+    for (name, key, text) in [
+        ("Item Rarity", "map_iir", "Item Rarity"),
+        ("Pack Size", "map_packsize", "Pack Size"),
+        ("Monster Rarity", "map_rare_monsters", "Monster Rarity"),
+        ("Waystone Drop Chance", "map_bonus", "Waystone Drop Chance"),
+    ] {
+        if let Some(v) = item.number(name) {
+            out.push(field("map_filters", key, text, v, false));
+        }
+    }
+    if let Some(l) = item.gem_level.filter(|_| item.rarity == Rarity::Gem) {
+        out.push(Row { min: Some(l as f64), ..field("misc_filters", "gem_level", "Gem seviyesi", l as f64, true) });
+    }
+    if item.item_level > 0 && k.category.is_some() {
+        let v = item.item_level as f64;
+        out.push(Row { min: Some(v), ..field("type_filters", "ilvl", "Eşya seviyesi", v, item.rarity == Rarity::Normal && v >= 75.0) });
+    }
+
+    // Sums the way players compare gear: one line for all resistances, one for life.
+    let (mut res, mut res_lines, mut life, mut life_lines) = (0.0, 0, 0.0, 0);
+    for m in item.mods.iter().filter(|m| m.kind != "rune") {
+        let (t, v) = data::template(&m.text);
+        let v = v.first().copied().unwrap_or(0.0);
+        match t.as_str() {
+            "#% to fire resistance" | "#% to cold resistance" | "#% to lightning resistance" => (res, res_lines) = (res + v, res_lines + 1),
+            "#% to all elemental resistances" => (res, res_lines) = (res + 3.0 * v, res_lines + 1),
+            "# to maximum life" => (life, life_lines) = (life + v, life_lines + 1),
+            _ if t.starts_with("#% to fire and ") || t.starts_with("#% to cold and ") || t.starts_with("#% to lightning and ") => {
+                let elements = ["fire", "cold", "lightning"].iter().filter(|e| t.contains(*e)).count() as f64;
+                (res, res_lines) = (res + elements * v, res_lines + 1);
+            }
+            _ => {}
+        }
+    }
+    let sum = |id: &str, text: &str, v: f64| Row {
+        id: format!("pseudo.{id}"),
+        text: text.into(),
+        kind: "toplam".into(),
+        tier: None,
+        roll: None,
+        value: Some(v),
+        min: Some(round(v * 0.9)),
+        max: None,
+        on: item.rarity == Rarity::Rare,
+    };
+    if modded && res > 0.0 {
+        out.push(sum("pseudo_total_elemental_resistance", "Toplam elemental resistance", res));
+    }
+    if modded && life > 0.0 {
+        out.push(sum("pseudo_total_life", "Toplam maximum life", life));
+    }
+
+    for m in &item.mods {
+        let Some(f) = stats.resolve(m, k.weapon || k.armour) else { continue };
+        if out.iter().any(|r| r.id == f.id) {
+            continue;
+        }
+        let low = m.text.to_lowercase();
+        let summed = (res_lines > 0 && low.contains("resistance") && !low.contains("chaos") && !low.contains("maximum") && !low.contains("minion") && !low.contains("penetrat"))
+            || (life_lines > 0 && data::template(&low).0 == "# to maximum life");
+        let weak_tier = m.tier.as_deref().and_then(|t| t[1..].parse::<u32>().ok()).is_some_and(|t| t > 5);
+        let on = modded
+            && !matches!(m.kind.as_str(), "rune" | "implicit" | "enchant" | "augmented")
+            && !(summed && item.rarity == Rarity::Rare)
+            && !feeds_property(&m.text, k.weapon && item.dps().is_some(), k.armour)
+            && !JUNK.iter().any(|j| low.contains(j))
+            && !weak_tier;
+        let whole = f.value.is_some_and(|v| v.abs() <= 10.0 && v.fract() == 0.0);
+        out.push(Row {
+            id: f.id,
+            text: m.text.clone(),
+            kind: m.kind.clone(),
+            tier: m.tier.clone(),
+            roll: m.roll,
+            value: f.value,
+            min: f.value.map(|v| if whole { v } else { round(v - v.abs() * 0.1) }),
+            max: None,
+            on,
+        });
+    }
+    if modded && !out.iter().any(|r| r.on) {
+        // Nothing stood out: the item's own modifiers are all there is to go by.
+        for r in out.iter_mut().filter(|r| r.kind == "explicit" || r.kind == "ozellik" && !r.id.ends_with("ilvl")) {
+            r.on = true;
+        }
+    }
+    out
+}
+
+pub fn options(item: &Item, rows: &[Row]) -> Options {
+    let chosen = rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
+    let equipment = kind_of(item).category.is_some();
+    Options {
+        durum: "securable".into(),
+        taban: !item.priced_by_mods() || !equipment || !rows.iter().any(|r| r.on),
+        en_az: (item.priced_by_mods() && chosen > 4).then(|| chosen - 1),
+        corrupted: if item.corrupted { "" } else if equipment { "hayir" } else { "" }.into(),
+    }
+}
+
+pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
+    let mut groups: [(&str, Value); 4] =
+        [("type_filters", json!({})), ("equipment_filters", json!({})), ("map_filters", json!({})), ("misc_filters", json!({}))];
+    let mut stats = Vec::new();
+    let bounds = |r: &Row| {
+        let mut b = json!({});
+        for (k, v) in [("min", r.min), ("max", r.max)] {
+            if let Some(v) = v {
+                b[k] = json!(v);
+            }
+        }
+        b
+    };
+    for r in rows.iter().filter(|r| r.on) {
+        match r.id.strip_prefix("alan:").and_then(|p| p.split_once('/')) {
+            Some((group, name)) => {
+                if let Some((_, g)) = groups.iter_mut().find(|(n, _)| *n == group) {
+                    g[name] = bounds(r);
+                }
+            }
+            None if r.value.is_none() && r.min.is_none() && r.max.is_none() => stats.push(json!({ "id": r.id })),
+            None => stats.push(json!({ "id": r.id, "value": bounds(r) })),
+        }
+    }
+    let mut q = json!({ "status": { "option": o.durum }, "stats": [{ "type": "and", "filters": [] }] });
+    if !stats.is_empty() {
+        q["stats"] = match o.en_az.filter(|n| *n < stats.len()) {
+            Some(n) => json!([{ "type": "count", "value": { "min": n.max(1) }, "filters": stats }]),
+            None => json!([{ "type": "and", "filters": stats }]),
+        };
+    }
+    let rarity = match item.rarity {
+        Rarity::Unique => Some("unique"),
+        Rarity::Rare => Some("rare"),
+        Rarity::Magic => Some("magic"),
+        Rarity::Normal => Some("normal"),
+        _ => None,
+    };
+    if let Some(r) = rarity {
+        groups[0].1["rarity"] = json!({ "option": r });
+    }
+    if item.rarity == Rarity::Unique && !item.name.is_empty() {
+        q["name"] = json!(item.name);
+        q["type"] = json!(item.base);
+    } else {
+        match kind_of(item).category.filter(|_| !o.taban) {
+            Some(c) => groups[0].1["category"] = json!({ "option": c }),
+            None => q["type"] = json!(item.base),
+        }
+    }
+    if !item.identified {
+        groups[3].1["identified"] = json!({ "option": "false" });
+    }
+    match o.corrupted.as_str() {
+        "evet" => groups[3].1["corrupted"] = json!({ "option": "true" }),
+        "hayir" => groups[3].1["corrupted"] = json!({ "option": "false" }),
+        _ => {}
+    }
+    let mut filters = json!({ "trade_filters": { "filters": { "collapse": { "option": "true" } } } });
+    for (name, g) in groups {
+        if g.as_object().is_some_and(|o| !o.is_empty()) {
+            filters[name] = json!({ "filters": g });
+        }
+    }
+    q["filters"] = filters;
+    json!({ "query": q, "sort": { "price": "asc" } })
+}
+
+/// "2026-12-21T18:35:36Z" as unix time.
+fn parse_time(s: &str) -> Option<u64> {
+    let n = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let secs = crate::log::days(n(0, 4)?, n(5, 7)?, n(8, 10)?) * 86400 + n(11, 13)? * 3600 + n(14, 16)? * 60 + n(17, 19)?;
+    u64::try_from(secs).ok()
+}
+
+fn listing(l: &Value, market: &Market) -> Option<Listing> {
+    let (x, p) = (&l["listing"], &l["listing"]["price"]);
+    let (amount, currency) = (p["amount"].as_f64()?, p["currency"].as_str()?);
+    let it = item::parse_api(&l["item"]);
+    Some(Listing {
+        amount,
+        currency: currency.into(),
+        divine: market.to_divine(amount, currency),
+        seller: x["account"]["name"].as_str().unwrap_or("").into(),
+        online: x["account"]["online"].is_object(),
+        instant: x["method"] == "psapi" && x["fee"].is_number(),
+        age: x["indexed"].as_str().and_then(parse_time).map(|t| unix_now().saturating_sub(t)),
+        ilvl: it.item_level,
+        corrupted: it.corrupted,
+        props: it.props,
+        mods: it.mods.into_iter().map(|m| (m.text, m.tier)).collect(),
+        whisper: x["whisper"].as_str().unwrap_or("").into(),
+    })
+}
+
+impl Check {
+    pub fn new(id: u64, item: Item, stats: &Stats, market: &Market) -> Check {
+        let rows = rows(&item, stats);
+        let options = options(&item, &rows);
+        let market = market.instant(&item, crate::config::Source::Karma);
+        Check {
+            id,
+            at: unix_now(),
+            item,
+            rows,
+            options,
+            market,
+            estimate: None,
+            listings: vec![],
+            total: 0,
+            link: None,
+            warnings: vec![],
+            watched: false,
+            filter: None,
+            busy: true,
+            error: None,
+            loosened: false,
+        }
+    }
+
+    /// A finished check with made-up listings.
+    #[cfg(debug_assertions)]
+    pub fn scene(item: Item, v: &Value) -> Check {
+        let rows: Vec<Row> = serde_json::from_value(v["satirlar"].clone()).unwrap_or_default();
+        let text = |v: &Value| v.as_str().unwrap_or("").to_string();
+        let listing = |l: &Value| Listing {
+            amount: l["amount"].as_f64().unwrap_or(1.0),
+            currency: text(&l["currency"]),
+            divine: l["divine"].as_f64(),
+            seller: text(&l["seller"]),
+            online: l["online"].as_bool().unwrap_or(true),
+            instant: l["instant"].as_bool().unwrap_or(false),
+            age: l["age"].as_u64(),
+            ilvl: l["ilvl"].as_u64().unwrap_or(0) as u32,
+            corrupted: false,
+            props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
+            mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
+            whisper: text(&l["whisper"]),
+        };
+        Check {
+            id: 1,
+            at: unix_now(),
+            options: options(&item, &rows),
+            rows,
+            market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99 }),
+            estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8 }),
+            listings: v["ilanlar"].as_array().into_iter().flatten().map(listing).collect(),
+            total: v["toplam"].as_u64().unwrap_or(0),
+            link: Some("https://www.pathofexile.com/trade2/search/poe2".into()),
+            warnings: serde_json::from_value(v["uyari"].clone()).unwrap_or_default(),
+            watched: true,
+            filter: None,
+            busy: v["mesgul"].as_bool().unwrap_or(false),
+            error: v["hata"].as_str().map(Into::into),
+            loosened: true,
+            item,
+        }
+    }
+
+    /// Whether listings on the trade site say more than the market snapshot.
+    pub fn worth_searching(&self) -> bool {
+        self.market.is_none() || self.item.rarity == Rarity::Unique
+    }
+
+    /// Runs the search. `loosen`: drop conditions until something is found.
+    pub fn run(&mut self, net: &mut Net, market: &Market, league: &str, own: &str, loosen: bool) -> Result<()> {
+        self.loosened = false;
+        let mut found = net.search(league, &query(&self.item, &self.rows, &self.options))?;
+        for step in 0..2 {
+            let chosen = self.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
+            let now = self.options.en_az.unwrap_or(chosen);
+            if !loosen || found.2 >= 3 || now < 2 || !self.item.priced_by_mods() {
+                break;
+            }
+            let options = Options { en_az: Some(if step == 0 { now - 1 } else { (now / 2).max(1) }), ..self.options.clone() };
+            let next = net.search(league, &query(&self.item, &self.rows, &options))?;
+            if next.2 >= found.2 {
+                (found, self.options, self.loosened) = (next, options, true);
+            }
+        }
+        let (id, ids, total) = found;
+        self.total = total;
+        self.link = (!id.is_empty()).then(|| format!("https://www.pathofexile.com/trade2/search/poe2/{}/{id}", crate::net::encode(league)));
+        self.listings.clear();
+        for chunk in ids[..ids.len().min(20)].chunks(10) {
+            let got = net.fetch(&id, chunk)?;
+            self.listings.extend(got.iter().filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).filter_map(|l| listing(l, market)));
+        }
+        self.estimate = price::trimmed_mean(self.listings.iter().take(10).filter_map(|l| l.divine).collect());
+        Ok(())
+    }
+
+    pub fn best(&self) -> Option<Price> {
+        self.estimate.filter(|e| self.market.is_none() || e.samples >= 5).or(self.market).or(self.estimate)
+    }
+
+    /// Short text for the clipboard or chat.
+    pub fn summary(&self, r: Rates) -> String {
+        match self.best() {
+            Some(p) => format!("{}: {} div / {} ex", self.item.label(), crate::render::amount(p.divine), crate::render::amount(p.divine * r.exalted)),
+            None => format!("{}: benzer ilan yok", self.item.label()),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::item::parse_clipboard;
+
+    fn stats() -> Stats {
+        Stats::from_json(&json!({"result":[{"entries":[
+            {"id":"explicit.life","text":"# to maximum Life"},{"id":"explicit.fire","text":"#% to Fire Resistance"},
+            {"id":"explicit.cold","text":"#% to Cold Resistance"},{"id":"explicit.ms","text":"#% increased Movement Speed"},
+            {"id":"explicit.es","text":"#% increased Energy Shield (Local)"},{"id":"explicit.stun","text":"# to Stun Threshold"},
+            {"id":"explicit.pd","text":"#% increased Physical Damage (Local)"},{"id":"explicit.lvl","text":"# to Level of all Projectile Skills"}]}]}))
+    }
+
+    #[test]
+    fn boots_search_uses_sums_and_the_shown_defence() {
+        let i = parse_clipboard("Item Class: Boots\nRarity: Rare\nX Y\nFeathered Sandals\n--------\nEnergy Shield: 120 (augmented)\n--------\nItem Level: 80\n--------\n30% increased Movement Speed\n+90 to maximum Life\n+40% to Fire Resistance\n+35% to Cold Resistance\n60% increased Energy Shield\n+100 to Stun Threshold\n").unwrap();
+        let r = rows(&i, &stats());
+        let on: Vec<_> = r.iter().filter(|r| r.on).map(|r| (r.text.as_str(), r.min.unwrap())).collect();
+        assert_eq!(on, [("Energy Shield", 129.0), ("Toplam elemental resistance", 67.0), ("Toplam maximum life", 81.0), ("30% increased Movement Speed", 27.0)]);
+        let o = options(&i, &r);
+        assert_eq!((o.en_az, o.taban), (None, false));
+        let o = Options { en_az: Some(2), ..o };
+        let q = &query(&i, &r, &o)["query"];
+        assert_eq!(q["filters"]["equipment_filters"]["filters"]["es"]["min"], 129.0);
+        assert_eq!(q["filters"]["type_filters"]["filters"]["category"]["option"], "armour.boots");
+        assert_eq!((q["stats"][0]["type"].as_str(), q["stats"][0]["filters"].as_array().unwrap().len()), (Some("count"), 3));
+    }
+
+    #[test]
+    fn weapon_is_compared_by_dps() {
+        let i = parse_clipboard("Item Class: Crossbows\nRarity: Rare\nX Y\nDedalian Crossbow\n--------\nQuality: +20% (augmented)\nPhysical Damage: 100-300 (augmented)\nAttacks per Second: 1.50 (augmented)\n--------\nItem Level: 80\n--------\n150% increased Physical Damage\n+5 to Level of all Projectile Skills\n").unwrap();
+        let r = rows(&i, &stats());
+        let on: Vec<_> = r.iter().filter(|r| r.on).map(|r| (r.text.as_str(), r.min.unwrap())).collect();
+        assert_eq!(on, [("Fiziksel DPS", 270.0), ("+5 to Level of all Projectile Skills", 5.0)]);
+    }
+
+    #[test]
+    fn uniques_and_plain_items_are_searched_by_name() {
+        let u = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n--------\n+40% to Fire Resistance\n").unwrap();
+        let r = rows(&u, &stats());
+        assert!(r.iter().all(|r| !r.on));
+        let q = &query(&u, &r, &options(&u, &r))["query"];
+        assert_eq!((q["name"].as_str(), q["type"].as_str()), (Some("Andvarius"), Some("Gold Ring")));
+        let w = parse_clipboard("Item Class: Waystones\nRarity: Rare\nX Y\nWaystone (Tier 15)\n--------\nItem Rarity: +12% (augmented)\n--------\nItem Level: 80\n").unwrap();
+        let r = rows(&w, &stats());
+        let q = &query(&w, &r, &options(&w, &r))["query"];
+        assert_eq!(q["type"], "Waystone (Tier 15)");
+        assert!(r.iter().any(|r| r.id == "alan:map_filters/map_iir" && r.value == Some(12.0)));
+    }
+
+    #[test]
+    fn listing_time() {
+        assert_eq!(parse_time("1970-01-02T00:00:05Z"), Some(86405));
+        assert_eq!(parse_time("2026-12-21T18:35:36Z"), Some(1797878136));
+    }
+}

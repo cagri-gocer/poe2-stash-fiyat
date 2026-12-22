@@ -1,0 +1,1300 @@
+//! Ortak durum ve arka plan fiyatlama işçisi.
+
+use crate::check::{Check, FilterNote, Options, Row};
+use crate::config::{Alarm, Config, Prefs};
+use crate::data::Stats;
+use crate::filter;
+use crate::item::{Item, Rarity};
+use crate::log::{self, Tracker};
+use crate::layout::{self, Calibration, Page, Spot, TabKind};
+use crate::net::Net;
+use crate::price::{self, Market, Price};
+use crate::render::{amount, Label, Rates};
+use crate::stash;
+use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const TRADE_TTL: u64 = 6 * 3600;
+const MARKET_TTL: Duration = Duration::from_secs(30 * 60);
+const RETRY: Duration = Duration::from_secs(60);
+/// An item missing from the tabs loads them again, unless they are younger than this.
+const TABS_MISS: Duration = Duration::from_secs(45);
+/// Age from which choosing a tab reads all tabs again; each reading costs a request per ten items.
+const TABS_TTL: u64 = 5 * 60;
+/// The site drops a tab for a while after it changes. Its last known content is kept this
+/// long while the app keeps asking for it.
+const KEEP_MISSING: Duration = Duration::from_secs(30 * 60);
+/// Every look reads all tabs, so looking each minute would get the site to refuse everything.
+const RECHECK: Duration = Duration::from_secs(5 * 60);
+const RECHECKS: u32 = 6;
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    /// Price and the unix time it stops being current.
+    Priced(Price, u64),
+    /// Nobody sells anything like it; asked again after this unix time.
+    NoListing(u64),
+    Failed(Instant),
+}
+
+/// What the user asked to have counted. Nothing else uses up the search quota.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Scope {
+    Nothing,
+    /// The current page.
+    Tab,
+    All,
+}
+
+pub struct State {
+    /// Page 0 holds items read with the capture key; the rest are public tabs.
+    pub pages: Vec<Page>,
+    pub current: usize,
+    pub scope: Scope,
+    /// Public tabs the user chose to hide.
+    pub hidden: Vec<Page>,
+    pub prefs: Prefs,
+    pub visible: bool,
+    pub calibration: Calibration,
+    /// Set while the user is marking the grid corners; holds the first one once marked.
+    pub calibrating: Option<Option<(f32, f32)>>,
+    /// Transient message; replaced by the tab summary once it expires.
+    message: Option<(String, Instant)>,
+    /// What the worker is doing, if anything notable.
+    activity: Option<String>,
+    prices: HashMap<String, Outcome>,
+    market: Option<Arc<Market>>,
+    pub account: String,
+    pub league: String,
+    pub reload: bool,
+    tabs_loaded: Option<Instant>,
+    /// Unix time of the last successful read, for display.
+    pub tabs_at: Option<u64>,
+    /// Item waiting for the public tabs to arrive so its tab can be recognised.
+    pending: Option<(Spot, Item)>,
+    /// Why a tab the user expects is not up to date.
+    pub notice: Option<String>,
+    /// When to ask the site again on our own, and how many more times.
+    recheck: Option<Instant>,
+    rechecks_left: u32,
+    /// Bumped on every change that affects the picture.
+    pub version: u64,
+    pub check: Option<Check>,
+    /// What the worker still has to do for the price check.
+    job: Option<Job>,
+    checks: u64,
+    /// Where the quick result is shown over the game.
+    pub card: Option<(i32, i32)>,
+    pub toast: Option<(Vec<String>, Instant)>,
+    pub highlight: Option<Highlight>,
+    pub worth: Vec<Worth>,
+    /// Items looked at lately, newest last.
+    pub recent: Vec<Looked>,
+}
+
+/// One earlier price check, kept so it can be repeated.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Looked {
+    pub short: LookedShort,
+    item: Item,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LookedShort {
+    pub id: u64,
+    pub at: u64,
+    pub name: String,
+    pub base: String,
+    pub rarity: Rarity,
+    pub icon: String,
+    pub stack: u32,
+    pub divine: Option<f64>,
+}
+
+const KEEP_LOOKED: usize = 30;
+
+/// What the filter chosen in the game does with an item; `None` without one.
+fn filter_note(item: &Item) -> Option<FilterNote> {
+    let f = filter::files(&crate::window::game_documents()?).into_iter().find(|f| f.active)?;
+    let blocks = filter::parse(&filter::read(&f.path).ok()?);
+    Some(FilterNote { sonuc: filter::judge(&blocks, &filter::Drop::of_item(item)), dosya: f.name, online: f.online })
+}
+
+enum Job {
+    /// Check a new item.
+    New(Box<Item>, Option<FilterNote>),
+    /// Search again with the lines the user edited.
+    Again,
+}
+
+/// A place in a tab to frame over the game.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Highlight {
+    pub tab: String,
+    /// Column and row from 1.
+    pub place: (u32, u32),
+    pub until: Instant,
+}
+
+/// Value of all public tabs at one time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Worth {
+    pub at: u64,
+    pub league: String,
+    pub divine: f64,
+    pub items: usize,
+    pub exalted: f64,
+}
+
+const WORTH_EVERY: u64 = 10 * 60;
+
+pub struct App {
+    pub cfg: Config,
+    state: Mutex<State>,
+    pub log: Mutex<Tracker>,
+    wake: Condvar,
+}
+
+/// The last tabs read, shown right after a start until the site answers.
+#[derive(Serialize, Deserialize)]
+struct SavedTabs {
+    account: String,
+    at: u64,
+    /// Each tab with the unix time the site last listed it.
+    tabs: Vec<(u64, Page)>,
+}
+
+impl SavedTabs {
+    fn of(s: &State, at: u64) -> SavedTabs {
+        let listed = |p: &Page| p.seen.map_or(0, |t| unix_now().saturating_sub(t.elapsed().as_secs()));
+        let tabs = s.pages[1..].iter().chain(&s.hidden).map(|p| (listed(p), p.clone())).collect();
+        SavedTabs { account: s.account.clone(), at, tabs }
+    }
+
+    /// The tabs as they were, so one the site stops listing is still explained after a restart.
+    fn pages(self) -> Vec<Page> {
+        let now = unix_now();
+        let seen = |at: u64| Instant::now().checked_sub(Duration::from_secs(now.saturating_sub(at)));
+        self.tabs.into_iter().map(|(at, p)| Page { seen: seen(at), ..p }).collect()
+    }
+}
+
+/// Trade results survive restarts so the site is not asked twice within hours.
+#[derive(Serialize, Deserialize, Default)]
+struct DiskCache {
+    league: String,
+    prices: HashMap<String, (Price, u64)>,
+    /// Items without a single listing. Asking about them again costs as much as a price.
+    #[serde(default)]
+    unlisted: HashMap<String, u64>,
+}
+
+/// "45 sn" or "7 dk 10 sn".
+fn clock(d: Duration) -> String {
+    match d.as_secs() + 1 {
+        s if s < 60 => format!("{s} sn"),
+        s => format!("{} dk {} sn", s / 60, s % 60),
+    }
+}
+
+pub fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+impl State {
+    pub fn page(&self) -> &Page {
+        &self.pages[self.current]
+    }
+
+    pub fn page_mut(&mut self) -> &mut Page {
+        &mut self.pages[self.current]
+    }
+
+    pub fn say(&mut self, msg: impl Into<String>) {
+        let msg = msg.into();
+        let secs = if msg.chars().count() > 70 { 8 } else { 4 };
+        self.message = Some((msg, Instant::now() + Duration::from_secs(secs)));
+        self.version += 1;
+    }
+
+    /// Like `say`, but also over the game.
+    pub fn tell(&mut self, msg: &str) {
+        self.say(msg);
+        self.toast = Some((vec![msg.into()], Instant::now() + Duration::from_secs(3)));
+    }
+
+    pub fn expire_message(&mut self) {
+        if self.message.as_ref().is_some_and(|(_, t)| *t <= Instant::now()) {
+            self.message = None;
+            self.version += 1;
+        }
+    }
+
+    /// The current message and whatever the worker is busy with, for the window.
+    pub fn news(&self) -> (Option<&str>, Option<&str>) {
+        let now = Instant::now();
+        let message = self.message.as_ref().filter(|(_, t)| *t > now).map(|(m, _)| m.as_str());
+        (message, self.activity.as_deref())
+    }
+
+    /// Sets off the alarms whose limit has been passed. `true` if any did.
+    fn ring(&mut self) -> bool {
+        let (Some(m), rates) = (self.market.clone(), self.rates()) else { return false };
+        let mut lines = vec![];
+        for a in self.prefs.alarmlar.iter_mut().filter(|a| a.caldi.is_none()) {
+            let Some(e) = m.entries.iter().find(|e| e.name == a.ad && e.cat == a.tur) else { continue };
+            let now = e.divine * match a.birim.as_str() {
+                "exalted" => rates.exalted,
+                "chaos" => rates.chaos,
+                _ => 1.0,
+            };
+            if if a.ustune { now >= a.sinir } else { now <= a.sinir } {
+                a.caldi = Some(unix_now());
+                lines.push(format!("{}: {} {}", a.ad, amount(now), a.birim));
+            }
+        }
+        if lines.is_empty() {
+            return false;
+        }
+        self.say(format!("Fiyat alarmı: {}", lines.join(", ")));
+        lines.insert(0, "Fiyat alarmı".into());
+        self.toast = Some((lines, Instant::now() + Duration::from_secs(12)));
+        true
+    }
+
+    pub fn market(&self) -> Option<Arc<Market>> {
+        self.market.clone()
+    }
+
+    pub fn ready(&self) -> bool {
+        self.market.is_some()
+    }
+
+    pub fn rates(&self) -> Rates {
+        self.market
+            .as_ref()
+            .map_or(Rates::default(), |m| Rates { exalted: m.exalted_per_divine, chaos: m.chaos_per_divine })
+    }
+
+    pub fn label(&self, item: &Item) -> Label {
+        match self.prices.get(&item.price_key()) {
+            Some(Outcome::Priced(p, _)) if self.market.is_some() => Label::Priced(*p),
+            Some(Outcome::NoListing(_)) => Label::NoListing,
+            Some(Outcome::Failed(_)) => Label::Failed,
+            _ => Label::Pending,
+        }
+    }
+
+    pub fn status(&self) -> String {
+        match self.calibrating {
+            Some(None) => return "İmleci ızgaranın SOL ÜST köşesine getir ve Ctrl'ye bas (Esc: vazgeç)".into(),
+            Some(Some(_)) => return "Şimdi SAĞ ALT köşeye getir ve Ctrl'ye bas (Esc: vazgeç)".into(),
+            None => {}
+        }
+        if let Some((m, _)) = &self.message {
+            return m.clone();
+        }
+        self.summary()
+    }
+
+    /// Tab name, item count and total value.
+    pub fn summary(&self) -> String {
+        let (mut total, mut waiting) = (0.0, 0);
+        let page = self.page();
+        for p in &page.items {
+            match self.label(&p.item) {
+                Label::Priced(x) => total += x.divine * p.item.stack as f64,
+                Label::Pending => waiting += 1,
+                _ => {}
+            }
+        }
+        let mut s = format!("{} · {} · {} eşya", page.name, page.kind.name(), page.items.len());
+        if page.folder {
+            s.push_str(" · klasör");
+        }
+        if total > 0.0 {
+            s.push_str(&format!(" · toplam {} div ({} ex)", amount(total), amount(total * self.rates().exalted)));
+        }
+        if waiting > 0 {
+            s.push_str(&format!(" · {waiting} bekliyor"));
+        }
+        for a in [&self.notice, &self.activity].into_iter().flatten() {
+            s.push_str(&format!(" · {a}"));
+        }
+        s
+    }
+
+    /// Shows the public tab this item belongs to, or records the item on its own.
+    fn place(&mut self, spot: Spot, item: Item) {
+        if let Some((i, kind, folder)) = layout::find_tab(&self.pages, &spot, &item, &self.calibration) {
+            (self.current, self.scope) = (i, Scope::Tab);
+            (self.pages[i].kind, self.pages[i].folder) = (kind, folder);
+            self.say(format!("Sekme okundu: {} ({} eşya)", self.pages[i].name, self.pages[i].items.len()));
+            return;
+        }
+        self.scope = Scope::Tab;
+        if self.current != 0 {
+            (self.pages[0].kind, self.pages[0].folder) = (self.page().kind, self.page().folder);
+            self.current = 0;
+        }
+        let page = &mut self.pages[0];
+        if let Some(pos) = spot.on(page.kind, page.folder, &self.calibration) {
+            page.put(pos, item);
+        }
+        self.say("Bu eşya public sekmelerde yok, tek başına eklendi (sekme özel ya da siteye henüz düşmedi)");
+    }
+
+    /// Takes over a fresh answer from the site. Tabs it stopped listing are kept for a while.
+    fn adopt(&mut self, found: Vec<Page>) {
+        let (open, was_public) = (self.page().name.clone(), self.page().public);
+        let (hidden, mut tabs): (Vec<Page>, Vec<Page>) = found.into_iter().partition(|p| self.prefs.hides(&p.name));
+        let nothing = tabs.is_empty();
+        for t in &mut tabs {
+            t.folder = self.pages.iter().any(|p| p.public && p.name == t.name && p.folder);
+            if let Some(&(kind, folder)) = self.prefs.duzen.get(&t.name) {
+                (t.kind, t.folder) = (kind, folder);
+            }
+        }
+        self.hidden = hidden;
+        let mut missing: Vec<Page> = self.pages.split_off(1);
+        missing.retain(|p| {
+            !tabs.iter().any(|t| t.name == p.name) && p.seen.is_some_and(|t| t.elapsed() < KEEP_MISSING)
+        });
+        self.notice = if !missing.is_empty() {
+            let names: Vec<&str> = missing.iter().map(|p| p.name.as_str()).collect();
+            Some(format!("{} şu an trade sitesinde yok, eski liste gösteriliyor", names.join(", ")))
+        } else if nothing && !self.hidden.is_empty() {
+            let names: Vec<&str> = self.hidden.iter().map(|p| p.name.as_str()).collect();
+            Some(format!("trade sitesinde yalnızca gizli sekmen var ({}), diğerleri yok", names.join(", ")))
+        } else if nothing {
+            Some("trade sitesinde public sekmen yok".into())
+        } else {
+            None
+        };
+        self.pages.extend(tabs);
+        self.pages.extend(missing);
+        self.reopen(&open, was_public);
+        self.drop_duplicates();
+    }
+
+    /// Points `current` at the named tab again after the list changed.
+    fn reopen(&mut self, name: &str, was_public: bool) {
+        self.current = match self.pages.iter().position(|p| p.public && p.name == name) {
+            Some(i) => i,
+            None => {
+                if was_public && self.scope == Scope::Tab {
+                    self.scope = Scope::Nothing; // never count a tab the user did not pick
+                }
+                usize::from(self.pages[0].items.is_empty() && self.pages.len() > 1)
+            }
+        };
+    }
+
+    /// Whether the last read of the site is too old to count from.
+    fn stale(&self) -> bool {
+        // Counted from the clock, so it holds for a list read before a restart as well.
+        self.tabs_at.is_none_or(|t| unix_now().abs_diff(t) > TABS_TTL)
+    }
+
+    /// Forgets single reads that a public tab now covers, so the report counts them once.
+    fn drop_duplicates(&mut self) {
+        let (manual, tabs) = self.pages.split_at_mut(1);
+        manual[0].items.retain(|m| {
+            !tabs.iter().flat_map(|t| &t.items).any(|q| q.item.price_key() == m.item.price_key() && q.pos.covers(m.pos))
+        });
+    }
+
+    fn fresh(&self, key: &str) -> bool {
+        match self.prices.get(key) {
+            Some(Outcome::Priced(_, until) | Outcome::NoListing(until)) => unix_now() < *until,
+            Some(Outcome::Failed(t)) => t.elapsed() < RETRY,
+            None => false,
+        }
+    }
+
+    /// True once every item on the page has been answered, successfully or not.
+    pub fn settled(&self) -> bool {
+        !self.reload && self.page().items.iter().all(|p| self.prices.contains_key(&p.item.price_key()))
+    }
+
+    /// Next item that needs a trade search, within what the user asked for.
+    fn next_search(&self) -> Option<Item> {
+        let pages = match self.scope {
+            Scope::Nothing => &[],
+            Scope::Tab => std::slice::from_ref(self.page()),
+            Scope::All => &self.pages[..],
+        };
+        search_pick(pages.iter().flat_map(|p| &p.items).map(|p| &p.item).filter(|i| !self.fresh(&i.price_key())))
+    }
+}
+
+/// Most promising item first.
+fn search_pick<'a>(items: impl Iterator<Item = &'a Item>) -> Option<Item> {
+    items
+        .min_by_key(|i| match i.rarity {
+            Rarity::Unique => 0,
+            Rarity::Rare => 1,
+            Rarity::Magic => 3,
+            Rarity::Normal => 4,
+            _ => 2,
+        })
+        .cloned()
+}
+
+impl App {
+    pub fn new(cfg: Config) -> App {
+        let calibration = std::fs::read(cfg.cache("kalibrasyon.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        let prefs = Prefs::load(&cfg);
+        let account = cfg.hesap.trim().to_string();
+        let saved = std::fs::read(cfg.cache("sekmeler.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice::<SavedTabs>(&b).ok())
+            .filter(|s| s.account == account);
+        let tabs_at = saved.as_ref().map(|s| s.at);
+        let recent: Vec<Looked> =
+            std::fs::read(cfg.cache("bakilan.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let app = App {
+            state: Mutex::new(State {
+                pages: vec![Page::manual()],
+                current: 0,
+                scope: Scope::Nothing,
+                hidden: vec![],
+                prefs,
+                visible: true,
+                calibration,
+                calibrating: None,
+                message: None,
+                activity: Some("piyasa verisi yükleniyor".into()),
+                prices: HashMap::new(),
+                market: None,
+                account,
+                league: String::new(),
+                reload: false,
+                tabs_loaded: None,
+                tabs_at,
+                pending: None,
+                notice: None,
+                recheck: None,
+                rechecks_left: 0,
+                version: 1,
+                check: None,
+                job: None,
+                checks: recent.iter().map(|r| r.short.id).max().unwrap_or(0),
+                recent,
+                card: None,
+                toast: None,
+                highlight: None,
+                worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
+            }),
+            log: Mutex::new(Tracker::default()),
+            wake: Condvar::new(),
+            cfg,
+        };
+        if let Some(s) = saved {
+            let mut l = app.lock();
+            l.adopt(s.pages());
+            l.notice = None; // the first real answer decides what is missing
+            if !l.stale() {
+                l.tabs_loaded = Some(Instant::now());
+            }
+        }
+        app
+    }
+
+    /// Fills in a saved moment so every page has something to show without the site or the game.
+    #[cfg(debug_assertions)]
+    pub fn scene(&self, v: &serde_json::Value) {
+        let mut s = self.lock();
+        let read = |v: &serde_json::Value| serde_json::from_value(v.clone()).unwrap_or_default();
+        s.market = Some(Arc::new(Market::scene(&v["piyasa"])));
+        s.league = v["lig"].as_str().unwrap_or("").into();
+        s.activity = None;
+        s.recent = v["bakilan"].as_array().into_iter().flatten().filter_map(|r| serde_json::from_value(r.clone()).ok()).collect();
+        s.worth = serde_json::from_value(v["servet"].clone()).unwrap_or_default();
+        s.prefs.alarmlar = read(&v["alarmlar"]);
+        for p in v["fiyat"].as_array().into_iter().flatten() {
+            let (tab, n) = (p["tab"].as_u64().unwrap_or(0) as usize, p["n"].as_u64().unwrap_or(0) as usize);
+            let Some(item) = s.pages.get(tab).and_then(|t| t.items.get(n)).map(|i| i.item.clone()) else { continue };
+            let known = match p["unit"].as_f64() {
+                Some(divine) => Outcome::Priced(Price { divine, samples: p["samples"].as_u64().unwrap_or(1) as u32 }, u64::MAX),
+                None => Outcome::NoListing(u64::MAX),
+            };
+            s.prices.insert(item.price_key(), known);
+        }
+        s.scope = Scope::All;
+        if let Some(c) = v["bakis"].as_object() {
+            if let Some(item) = c["metin"].as_str().and_then(crate::item::parse_clipboard) {
+                s.check = Some(Check::scene(item, &v["bakis"]));
+            }
+        }
+        s.version += 1;
+        drop(s);
+        let mut log = self.log();
+        for l in v["gunluk"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
+            log.line(l);
+        }
+        self.lock().prefs.gunluk = Some("sahne".into());
+        self.filter_changed();
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn log(&self) -> MutexGuard<'_, Tracker> {
+        self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Looks up one item; `at` shows the short answer there over the game.
+    pub fn check(&self, item: Item, at: Option<(i32, i32)>) {
+        let note = filter_note(&item);
+        let mut s = self.lock();
+        s.card = at;
+        s.check = None;
+        s.job = Some(Job::New(Box::new(item), note));
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    /// Judges the checked item again after its filter was changed.
+    pub fn filter_changed(&self) {
+        let Some(item) = self.lock().check.as_ref().map(|c| c.item.clone()) else { return };
+        let note = filter_note(&item);
+        let mut s = self.lock();
+        if let Some(c) = s.check.as_mut().filter(|c| c.item == item) {
+            c.filter = note;
+        }
+        s.version += 1;
+    }
+
+    /// Looks up an earlier item once more.
+    pub fn check_recent(&self, id: u64) -> bool {
+        let item = self.lock().recent.iter().find(|r| r.short.id == id).map(|r| r.item.clone());
+        item.map(|i| self.check(i, None)).is_some()
+    }
+
+    /// Modifiers the user marked as unwanted on the search page, found on this item;
+    /// `None` if nothing is marked for its kind.
+    fn unwanted(&self, item: &Item) -> Option<Vec<String>> {
+        let is = |class: &str, base: &str| item.class == class || item.base.contains(base);
+        let kind = [("waystone:", "Waystones", "Waystone"), ("tablet:", "Tablet", "Tablet"), ("relic:", "Relics", " Relic")]
+            .into_iter()
+            .find(|(_, c, b)| is(c, b))?
+            .0;
+        let kept: serde_json::Value = serde_json::from_slice(&std::fs::read(self.cfg.cache("sayfa.json")).ok()?).ok()?;
+        let marks: Vec<&str> = kept["regex"]["no"].as_object()?.keys().filter_map(|k| k.strip_prefix(kind)).collect();
+        let hit = |m: &&crate::item::Mod| marks.iter().any(|t| m.text.to_lowercase().contains(t));
+        (!marks.is_empty()).then(|| item.mods.iter().filter(hit).map(|m| m.text.clone()).collect())
+    }
+
+    /// Replaces the price alarms.
+    pub fn set_alarms(&self, list: Vec<Alarm>) {
+        let mut s = self.lock();
+        s.prefs.alarmlar = list;
+        s.ring();
+        s.prefs.save(&self.cfg);
+        s.version += 1;
+    }
+
+    pub fn check_again(&self, rows: Vec<Row>, options: Options) -> bool {
+        let mut s = self.lock();
+        let Some(c) = &mut s.check else { return false };
+        (c.rows, c.options, c.busy, c.error) = (rows, options, true, None);
+        s.job = Some(Job::Again);
+        s.version += 1;
+        self.wake.notify_all();
+        true
+    }
+
+    /// Follows the game's log for as long as the program runs.
+    pub fn watch_log(&self) {
+        let mut tail: Option<log::Tail> = None;
+        loop {
+            if tail.is_none() {
+                let saved = self.lock().prefs.gunluk.clone();
+                if let Some(path) = log::find(saved.as_deref()) {
+                    // Years of play take a moment, so read aside and hand over the result.
+                    let mut t = Tracker::default();
+                    if let Ok(x) = log::Tail::open(&path, &mut t) {
+                        tail = Some(x);
+                        *self.log() = t;
+                        let mut s = self.lock();
+                        let path = Some(path.to_string_lossy().into_owned());
+                        if s.prefs.gunluk != path {
+                            s.prefs.gunluk = path;
+                            s.prefs.save(&self.cfg);
+                        }
+                    }
+                }
+            }
+            if let Some(t) = &mut tail {
+                let mut log = self.log();
+                match t.read(&mut log) {
+                    Ok(true) => {
+                        let offer = log.trades.last().cloned();
+                        drop(log);
+                        if let Some(o) = offer {
+                            self.announce(&o);
+                        }
+                    }
+                    Ok(false) => {}
+                    Err(_) => tail = None,
+                }
+            }
+            std::thread::sleep(Duration::from_millis(if tail.is_some() { 400 } else { 5000 }));
+        }
+    }
+
+    fn announce(&self, o: &log::Trade) {
+        let mut s = self.lock();
+        if !s.prefs.ticaret_uyari {
+            return;
+        }
+        let place = match (&o.tab, o.place) {
+            (Some(t), Some((x, y))) => format!("{t} · {x}. sütun, {y}. satır"),
+            _ => String::new(),
+        };
+        let lines = [format!("{} almak istiyor", o.player), o.item.clone(), o.price.clone(), place, o.note.clone()];
+        s.toast = Some((lines.into_iter().filter(|l| !l.is_empty()).collect(), Instant::now() + Duration::from_secs(9)));
+    }
+
+    /// Frames a place in a stash tab over the game for a while.
+    pub fn point_at(&self, tab: &str, place: (u32, u32)) {
+        let mut s = self.lock();
+        s.calibrating = None;
+        s.highlight = Some(Highlight { tab: tab.into(), place, until: Instant::now() + Duration::from_secs(20) });
+        s.version += 1;
+    }
+
+    pub fn save_calibration(&self, c: &Calibration) {
+        let path = self.cfg.cache("kalibrasyon.json");
+        if let Err(e) = serde_json::to_vec(c).map_err(std::io::Error::from).and_then(|b| std::fs::write(path, b)) {
+            eprintln!("Kalibrasyon kaydedilemedi: {e}");
+        }
+    }
+
+    /// The account name, re-reading the config file while it is still empty so that
+    /// filling it in does not require a restart.
+    fn has_account(&self, s: &mut State) -> bool {
+        if s.account.is_empty() {
+            if let Ok(c) = Config::load() {
+                s.account = c.hesap.trim().to_string();
+            }
+        }
+        !s.account.is_empty()
+    }
+
+    /// Main key: one item under the cursor identifies the open tab, which is then shown whole.
+    pub fn captured(&self, spot: Spot, item: Item) {
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        s.visible = true;
+        let account = self.has_account(s);
+        let age = s.tabs_loaded.map(|t| t.elapsed());
+        let known = layout::find_tab(&s.pages, &spot, &item, &s.calibration).is_some();
+        if account && !known && (s.reload || age.is_none_or(|a| a > TABS_MISS)) {
+            s.reload = true;
+            s.pending = Some((spot, item));
+            s.say("Stash okunuyor…");
+        } else {
+            s.pending = None;
+            s.place(spot, item);
+            s.reload |= account && s.stale();
+            if !account {
+                s.say("Tek eşya okundu. Tüm stash için pencereye hesap adını yaz");
+            }
+        }
+        self.wake.notify_all();
+    }
+
+    /// Main key pressed away from any item.
+    pub fn captured_nothing(&self, spot: Spot) {
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        s.visible = true;
+        if self.has_account(s) && s.tabs_loaded.is_none() {
+            s.reload = true;
+            s.say("Stash okunuyor…");
+        } else {
+            let (kind, folder) = (s.page().kind, s.page().folder);
+            if let Some(pos) = spot.on(kind, folder, &s.calibration) {
+                s.page_mut().remove_at(pos);
+            }
+            s.say("Burada eşya yok. İmleci bir eşyanın üzerine getirip tekrar bas");
+        }
+        self.wake.notify_all();
+    }
+
+    /// Shows the next public tab, loading them on first use.
+    pub fn next_tab(&self, reload: bool) {
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        s.visible = true;
+        s.scope = Scope::Tab;
+        if !self.has_account(s) {
+            s.say("Tüm stash için pencereye hesap adını yaz");
+        } else if reload || s.tabs_loaded.is_none() {
+            s.reload = true;
+            s.say("Stash okunuyor…");
+        } else if s.pages.len() == 1 {
+            s.say("Public sekme bulunamadı. Oyunda sekmeyi public yapıp sekmeleri yenile");
+        } else {
+            s.current = (s.current + 1) % s.pages.len();
+            if s.current == 0 && s.pages[0].items.is_empty() {
+                s.current = 1;
+            }
+        }
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    /// Lists the public tabs at the start, unless the last run did so moments ago.
+    pub fn first_look(&self) {
+        if self.lock().tabs_loaded.is_none() {
+            self.list_tabs();
+        }
+    }
+
+    /// Lists the public tabs without counting anything yet.
+    pub fn list_tabs(&self) {
+        let mut s = self.lock();
+        s.reload |= self.has_account(&mut s);
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    /// Counts one tab, or all of them for `None`. Returns `false` if there is no such tab.
+    pub fn select(&self, tab: Option<&str>) -> bool {
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        match tab {
+            None => s.scope = Scope::All,
+            Some(name) => {
+                let Some(i) = s.pages.iter().position(|p| p.name == name) else { return false };
+                (s.current, s.scope) = (i, Scope::Tab);
+                s.visible = true;
+            }
+        }
+        s.reload |= !s.account.is_empty() && s.stale();
+        s.version += 1;
+        self.wake.notify_all();
+        true
+    }
+
+    /// Changes the account, forgetting the tabs of the previous one.
+    pub fn set_account(&self, name: &str) -> Result<()> {
+        self.cfg.save_account(name)?;
+        let mut s = self.lock();
+        if s.account != name {
+            s.account = name.to_string();
+            s.pages.truncate(1);
+            s.hidden.clear();
+            (s.current, s.scope, s.notice, s.tabs_loaded, s.tabs_at) = (0, Scope::Nothing, None, None, None);
+        }
+        drop(s);
+        self.list_tabs();
+        Ok(())
+    }
+
+    pub fn hide_tab(&self, name: &str, hide: bool) {
+        let mut guard = self.lock();
+        let s = &mut *guard;
+        let (open, was_public) = (s.page().name.clone(), s.page().public);
+        s.prefs.gizli.retain(|h| !h.trim().eq_ignore_ascii_case(name.trim()));
+        if hide {
+            s.prefs.gizli.push(name.to_string());
+        }
+        let mut all = s.pages.split_off(1);
+        all.append(&mut s.hidden);
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        let (hidden, tabs) = all.into_iter().partition(|p: &Page| s.prefs.hides(&p.name));
+        s.hidden = hidden;
+        s.pages.extend::<Vec<Page>>(tabs);
+        s.reopen(&open, was_public);
+        s.version += 1;
+        s.prefs.save(&self.cfg);
+        self.wake.notify_all();
+    }
+
+    /// Sets the layout of the open tab and remembers it.
+    pub fn set_layout(&self, kind: TabKind, folder: bool) {
+        let mut s = self.lock();
+        let page = s.page_mut();
+        (page.kind, page.folder) = (kind, folder);
+        if page.public {
+            let name = page.name.clone();
+            s.prefs.duzen.insert(name, (kind, folder));
+            s.prefs.save(&self.cfg);
+        }
+        s.version += 1;
+    }
+
+    fn update(&self, f: impl FnOnce(&mut State)) {
+        let mut s = self.lock();
+        f(&mut s);
+        s.version += 1;
+    }
+
+    /// Runs forever; owns all network access so one limiter sees every request.
+    pub fn worker(&self) {
+        let mut w = loop {
+            match Worker::start(self) {
+                Ok(w) => break w,
+                Err(e) => {
+                    eprintln!("Başlatılamadı, 30 sn sonra yeniden denenecek: {e:#}");
+                    self.update(|s| s.activity = Some(format!("henüz başlayamadı, kendisi yeniden deniyor: {e}")));
+                    std::thread::sleep(Duration::from_secs(30));
+                }
+            }
+        };
+        loop {
+            let pause = w.step();
+            if !pause.is_zero() {
+                let guard = self.lock();
+                let _ = self.wake.wait_timeout(guard, pause.min(Duration::from_secs(1)));
+            }
+        }
+    }
+}
+
+pub struct Worker<'a> {
+    app: &'a App,
+    net: Net,
+    stats: Stats,
+    league: String,
+    market: Arc<Market>,
+    loaded: Instant,
+}
+
+impl<'a> Worker<'a> {
+    pub fn start(app: &'a App) -> Result<Worker<'a>> {
+        let mut net = Net::remembering(app.cfg.cache("istek.json"));
+        let league = if app.cfg.lig == "auto" {
+            let v = net.trade_data("leagues", &app.cfg.cache("ligler.json"))?;
+            let first = v["result"].as_array().into_iter().flatten().find(|l| l["realm"] == "poe2");
+            first.and_then(|l| l["id"].as_str()).context("lig listesi okunamadı")?.to_string()
+        } else {
+            app.cfg.lig.clone()
+        };
+        let stats = Stats::from_json(&net.trade_data("stats", &app.cfg.cache("modlar.json"))?);
+        let market = Arc::new(Market::load(&net, &league)?);
+        println!(
+            "Lig: {league} · 1 divine = {:.0} exalted = {:.1} chaos",
+            market.exalted_per_divine, market.chaos_per_divine
+        );
+        let disk: DiskCache = std::fs::read(app.cfg.cache("fiyatlar.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        app.update(|s| {
+            s.market = Some(market.clone());
+            s.activity = None;
+            s.league = league.clone();
+            if s.ring() {
+                s.prefs.save(&app.cfg);
+            }
+            if disk.league == league {
+                s.prices.extend(disk.prices.into_iter().map(|(k, (p, t))| (k, Outcome::Priced(p, t))));
+                s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
+            }
+        });
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now() })
+    }
+
+    /// Does one unit of work and returns how long to idle before the next.
+    pub fn step(&mut self) -> Duration {
+        if self.loaded.elapsed() > MARKET_TTL {
+            match Market::load(&self.net, &self.league) {
+                Ok(m) => {
+                    self.market = Arc::new(m);
+                    self.app.update(|s| {
+                        s.market = Some(self.market.clone());
+                        if s.ring() {
+                            s.prefs.save(&self.app.cfg);
+                        }
+                    });
+                }
+                Err(e) => eprintln!("Piyasa verisi yenilenemedi: {e:#}"),
+            }
+            self.loaded = Instant::now(); // on failure keep the old data for another round
+        }
+        if let Some(wait) = self.check() {
+            return wait;
+        }
+        let (asked, due) = {
+            let s = self.app.lock();
+            (s.reload, s.recheck.is_some_and(|t| t <= Instant::now()))
+        };
+        let wait = self.net.tabs_delay();
+        let blocked = (asked || due) && wait > Duration::from_secs(2);
+        if (asked || due) && !blocked {
+            self.load_tabs(!asked);
+        }
+        self.price_instantly();
+        if blocked {
+            // Pricing shares this limit, so there is nothing else to do meanwhile.
+            self.set_activity(Some(format!("trade sitesi hız sınırı, sekmeler {} sonra okunacak", clock(wait))));
+            return Duration::from_secs(1);
+        }
+
+        self.note_worth();
+        let next = self.app.lock().next_search();
+        let Some(item) = next else {
+            self.set_activity(None);
+            return Duration::from_secs(1);
+        };
+        let wait = self.net.search_delay();
+        if !wait.is_zero() {
+            self.set_activity(Some(format!("site sınırı, {} sonra devam", clock(wait))));
+            return wait;
+        }
+        self.set_activity(Some(format!("aranıyor: {}", item.label())));
+        let account = self.app.lock().account.clone();
+        let outcome = match price::from_trade(&mut self.net, &self.market, &self.stats, &self.league, &account, &item) {
+            Ok(Some(p)) => Outcome::Priced(p, unix_now() + TRADE_TTL),
+            Ok(None) => Outcome::NoListing(unix_now() + TRADE_TTL),
+            Err(e) => {
+                eprintln!("{}: {e:#}", item.label());
+                Outcome::Failed(Instant::now())
+            }
+        };
+        self.app.update(|s| {
+            s.prices.insert(item.price_key(), outcome);
+        });
+        if !matches!(outcome, Outcome::Failed(_)) {
+            self.save();
+        }
+        Duration::ZERO
+    }
+
+    /// Works on a waiting price check. `Some`: how long to wait for the site first.
+    fn check(&mut self) -> Option<Duration> {
+        let mut c = {
+            let mut s = self.app.lock();
+            if let Some(Job::New(item, note)) = s.job.take_if(|j| matches!(j, Job::New(..))) {
+                s.checks += 1;
+                let marked = self.app.unwanted(&item);
+                let mut c = Check::new(s.checks, *item, &self.stats, &self.market);
+                (c.watched, c.warnings) = (marked.is_some(), marked.unwrap_or_default());
+                c.filter = note;
+                // The game's text has no picture; the market list knows one for currency and uniques.
+                if c.item.icon.is_empty() {
+                    let known = self.market.entries.iter().find(|e| e.name == c.item.label());
+                    c.item.icon = known.map(|e| e.image.clone()).unwrap_or_default();
+                }
+                c.busy = c.worth_searching();
+                s.job = c.busy.then_some(Job::Again);
+                self.remember(&mut s, &c);
+                s.check = Some(c);
+                s.version += 1;
+            }
+            s.job.as_ref()?;
+            s.check.clone()?
+        };
+        let wait = self.net.tabs_delay();
+        if !wait.is_zero() {
+            self.set_activity(Some(format!("trade sitesi hız sınırı, fiyat araması {} sonra", clock(wait))));
+            return Some(wait.min(Duration::from_millis(500)));
+        }
+        let own = {
+            let mut s = self.app.lock();
+            s.job = None;
+            s.account.clone()
+        };
+        self.set_activity(None);
+        let first = c.link.is_none();
+        let res = c.run(&mut self.net, &self.market, &self.league, &own, first);
+        c.error = res.err().map(|e| format!("{e:#}"));
+        self.app.update(|s| {
+            // The user may have moved on to another item or edited the lines meanwhile.
+            if s.job.is_none() && s.check.as_ref().is_some_and(|n| n.id == c.id) {
+                c.busy = false;
+                self.remember(s, &c);
+                s.check = Some(c);
+            }
+        });
+        Some(Duration::ZERO)
+    }
+
+    /// Adds a check to the list of recent ones, or updates its price there.
+    fn remember(&self, s: &mut State, c: &Check) {
+        let i = &c.item;
+        let divine = c.best().map(|p| p.divine * i.stack as f64);
+        match s.recent.iter_mut().find(|r| r.short.id == c.id) {
+            Some(r) => r.short.divine = divine.or(r.short.divine),
+            None => {
+                s.recent.retain(|r| r.item.price_key() != i.price_key());
+                let excess = (s.recent.len() + 1).saturating_sub(KEEP_LOOKED);
+                s.recent.drain(..excess);
+                let (name, base) = (i.label().to_string(), i.base.clone());
+                let short = LookedShort { id: c.id, at: c.at, name, base, rarity: i.rarity, icon: i.icon.clone(), stack: i.stack, divine };
+                s.recent.push(Looked { short, item: i.clone() });
+            }
+        }
+        if let Ok(b) = serde_json::to_vec(&s.recent) {
+            let _ = std::fs::write(self.app.cfg.cache("bakilan.json"), b);
+        }
+    }
+
+    /// Notes the value of the whole stash once every item has an answer.
+    fn note_worth(&self) {
+        let mut s = self.app.lock();
+        let recent = s.worth.last().is_some_and(|w| w.league == self.league && unix_now() < w.at + WORTH_EVERY);
+        if recent || s.tabs_loaded.is_none() || s.pages.len() < 2 {
+            return;
+        }
+        let (mut divine, mut items) = (0.0, 0);
+        for p in s.pages[1..].iter().flat_map(|p| &p.items) {
+            match s.label(&p.item) {
+                Label::Pending => return,
+                Label::Priced(x) => divine += x.divine * p.item.stack as f64,
+                _ => {}
+            }
+            items += 1;
+        }
+        let exalted = self.market.exalted_per_divine;
+        s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted });
+        if let Ok(b) = serde_json::to_vec(&s.worth) {
+            let _ = std::fs::write(self.app.cfg.cache("servet.json"), b);
+        }
+    }
+
+    fn set_activity(&self, a: Option<String>) {
+        let changed = self.app.lock().activity != a;
+        if changed {
+            self.app.update(|s| s.activity = a);
+        }
+    }
+
+    /// `quiet`: our own repeat check, which must not disturb what is on screen.
+    fn load_tabs(&mut self, quiet: bool) {
+        let app = self.app;
+        let account = app.lock().account.clone();
+        self.set_activity(None);
+        let res = stash::load(&mut self.net, &self.league, &account, |m| {
+            if !quiet {
+                app.update(|s| s.say(m));
+            }
+        });
+        let blocked = self.net.tabs_delay() > Duration::from_secs(2);
+        app.update(|s| {
+            if s.account != account {
+                return; // changed meanwhile; the next round reads the new one
+            }
+            s.reload = false;
+            s.activity = None;
+            if res.is_ok() {
+                s.tabs_loaded = Some(Instant::now());
+                s.tabs_at = Some(unix_now());
+            }
+            s.rechecks_left = if quiet { s.rechecks_left.saturating_sub(1) } else { RECHECKS };
+            let found = match res {
+                Ok(f) => f,
+                Err(e) => {
+                    eprintln!("Sekmeler okunamadı: {e:#}");
+                    s.recheck = (s.rechecks_left > 0).then(|| Instant::now() + RECHECK);
+                    if !quiet {
+                        if let Some((spot, item)) = s.pending.clone() {
+                            s.place(spot, item);
+                        }
+                    }
+                    if blocked {
+                        s.reload = true; // `step` waits for the limit and shows the time left
+                    } else {
+                        s.notice = Some(format!("sekmeler okunamadı ({e}), 5 dakikada bir yeniden denenecek"));
+                    }
+                    return;
+                }
+            };
+            s.adopt(found);
+            if let Ok(b) = serde_json::to_vec(&SavedTabs::of(s, unix_now())) {
+                let _ = std::fs::write(app.cfg.cache("sekmeler.json"), b);
+            }
+            let n = s.pages.len() - 1;
+            s.recheck = (s.notice.is_some() && s.rechecks_left > 0).then(|| Instant::now() + RECHECK);
+            if !quiet {
+                s.say(format!("{n} sekme yüklendi"));
+            }
+            if let Some((spot, item)) = s.pending.clone() {
+                let known = layout::find_tab(&s.pages, &spot, &item, &s.calibration).is_some();
+                if known || !quiet {
+                    s.place(spot, item);
+                }
+                if known || s.recheck.is_none() {
+                    s.pending = None;
+                }
+            }
+            if let (Some(why), false) = (&s.notice, quiet) {
+                s.say(format!("{why}. Gelene kadar 5 dakikada bir yeniden bakılacak"));
+            }
+        });
+    }
+
+    /// Fills in everything the market snapshot already knows.
+    fn price_instantly(&self) {
+        let mut s = self.app.lock();
+        let until = unix_now() + MARKET_TTL.as_secs();
+        let found: Vec<_> = s
+            .pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .map(|p| (p.item.price_key(), &p.item))
+            .filter(|(k, _)| !s.fresh(k))
+            .filter_map(|(k, i)| Some((k, Outcome::Priced(self.market.instant(i, self.app.cfg.fiyat_kaynagi)?, until))))
+            .collect();
+        if !found.is_empty() {
+            s.prices.extend(found);
+            s.version += 1;
+        }
+    }
+
+    fn save(&self) {
+        let now = unix_now();
+        let mut cache = DiskCache { league: self.league.clone(), ..Default::default() };
+        for (k, o) in &self.app.lock().prices {
+            match o {
+                Outcome::Priced(p, until) if now < *until => _ = cache.prices.insert(k.clone(), (*p, *until)),
+                Outcome::NoListing(until) if now < *until => _ = cache.unlisted.insert(k.clone(), *until),
+                _ => {}
+            }
+        }
+        if let Ok(b) = serde_json::to_vec(&cache) {
+            let _ = std::fs::write(self.app.cfg.cache("fiyatlar.json"), b);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::item::parse_clipboard;
+    use crate::layout::{Placed, Pos};
+
+    fn tab(name: &str) -> Page {
+        let item = parse_clipboard("Item Class: Rings\nRarity: Normal\nIron Ring\n").unwrap();
+        let items = vec![Placed { pos: Pos::Cell { x: 0, y: 0, w: 1, h: 1 }, item }];
+        Page { name: name.into(), public: true, items, seen: Some(Instant::now()), ..Page::manual() }
+    }
+
+    #[test]
+    fn unwanted_map_modifiers_are_named() {
+        let mut cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
+        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-uyari-{}", std::process::id()));
+        std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
+        let dir = cfg.dir.clone();
+        let app = App::new(cfg);
+        let map = parse_clipboard("Item Class: Waystones\nRarity: Rare\nGrim Trail\nWaystone (Tier 15)\n--------\nItem Level: 80\n--------\nMonsters deal 8% of Damage as Extra Fire\n12% more Monster Life\n").unwrap();
+        assert!(app.unwanted(&map).is_none());
+        std::fs::write(dir.join("cache/sayfa.json"), r#"{"regex":{"no":{"waystone:tra f":1,"tablet:re monst":1}}}"#).unwrap();
+        assert_eq!(app.unwanted(&map).unwrap(), ["Monsters deal 8% of Damage as Extra Fire"]);
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Normal\nIron Ring\n").unwrap();
+        assert!(app.unwanted(&ring).is_none());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_alarm_goes_off_once() {
+        let app = App::new(toml::from_str(include_str!("../config.ornek.toml")).unwrap());
+        let mut s = app.lock();
+        let alarm = |ustune, sinir| Alarm { ad: "Divine Orb".into(), tur: "Currency".into(), ustune, sinir, birim: "exalted".into(), caldi: None };
+        s.prefs.alarmlar = vec![alarm(true, 300.0), alarm(false, 200.0)];
+        assert!(!s.ring()); // no prices yet
+        s.market = Some(Arc::new(Market::sample("Divine Orb", 304.0)));
+        assert!(s.ring() && s.prefs.alarmlar[0].caldi.is_some() && s.prefs.alarmlar[1].caldi.is_none());
+        assert_eq!(s.toast.as_ref().unwrap().0[1], "Divine Orb: 304 exalted");
+        assert!(!s.ring());
+    }
+
+    #[test]
+    fn a_tab_missing_from_the_site_is_kept_and_explained() {
+        let app = App::new(toml::from_str(include_str!("../config.ornek.toml")).unwrap());
+        let mut s = app.lock();
+        s.prefs.gizli = vec!["5".into()];
+        s.scope = Scope::Tab;
+
+        s.adopt(vec![tab("5")]);
+        assert_eq!((s.pages.len(), s.current), (1, 0));
+        assert!(s.notice.as_ref().unwrap().contains("gizli sekmen var (5)"));
+
+        s.adopt(vec![tab("5"), tab("Pre2")]);
+        assert!(s.notice.is_none());
+        assert_eq!(s.page().name, "Pre2");
+
+        s.adopt(vec![tab("5")]);
+        assert_eq!(s.page().name, "Pre2");
+        assert!(s.notice.as_ref().unwrap().starts_with("Pre2 şu an"));
+
+        s.adopt(vec![tab("Pre2"), tab("X")]);
+        assert_eq!((s.pages.len(), s.notice.is_none()), (3, true));
+        assert_eq!(s.page().name, "Pre2");
+    }
+
+    fn test_app(name: &str) -> App {
+        let mut cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
+        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
+        App::new(cfg)
+    }
+
+    #[test]
+    fn clock_is_readable() {
+        assert_eq!(clock(Duration::from_secs(44)), "45 sn");
+        assert_eq!(clock(Duration::from_secs(429)), "7 dk 10 sn");
+    }
+
+    #[test]
+    fn only_the_chosen_tab_is_counted() {
+        let app = test_app("secim");
+        app.lock().adopt(vec![tab("A"), tab("B"), tab("C")]);
+        assert!(app.lock().next_search().is_none());
+        assert!(app.select(Some("B")) && !app.select(Some("yok")));
+        let now = || {
+            let s = app.lock();
+            (s.page().name.clone(), s.scope, s.pages.len() - 1, s.hidden.len(), s.next_search().is_some())
+        };
+        assert_eq!(now(), ("B".into(), Scope::Tab, 3, 0, true));
+
+        // The choice survives a refresh and other tabs being hidden, but not its own tab being hidden.
+        app.lock().adopt(vec![tab("A"), tab("B"), tab("C")]);
+        app.hide_tab("A", true);
+        assert_eq!(now(), ("B".into(), Scope::Tab, 2, 1, true));
+        app.hide_tab("B", true);
+        assert_eq!(now(), ("C".into(), Scope::Nothing, 1, 2, false));
+        app.hide_tab("A", false);
+        assert!(app.select(None));
+        assert_eq!(now().1, Scope::All);
+        assert!(now().4);
+
+        // A layout set by hand is kept when the site is read again, and after a restart.
+        app.select(Some("C"));
+        app.set_layout(TabKind::Quad, true);
+        app.lock().adopt(vec![tab("C")]);
+        let s = app.lock();
+        assert_eq!((s.page().kind, s.page().folder), (TabKind::Quad, true));
+        assert_eq!(Prefs::load(&app.cfg), s.prefs);
+        drop(s);
+
+        // The last known tabs are there right after a start, but only for the same account.
+        let mut saved = SavedTabs::of(&app.lock(), 7);
+        saved.tabs.push((unix_now(), tab("D")));
+        saved.tabs.push((unix_now() - 2 * KEEP_MISSING.as_secs(), tab("E")));
+        std::fs::write(app.cfg.cache("sekmeler.json"), serde_json::to_vec(&saved).unwrap()).unwrap();
+        let again = App::new(app.cfg.clone());
+        let mut s = again.lock();
+        assert_eq!((s.pages.len(), s.tabs_at, s.scope), (5, Some(7), Scope::Nothing));
+        // One the site listed shortly before the restart is kept and explained, an old one is not.
+        s.adopt(vec![tab("C")]);
+        assert_eq!(s.pages.len(), 4);
+        assert!(s.notice.as_ref().unwrap().starts_with("A, D şu an"));
+        drop(s);
+        let other = App::new(Config { hesap: "X#1".into(), ..app.cfg.clone() });
+        assert_eq!(other.lock().pages.len(), 1);
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+}

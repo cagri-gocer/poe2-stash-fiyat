@@ -1,0 +1,374 @@
+//! Tıklamaları oyuna geçiren şeffaf üst pencere, kısayollar ve oyun penceresi takibi.
+
+use crate::layout::Screen;
+use anyhow::{bail, Result};
+use std::ptr::{null, null_mut};
+use tiny_skia::Pixmap;
+use windows_sys::w;
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::System::Com::CoTaskMemFree;
+use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+use windows_sys::Win32::System::Threading::*;
+use windows_sys::Win32::UI::HiDpi::*;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
+use windows_sys::Win32::UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath, ShellExecuteW};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+pub struct Overlay {
+    hwnd: HWND,
+    shown: bool,
+}
+
+pub enum Event {
+    Tick,
+    Hotkey(usize),
+}
+
+/// Must run before any window or coordinate call so sizes are real pixels.
+pub fn use_real_pixels() {
+    unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+}
+
+/// "End task" and the like may address an overlay; closing just that would leave the program
+/// running without it, so the window is closed instead.
+unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_CLOSE {
+        PostMessageW(FindWindowW(w!("StashFiyatPencere"), w!("Stash Fiyat")), WM_CLOSE, 0, 0);
+        return 0;
+    }
+    DefWindowProcW(h, msg, wp, lp)
+}
+
+impl Overlay {
+    /// Only one overlay needs to `tick`; the message loop is shared.
+    pub fn new(tick: bool) -> Result<Overlay> {
+        unsafe {
+            let inst = GetModuleHandleW(null());
+            let class = w!("StashFiyatKatmani");
+            let mut wc: WNDCLASSW = std::mem::zeroed();
+            wc.lpfnWndProc = Some(overlay_proc);
+            wc.hInstance = inst;
+            wc.lpszClassName = class;
+            RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class,
+                w!("Stash Fiyat"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                null_mut(),
+                null_mut(),
+                inst,
+                null(),
+            );
+            if hwnd.is_null() {
+                bail!("katman penceresi açılamadı ({})", GetLastError());
+            }
+            if tick {
+                SetTimer(hwnd, 1, 40, None);
+            }
+            Ok(Overlay { hwnd, shown: false })
+        }
+    }
+
+    /// Blocks for the next timer tick or hotkey; `None` on quit.
+    pub fn next(&self) -> Option<Event> {
+        unsafe {
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+                match m.message {
+                    WM_TIMER => return Some(Event::Tick),
+                    WM_HOTKEY => return Some(Event::Hotkey(m.wParam)),
+                    _ => {
+                        DispatchMessageW(&m);
+                    }
+                }
+            }
+            None
+        }
+    }
+
+    pub fn hide(&mut self) {
+        if self.shown {
+            unsafe { ShowWindow(self.hwnd, SW_HIDE) };
+            self.shown = false;
+        }
+    }
+
+    /// Uploads the image at the given position with an overall opacity.
+    pub fn show(&mut self, pm: &Pixmap, at: Screen, alpha: f32) {
+        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        unsafe {
+            let mut bi: BITMAPINFO = std::mem::zeroed();
+            bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+            bi.bmiHeader.biWidth = w;
+            bi.bmiHeader.biHeight = -h; // top-down
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            let mut bits = null_mut();
+            let dc = CreateCompatibleDC(null_mut());
+            let bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            if bmp.is_null() || bits.is_null() {
+                DeleteDC(dc);
+                return;
+            }
+            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, pm.data().len());
+            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
+                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]); // both sides are premultiplied
+            }
+            let old = SelectObject(dc, bmp);
+            let blend = BLENDFUNCTION {
+                BlendOp: AC_SRC_OVER as u8,
+                BlendFlags: 0,
+                SourceConstantAlpha: (alpha.clamp(0.0, 1.0) * 255.0) as u8,
+                AlphaFormat: AC_SRC_ALPHA as u8,
+            };
+            let ok = UpdateLayeredWindow(
+                self.hwnd,
+                null_mut(),
+                &POINT { x: at.x, y: at.y },
+                &SIZE { cx: w, cy: h },
+                dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            );
+            if ok == 0 {
+                eprintln!("Katman çizilemedi ({})", GetLastError());
+            }
+            SelectObject(dc, old);
+            DeleteObject(bmp);
+            DeleteDC(dc);
+            if !self.shown {
+                ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                SetWindowPos(self.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                self.shown = true;
+            }
+        }
+    }
+
+    /// Registers a hotkey; `false` if another program owns it.
+    pub fn register(&self, id: usize, key: Key) -> bool {
+        // MOD_NOREPEAT: holding the key must not turn one press into many.
+        unsafe { RegisterHotKey(self.hwnd, id as i32, key.mods | MOD_NOREPEAT, key.vk) != 0 }
+    }
+
+    pub fn unregister(&self, id: usize) {
+        unsafe { UnregisterHotKey(self.hwnd, id as i32) };
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Key {
+    mods: u32,
+    vk: u32,
+}
+
+/// Parses names such as "F6" or "Shift+F6".
+pub fn parse_key(s: &str) -> Result<Key> {
+    let mut mods = 0;
+    let mut vk = None;
+    for part in s.split('+').map(|p| p.trim().to_uppercase()) {
+        match part.as_str() {
+            "CTRL" => mods |= MOD_CONTROL,
+            "SHIFT" => mods |= MOD_SHIFT,
+            "ALT" => mods |= MOD_ALT,
+            p => {
+                let f = p.strip_prefix('F').and_then(|n| n.parse::<u32>().ok()).filter(|n| (1..=24).contains(n));
+                vk = match (f, p.as_bytes()) {
+                    (Some(n), _) => Some(VK_F1 as u32 + n - 1),
+                    (None, [c]) if c.is_ascii_alphanumeric() => Some(*c as u32),
+                    _ => bail!("tanınmayan tuş: '{s}'"),
+                };
+            }
+        }
+    }
+    match vk {
+        Some(vk) => Ok(Key { mods, vk }),
+        None => bail!("tanınmayan tuş: '{s}'"),
+    }
+}
+
+/// The PoE2 client area, if the game runs and is not minimised, and whether it has focus.
+/// While trying things out only a stand-in counts as the game, never the real one.
+fn title() -> *const u16 {
+    if trial().is_some() { w!("Path of Exile 2 deneme") } else { w!("Path of Exile 2") }
+}
+
+pub fn game() -> Option<(Screen, bool)> {
+    unsafe {
+        // PoE1 uses the same window class, so the title matters.
+        let hwnd = FindWindowW(w!("POEWindowClass"), title());
+        if hwnd.is_null() || IsIconic(hwnd) != 0 {
+            return None;
+        }
+        let mut r: RECT = std::mem::zeroed();
+        let mut o = POINT { x: 0, y: 0 };
+        if GetClientRect(hwnd, &mut r) == 0 || ClientToScreen(hwnd, &mut o) == 0 || r.bottom == 0 {
+            return None;
+        }
+        Some((Screen { x: o.x, y: o.y, w: r.right, h: r.bottom }, GetForegroundWindow() == hwnd))
+    }
+}
+
+pub fn game_open() -> bool {
+    game_window().is_some()
+}
+
+fn game_window() -> Option<HWND> {
+    let h = unsafe { FindWindowW(w!("POEWindowClass"), title()) };
+    (!h.is_null()).then_some(h)
+}
+
+/// Folder of the running game's exe.
+pub fn game_folder() -> Option<std::path::PathBuf> {
+    unsafe {
+        let mut pid = 0;
+        GetWindowThreadProcessId(game_window()?, &mut pid);
+        let p = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if p.is_null() {
+            return None;
+        }
+        let (mut buf, mut len) = ([0u16; 1024], 1024u32);
+        let ok = QueryFullProcessImageNameW(p, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len);
+        CloseHandle(p);
+        let path = std::path::PathBuf::from(String::from_utf16_lossy(&buf[..len as usize]));
+        path.parent().filter(|_| ok != 0).map(Into::into)
+    }
+}
+
+/// Brings the game to the front; `false` if it is not running or Windows refuses.
+pub fn focus_game() -> bool {
+    let Some(h) = game_window() else { return false };
+    unsafe {
+        let front = GetForegroundWindow();
+        if front == h {
+            return true;
+        }
+        // Windows lets only the program with the last input change the front window,
+        // so join that program's input queue for a moment.
+        let (us, them) = (GetCurrentThreadId(), GetWindowThreadProcessId(front, null_mut()));
+        let joined = us != them && AttachThreadInput(us, them, 1) != 0;
+        if IsIconic(h) != 0 {
+            ShowWindow(h, SW_RESTORE);
+        }
+        SetForegroundWindow(h);
+        if joined {
+            AttachThreadInput(us, them, 0);
+        }
+        for _ in 0..30 {
+            if GetForegroundWindow() == h {
+                std::thread::sleep(std::time::Duration::from_millis(60)); // let it take the keyboard
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+    false
+}
+
+pub fn cursor() -> (i32, i32) {
+    let mut p = POINT { x: 0, y: 0 };
+    unsafe { GetCursorPos(&mut p) };
+    (p.x, p.y)
+}
+
+pub fn escape_down() -> bool {
+    down(VK_ESCAPE)
+}
+
+pub fn ctrl_down() -> bool {
+    down(VK_CONTROL)
+}
+
+fn down(key: VIRTUAL_KEY) -> bool {
+    (unsafe { GetAsyncKeyState(key as i32) }) < 0
+}
+
+/// The main monitor, for placing the window while the game is not running.
+pub fn monitor() -> Screen {
+    let (w, h) = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
+    Screen { x: 0, y: 0, w, h }
+}
+
+/// Lets the command line modes print; the program itself has no console.
+pub fn attach_console() {
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+/// `false` if another copy is already running. Held until the program ends.
+pub fn only_copy() -> bool {
+    unsafe {
+        let h = CreateMutexW(null(), 0, w!("Local\\StashFiyatTekKopya"));
+        h.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
+    }
+}
+
+/// The user's Documents folder, wherever it was moved to.
+pub fn documents() -> Option<std::path::PathBuf> {
+    if let Some(d) = trial() {
+        return Some(d);
+    }
+    unsafe {
+        let mut p = null_mut();
+        let ok = SHGetKnownFolderPath(&FOLDERID_Documents, 0, null_mut(), &mut p) == 0;
+        let len = (0..).take_while(|&i| ok && *p.add(i) != 0).count();
+        let path = ok.then(|| String::from_utf16_lossy(std::slice::from_raw_parts(p, len)).into());
+        CoTaskMemFree(p as _);
+        path
+    }
+}
+
+/// The folder with the game's settings and filters.
+pub fn game_documents() -> Option<std::path::PathBuf> {
+    documents().map(|d| d.join("My Games").join("Path of Exile 2")).filter(|d| d.exists())
+}
+
+/// The clock on the wall in seconds since 1970, as the game's log counts it.
+pub fn local_time() -> i64 {
+    let mut t = unsafe { std::mem::zeroed() };
+    unsafe { GetLocalTime(&mut t) };
+    let (h, m, s) = (t.wHour as i64, t.wMinute as i64, t.wSecond as i64);
+    crate::log::days(t.wYear as i64, t.wMonth as i64, t.wDay as i64) * 86400 + h * 3600 + m * 60 + s
+}
+
+/// A stand-in for the user's documents, so trying the page touches neither their filters nor the game.
+pub fn trial() -> Option<std::path::PathBuf> {
+    if cfg!(debug_assertions) { std::env::var_os("STASH_DENEME").map(Into::into) } else { None }
+}
+
+/// Opens an address or a folder with the user's own program for it.
+pub fn open(target: &str) -> bool {
+    if trial().is_some() {
+        println!("aç: {target}");
+        return true;
+    }
+    let t: Vec<u16> = target.encode_utf16().chain([0]).collect();
+    unsafe { ShellExecuteW(null_mut(), w!("open"), t.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
+}
+
+pub fn alert(text: &str) {
+    let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), w!("Stash Fiyat"), MB_OK | MB_ICONERROR | MB_TOPMOST) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn keys() {
+        assert_eq!(parse_key("F6").unwrap(), Key { mods: 0, vk: 0x75 });
+        assert_eq!(parse_key("Ctrl + F9").unwrap(), Key { mods: MOD_CONTROL, vk: 0x78 });
+        assert_eq!(parse_key("shift+f").unwrap().vk, b'F' as u32);
+        assert!(parse_key("Shift").is_err());
+        assert!(parse_key("F99").is_err());
+    }
+}

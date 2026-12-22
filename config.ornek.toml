@@ -1,0 +1,40 @@
+# Bu dosya ilk çalıştırmada config.toml olarak kopyalanır.
+
+# "auto" = güncel softcore lig. Elle: "Standard", "HC Conquerors of Wraeclast" ...
+lig = "auto"
+
+# Hesap adın, ör. "Isim#1234". Public sekmelerini bulmak için gerekli; pencereden de yazılır.
+# Bu ad yalnızca pathofexile.com'a gönderilir.
+hesap = ""
+
+# gizli_sekmeler, gosterim ve esc_gizler yalnızca ilk açılıştaki değerlerdir;
+# sonrasında pencerede ne seçtiysen o geçerlidir.
+
+# Gizlenecek sekmelerin adları, ör. ["5", "Satış"]
+gizli_sekmeler = []
+
+# "karma"  = currency/unique poe.ninja'dan (anında), geri kalan trade sitesinden
+# "trade"  = unique'ler de trade sitesinden (daha yavaş, hız sınırına takılır)
+fiyat_kaynagi = "karma"
+
+# "hepsi" = exalted + chaos + divine, "tek" = sadece en okunaklı birim
+gosterim = "hepsi"
+
+# İmleç stash üzerindeyken katmanın opaklığı (oyunun eşya kutusu okunsun diye)
+imlec_ustunde_opaklik = 0.45
+
+# Esc'ye basınca katman gizlensin
+esc_gizler = true
+
+# Yalnızca penceredeki "Klavye kısayolları" ayarı açıkken çalışır.
+[tuslar]
+esya_oku = "F6"           # açık sekmenin tamamını oku (imleç bir eşyanın üzerindeyken)
+elle_temizle = "Shift+F6" # F6 ile okunanları sil
+sonraki_sekme = "F7"      # sıradaki public sekmeye geç
+sekmeleri_yenile = "Shift+F7"
+duzen = "F9"              # normal 12x12 -> quad 24x24 -> özel sekme
+klasor = "Shift+F9"       # sekme bir klasörün içindeyse ızgara aşağı kayar
+kalibre = "Ctrl+F9"       # fiyatların yerini ayarla
+goster_gizle = "F10"
+gosterim_degistir = "Shift+F10"
+rapor = "F11"             # pencereyi öne getir

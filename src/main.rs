@@ -1,0 +1,520 @@
+//! Path of Exile 2 stash fiyat katmanı.
+#![cfg_attr(not(test), windows_subsystem = "windows")]
+
+mod actions;
+mod app;
+mod capture;
+mod chat;
+mod check;
+mod config;
+mod data;
+mod filter;
+mod item;
+mod layout;
+mod log;
+mod net;
+#[cfg(debug_assertions)]
+mod prepare;
+mod price;
+mod render;
+mod report;
+mod stash;
+mod ui;
+mod window;
+
+use anyhow::{Context, Result};
+use app::{App, Scope};
+use capture::Copied;
+use config::{Config, Strip, View};
+use layout::{Calibration, Pos, Screen, Spot, TabKind};
+use render::Renderer;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use ui::shell::{self, Status};
+use window::{Event, Overlay};
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    window::use_real_pixels();
+    if !args.is_empty() {
+        window::attach_console();
+    }
+    let res = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => run(),
+        ["fiyatla", file] => price_file(file),
+        ["onizle", out] => preview(out),
+        #[cfg(debug_assertions)]
+        ["veri", folder] => prepare::run(folder, "data/oyun.json"),
+        #[cfg(debug_assertions)]
+        ["dene", script] => Config::load().and_then(|c| ui::trial::run(Arc::new(App::new(c)), script)),
+        ["kart", file, out] => preview_card(file, out),
+        _ => {
+            println!(
+                "Kullanım:\n  stash-fiyat                  programı başlat\n  \
+                 stash-fiyat fiyatla <dosya>  Ctrl+C metnini fiyatla\n  \
+                 stash-fiyat onizle <png>     ayardaki hesabın ilk public sekmesini resme çiz\n  \
+                 stash-fiyat kart <dosya> <png>  oyundaki fiyat kartını resme çiz"
+            );
+            Ok(())
+        }
+    };
+    if let Err(e) = res {
+        eprintln!("Hata: {e:#}");
+        if args.is_empty() {
+            window::alert(&format!("{e:#}"));
+        }
+        std::process::exit(1);
+    }
+}
+
+/// Position of the key that brings the window to the front in `keys`.
+const FRONT_KEY: usize = 9;
+
+/// Ids of the shortcuts chosen in the window, after the fixed ones in the config file.
+const CHECK_KEY: usize = 100;
+const WINDOW_KEY: usize = 101;
+const WIKI_KEY: usize = 102;
+const FIND_KEY: usize = 103;
+const MACRO_KEYS: usize = 200;
+
+/// The quick answer goes away once the cursor has moved this far (at 1440p).
+const CARD_REACH: f32 = 110.0;
+
+fn run() -> Result<()> {
+    if !window::only_copy() {
+        shell::front();
+        return Ok(());
+    }
+    let cfg = Config::load()?;
+    let t = &cfg.tuslar;
+    // `on_key` relies on this order.
+    let keys: Vec<(String, window::Key)> = [
+        &t.esya_oku,
+        &t.elle_temizle,
+        &t.sonraki_sekme,
+        &t.sekmeleri_yenile,
+        &t.duzen,
+        &t.klasor,
+        &t.kalibre,
+        &t.goster_gizle,
+        &t.gosterim_degistir,
+        &t.rapor,
+    ]
+    .into_iter()
+    .map(|k| Ok((k.clone(), window::parse_key(k)?)))
+    .collect::<Result<_>>()?;
+    let mut overlay = Overlay::new(true)?;
+    let mut card = Overlay::new(false)?;
+    let mut strip = Overlay::new(false)?;
+    let renderer = Renderer::new()?;
+    let app = start(cfg);
+    let beside = window::game().map_or_else(window::monitor, |g| g.0);
+    let mut window = shell::open(app.clone(), &beside);
+
+    let busy = Arc::new(AtomicBool::new(false));
+    let mut registered: Vec<(usize, window::Key)> = vec![];
+    let mut refused: Vec<String> = vec![];
+    let (mut ctrl_was_down, mut esc_was_down) = (false, false);
+    let mut drawn = None;
+    let mut image = None;
+    let mut carded = None;
+    let mut marked = None;
+    let mut told: Option<Vec<render::Span>> = None;
+
+    while let Some(event) = overlay.next() {
+        let topmost = app.lock().prefs.ustte;
+        let in_window = match window.tick(topmost) {
+            Status::Closed => break,
+            Status::Open { focused } => focused,
+        };
+        let game = window::game();
+        let in_game = game.is_some_and(|(_, f)| f);
+        let focused = game.is_some() && (in_game || in_window);
+        // Hotkeys are claimed only while the game or our window has focus, so other programs keep theirs.
+        let wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game);
+        let now: Vec<(usize, window::Key)> = wanted.iter().map(|(i, k, _)| (*i, *k)).collect();
+        if now != registered {
+            registered.iter().for_each(|(i, _)| overlay.unregister(*i));
+            let taken: Vec<String> = wanted.iter().filter(|(i, k, _)| !overlay.register(*i, *k)).map(|(_, _, n)| n.clone()).collect();
+            registered = now;
+            if !taken.is_empty() && taken != refused {
+                app.lock().say(format!("Başka bir programın kullandığı tuşlar: {}", taken.join(", ")));
+                refused = taken;
+            }
+        }
+        let Some((screen, _)) = game.filter(|_| focused) else {
+            overlay.hide();
+            card.hide();
+            strip.hide();
+            (drawn, carded, marked, told) = (None, None, None, None);
+            continue;
+        };
+        match event {
+            Event::Hotkey(FRONT_KEY | WINDOW_KEY) => {
+                shell::front();
+            }
+            Event::Hotkey(CHECK_KEY) => aside(&app, &busy, |app| read_for_check(app, window::cursor())),
+            Event::Hotkey(WIKI_KEY) => aside(&app, &busy, |app| {
+                if hovered(app).is_some_and(|i| !window::open(&i.wiki())) {
+                    app.lock().tell("Tarayıcı açılamadı");
+                }
+            }),
+            Event::Hotkey(FIND_KEY) => aside(&app, &busy, |app| {
+                if let Some(Err(e)) = hovered(app).map(|i| chat::send(&i.search_text(), chat::Into::Search)) {
+                    app.lock().tell(&e);
+                }
+            }),
+            Event::Hotkey(id) if id >= MACRO_KEYS => {
+                aside(&app, &busy, move |app| {
+                    let m = app.lock().prefs.makrolar.get(id - MACRO_KEYS).cloned();
+                    if let Some(Err(e)) = m.map(|m| actions::run_macro(app, &m)) {
+                        app.lock().say(e);
+                    }
+                });
+            }
+            Event::Hotkey(id) => on_key(&app, id, &screen, &busy),
+            Event::Tick => {}
+        }
+
+        let mut s = app.lock();
+        s.expire_message();
+        let (ctrl, esc) = (window::ctrl_down(), window::escape_down());
+        let k = screen.h as f32 / 1440.0;
+        if in_game && esc && !esc_was_down {
+            (s.card, s.toast, s.highlight) = (None, None, None);
+            if s.calibrating.take().is_some() {
+                s.version += 1;
+            } else if s.prefs.esc_gizler && s.visible {
+                s.visible = false;
+                s.version += 1;
+            }
+        } else if in_game && ctrl && !ctrl_was_down && s.calibrating.is_some() {
+            mark_corner(&app, &mut s, &screen);
+        }
+        (ctrl_was_down, esc_was_down) = (ctrl, esc);
+
+        // The quick answer follows the item, an offer sits at the top.
+        let (cx, cy) = window::cursor();
+        if s.card.is_some_and(|(x, y)| ((x - cx) as f32).hypot((y - cy) as f32) > CARD_REACH * k) {
+            s.card = None;
+        }
+        s.toast.take_if(|t| t.1 <= std::time::Instant::now());
+        s.highlight.take_if(|h| h.until <= std::time::Instant::now());
+        let content = match (&s.card, &s.toast, &s.check) {
+            (Some(at), _, Some(c)) if in_game => Some((Some(*at), c.id, c.busy, None)),
+            (_, Some((_, until)), _) if in_game => Some((None, 0, false, Some(*until))),
+            _ => None,
+        };
+        if content != carded {
+            let lines = match (&content, &s.check, &s.toast) {
+                (Some((Some(_), ..)), Some(c), _) => render::check_card(c, s.rates(), &s.prefs.tus_pencere),
+                (Some((None, ..)), _, Some((t, _))) => toast_card(t),
+                _ => vec![],
+            };
+            match renderer.card(&lines, k).filter(|_| !lines.is_empty()) {
+                Some(pm) => card.show(&pm, place_card(&screen, &pm, content.and_then(|c| c.0), k), 1.0),
+                None => card.hide(),
+            }
+            carded = content;
+        }
+
+        let facts = (in_game && s.prefs.serit != Strip::Kapali).then(|| {
+            let log = app.log();
+            let map = log.running().and_then(|(i, secs)| Some((log.runs.get(i)?.name.clone(), secs + log.quiet())));
+            render::map_strip(map.as_ref().map(|(n, secs)| (n.as_str(), *secs)), log.session(), s.rates().exalted)
+        });
+        if facts != told {
+            match facts.as_ref().and_then(|f| renderer.hud(f, k)) {
+                Some(pm) => {
+                    let x = match s.prefs.serit {
+                        Strip::Sol => screen.x,
+                        Strip::Sag => screen.x + screen.w - pm.width() as i32,
+                        _ => screen.x + (screen.w - pm.width() as i32) / 2,
+                    };
+                    strip.show(&pm, Screen { x, y: screen.y, w: pm.width() as i32, h: pm.height() as i32 }, 1.0);
+                }
+                None => strip.hide(),
+            }
+            told = facts;
+        }
+
+        // Pointing at a sold item goes before the prices.
+        if let Some(h) = s.highlight.clone() {
+            drawn = None;
+            if marked.as_ref() == Some(&(h.clone(), screen)) {
+                continue;
+            }
+            let page = s.pages.iter().find(|p| p.public && p.name == h.tab);
+            let kind = page.map_or(if h.place.0.max(h.place.1) > 12 { TabKind::Quad } else { TabKind::Normal }, |p| p.kind);
+            let pos = Pos::Cell { x: h.place.0.saturating_sub(1), y: h.place.1.saturating_sub(1), w: 1, h: 1 };
+            // The whole item if we know it, else the one cell the buyer named.
+            let pos = page.and_then(|p| p.items.iter().find(|i| i.pos.covers(pos))).map_or(pos, |i| i.pos);
+            let grid = screen.grid(page.is_some_and(|p| p.folder), &s.calibration);
+            let text = format!("{} · {}. sütun, {}. satır (Esc: kapat)", h.tab, h.place.0, h.place.1);
+            drop(s);
+            let picture = layout::rect(&screen, &grid, kind, pos).and_then(|r| renderer.frame(&screen, &grid, r, &text));
+            if let Some(pm) = picture {
+                overlay.show(&pm, screen.canvas(&grid), 1.0);
+            }
+            marked = Some((h, screen));
+            continue;
+        }
+        marked = None;
+        // With several tabs chosen there is no telling which one is open in the game.
+        if !s.visible || s.scope != Scope::Tab {
+            drop(s);
+            overlay.hide();
+            drawn = None;
+            continue;
+        }
+        let grid = screen.grid(s.page().folder, &s.calibration);
+        let (px, py) = panel_point(&screen);
+        let hover = s.calibrating.is_none() && layout::locate(&screen, &grid, s.page().kind, px, py).is_some();
+        let picture = (s.version, screen);
+        if drawn == Some((picture, hover)) {
+            continue;
+        }
+        if image.is_none() || drawn.is_none_or(|(p, _)| p != picture) {
+            image = renderer.draw(&screen, &grid, s.page(), s.rates(), s.prefs.gosterim, &s.status(), |i| s.label(i));
+        }
+        drop(s);
+        if let Some(pm) = &image {
+            overlay.show(pm, screen.canvas(&grid), if hover { app.cfg.imlec_ustunde_opaklik } else { 1.0 });
+            drawn = Some((picture, hover));
+        }
+    }
+    Ok(())
+}
+
+/// Every shortcut that should work right now: id, key and its name.
+fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool, in_game: bool) -> Vec<(usize, window::Key, String)> {
+    let mut out: Vec<(usize, window::Key, String)> = vec![];
+    if in_game && p.oyun_tuslari {
+        let chosen = [(CHECK_KEY, &p.tus_fiyat), (WINDOW_KEY, &p.tus_pencere), (WIKI_KEY, &p.tus_wiki), (FIND_KEY, &p.tus_bul)];
+        let macros = p.makrolar.iter().enumerate().map(|(i, m)| (MACRO_KEYS + i, &m.tus));
+        for (id, name) in chosen.into_iter().chain(macros) {
+            if let Ok(k) = window::parse_key(name) {
+                if !out.iter().any(|(_, o, _)| *o == k) {
+                    out.push((id, k, name.clone()));
+                }
+            }
+        }
+    }
+    if focused && p.kisayollar {
+        for (i, (name, k)) in fixed.iter().enumerate() {
+            if !out.iter().any(|(_, o, _)| o == k) {
+                out.push((i, *k, name.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Runs slow work off the message loop, one piece at a time.
+fn aside(app: &Arc<App>, busy: &Arc<AtomicBool>, work: impl FnOnce(&App) + Send + 'static) {
+    if !busy.swap(true, Ordering::SeqCst) {
+        let (app, busy) = (app.clone(), busy.clone());
+        std::thread::spawn(move || {
+            work(&app);
+            busy.store(false, Ordering::SeqCst);
+        });
+    }
+}
+
+fn toast_card(lines: &[String]) -> Vec<render::Line> {
+    let style = [([150, 240, 160], 20.0), ([255, 255, 255], 18.0), ([255, 208, 90], 18.0)];
+    lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| {
+            let (c, size) = style.get(i).copied().unwrap_or(([165, 160, 150], 15.0));
+            render::Line::new(l.clone(), c, size)
+        })
+        .collect()
+}
+
+/// Beside the item, or at the top centre for messages; always inside the game.
+fn place_card(screen: &Screen, pm: &tiny_skia::Pixmap, at: Option<(i32, i32)>, k: f32) -> Screen {
+    let (w, h) = (pm.width() as i32, pm.height() as i32);
+    let gap = (36.0 * k) as i32;
+    let (x, y) = match at {
+        Some((x, y)) => (if x + gap + w > screen.x + screen.w { x - gap - w } else { x + gap }, y + gap),
+        None => (screen.x + (screen.w - w) / 2, screen.y + (90.0 * k) as i32),
+    };
+    Screen {
+        x: x.clamp(screen.x, (screen.x + screen.w - w).max(screen.x)),
+        y: y.clamp(screen.y, (screen.y + screen.h - h).max(screen.y)),
+        w,
+        h,
+    }
+}
+
+fn read_for_check(app: &App, at: (i32, i32)) {
+    if let Some(i) = hovered(app) {
+        app.check(i, Some(at));
+    }
+}
+
+/// The item under the cursor; says why if there is none.
+fn hovered(app: &App) -> Option<item::Item> {
+    let problem = match capture::copy_hovered(true) {
+        Copied::Text(t) => match item::parse_clipboard(&t) {
+            Some(i) => return Some(i),
+            None => "Kopyalanan metin bir eşya değil (oyun dili İngilizce olmalı)",
+        },
+        Copied::Nothing => "İmlecin altında eşya yok",
+        Copied::Blocked => "Tuş gönderilemedi: oyun yönetici modundaysa bunu da öyle çalıştır",
+    };
+    app.lock().tell(problem);
+    None
+}
+
+/// Starts the pricing thread and lists the public tabs.
+fn start(cfg: Config) -> Arc<App> {
+    let app = Arc::new(App::new(cfg));
+    let worker = app.clone();
+    std::thread::spawn(move || worker.worker());
+    let watcher = app.clone();
+    std::thread::spawn(move || watcher.watch_log());
+    app.first_look();
+    app
+}
+
+/// Records the grid corner under the cursor: top left first, then bottom right.
+fn mark_corner(app: &App, s: &mut app::State, screen: &Screen) {
+    let (px, py) = panel_point(screen);
+    match s.calibrating.take() {
+        Some(Some((x, y))) if px - x > 100.0 && py - y > 100.0 => {
+            let h = screen.h as f32;
+            let found = Some([x / h, y / h, ((px - x) + (py - y)) / 2.0 / h]);
+            s.calibration = if s.page().folder {
+                Calibration { folder: found, ..s.calibration }
+            } else {
+                Calibration { normal: found, ..s.calibration }
+            };
+            app.save_calibration(&s.calibration);
+            s.say("Izgara ayarlandı");
+        }
+        Some(Some(_)) => s.say("Olmadı: önce sol üst, sonra sağ alt köşe. Baştan dene"),
+        _ => s.calibrating = Some(Some((px, py))),
+    }
+    s.version += 1;
+}
+
+/// Cursor position relative to the stash panel.
+fn panel_point(screen: &Screen) -> (f32, f32) {
+    let (p, (x, y)) = (screen.panel(), window::cursor());
+    ((x - p.x) as f32, (y - p.y) as f32)
+}
+
+fn on_key(app: &Arc<App>, id: usize, screen: &Screen, busy: &Arc<AtomicBool>) {
+    let (px, py) = panel_point(screen);
+    let mut s = app.lock();
+    match id {
+        0 => {
+            let spot = Spot { screen: *screen, x: px, y: py };
+            drop(s);
+            aside(app, busy, move |app| read_hovered(app, spot));
+            return;
+        }
+        1 => {
+            s.pages[0].items.clear();
+            s.say("Elle okunanlar silindi");
+        }
+        2 | 3 => {
+            drop(s);
+            return app.next_tab(id == 3);
+        }
+        4 | 5 => {
+            let (kind, folder) = (s.page().kind, s.page().folder);
+            let (kind, folder) = if id == 4 { (kind.next(), folder) } else { (kind, !folder) };
+            s.say(format!("Düzen: {}{}", kind.name(), if folder { ", klasör içinde" } else { "" }));
+            drop(s);
+            return app.set_layout(kind, folder);
+        }
+        6 => (s.calibrating, s.highlight) = (Some(None), None),
+        7 => {
+            s.visible = !s.visible;
+            s.version += 1;
+            return;
+        }
+        _ => {
+            s.prefs.gosterim = if s.prefs.gosterim == View::Hepsi { View::Tek } else { View::Hepsi };
+            s.prefs.save(&app.cfg);
+        }
+    }
+    s.visible = true;
+    s.version += 1;
+}
+
+fn read_hovered(app: &App, spot: Spot) {
+    match capture::copy_hovered(false) {
+        Copied::Text(t) => match item::parse_clipboard(&t) {
+            Some(i) => app.captured(spot, i),
+            None => app.lock().say("Kopyalanan metin bir eşya değil (oyun dili İngilizce olmalı)"),
+        },
+        Copied::Nothing => app.captured_nothing(spot),
+        Copied::Blocked => app.lock().say("Tuş gönderilemedi: oyun yönetici modundaysa bunu da öyle çalıştır"),
+    }
+}
+
+/// Runs the worker until every item on the page has an answer.
+fn settle(app: &App) -> Result<()> {
+    let mut w = app::Worker::start(app)?;
+    while !app.lock().settled() {
+        std::thread::sleep(w.step());
+    }
+    Ok(())
+}
+
+fn price_file(file: &str) -> Result<()> {
+    let item = item::parse_clipboard(&std::fs::read_to_string(file)?).context("dosyada geçerli bir eşya metni yok")?;
+    println!("{item:#?}");
+    let app = App::new(Config::load()?);
+    app.lock().scope = Scope::Tab;
+    app.lock().page_mut().put(Pos::Cell { x: 0, y: 0, w: 1, h: 1 }, item.clone());
+    settle(&app)?;
+    let s = app.lock();
+    println!("{:?}\n{}", s.label(&item), s.summary());
+    Ok(())
+}
+
+/// Draws the quick answer for an item text, as it would appear over the game.
+fn preview_card(file: &str, out: &str) -> Result<()> {
+    let item = item::parse_clipboard(&std::fs::read_to_string(file)?).context("dosyada geçerli bir eşya metni yok")?;
+    let app = App::new(Config::load()?);
+    app.check(item, None);
+    let mut w = app::Worker::start(&app)?;
+    while app.lock().check.as_ref().is_none_or(|c| c.busy) {
+        std::thread::sleep(w.step());
+    }
+    let s = app.lock();
+    let c = s.check.as_ref().context("sonuç yok")?;
+    println!("{}\n{}", c.summary(s.rates()), serde_json::to_string(&check::query(&c.item, &c.rows, &c.options))?);
+    for r in &c.rows {
+        println!("{} {:<8} {:>9} {:?} {}", if r.on { "x" } else { " " }, r.kind, r.min.unwrap_or(0.0), r.tier, r.text);
+    }
+    println!("{} ilan, hata: {:?}, gevşetildi: {}", c.total, c.error, c.loosened);
+    Renderer::new()?.card(&render::check_card(c, s.rates(), "Ctrl+Shift+D"), 1.0).context("çizilemedi")?.save_png(out)?;
+    Ok(())
+}
+
+fn preview(out: &str) -> Result<()> {
+    let cfg = Config::load()?;
+    let renderer = Renderer::new()?;
+    let app = App::new(cfg);
+    app.next_tab(true);
+    settle(&app)?;
+    let s = app.lock();
+    for p in &s.page().items {
+        println!("{:?} {} x{} -> {:?}", p.pos, p.item.label(), p.item.stack, s.label(&p.item));
+    }
+    let screen = window::game().map_or(Screen { x: 0, y: 0, w: 2560, h: 1440 }, |g| g.0);
+    let grid = screen.grid(s.page().folder, &s.calibration);
+    renderer
+        .draw(&screen, &grid, s.page(), s.rates(), s.prefs.gosterim, &s.summary(), |i| s.label(i))
+        .context("çizilemedi")?
+        .save_png(out)?;
+    println!("{out} yazıldı");
+    Ok(())
+}
