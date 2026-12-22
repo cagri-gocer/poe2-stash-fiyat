@@ -71,7 +71,19 @@ fn fit(w: usize, h: usize) -> Fitted {
         let (nw, nh) = ((img.width() as f32 * kx) as usize, (img.height() as f32 * ky) as usize);
         let (nw, nh) = (nw.min(w - x0.min(w)).max(1), nh.min(h - y0.min(h)).max(1));
         let small = if (nw as u32, nh as u32) == img.dimensions() { img } else { resize(&img, nw as u32, nh as u32, FilterType::Triangle) };
-        (x0, y0, nw, small.into_raw())
+        let mut px = small.into_raw();
+        // A lamp's faint outermost light must not end in a straight line.
+        let soft = 60.0 * kx;
+        let near = |v: usize, n: usize| ((v.min(n - 1 - v)) as f32 / soft).min(1.0);
+        if i > 0 {
+            for (n, c) in px.chunks_exact_mut(3).enumerate() {
+                let k = near(n % nw, nw).min(near(n / nw, nh));
+                if k < 1.0 {
+                    c.iter_mut().for_each(|v| *v = (*v as f32 * k) as u8);
+                }
+            }
+        }
+        (x0, y0, nw, px)
     };
     let layers = std::thread::scope(|s| {
         let jobs: Vec<_> = (0..LAYERS.len()).map(|i| s.spawn(move || one(i))).collect();
