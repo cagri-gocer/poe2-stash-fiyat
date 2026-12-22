@@ -19,6 +19,7 @@ mod ledger;
 mod log;
 mod looked;
 mod net;
+mod pace;
 #[cfg(debug_assertions)]
 mod prepare;
 mod price;
