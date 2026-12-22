@@ -221,6 +221,15 @@ impl Trial {
                 self.settle();
                 self.save(rest)?;
             }
+            // panel <ad> <png> [basılacak yazı]
+            "panel" => {
+                let mut w = rest.splitn(3, ' ');
+                let (id, file) = (w.next().unwrap_or(""), w.next().unwrap_or("panel.png"));
+                let c = super::hud::picture(&self.ui.app, id, w.next())?;
+                // Over a middle grey, so what is see-through shows.
+                let rgb: Vec<u8> = c.px.iter().flat_map(|p| [16, 8, 0].map(|s| ((p >> s & 0xff) + (255 - (p >> 24)) * 90 / 255) as u8)).collect();
+                image::save_buffer(file, &rgb, c.w as u32, c.h as u32, image::ColorType::Rgb8)?;
+            }
             "liste" => self.names().iter().for_each(|n| println!("  {:?} {:?}{}", n.0, n.1, if n.2 { "" } else { " (kapalı)" })),
             "gez" => self.crawl(self.ui.view),
             _ => bail!("bilinmeyen adım: {line}"),

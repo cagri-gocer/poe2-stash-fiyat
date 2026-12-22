@@ -2,6 +2,7 @@
 
 use crate::layout::Screen;
 use anyhow::{bail, Result};
+use std::cell::RefCell;
 use std::ptr::{null, null_mut};
 use tiny_skia::Pixmap;
 use windows_sys::w;
@@ -25,6 +26,33 @@ pub struct Overlay {
 pub enum Event {
     Tick,
     Hotkey(usize),
+    /// The mouse did something over one of the panels.
+    Panel,
+}
+
+/// The mouse over a panel, in the panel's own pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PanelEvent {
+    Move(i32, i32),
+    /// The left button and whether it went down.
+    Button(i32, i32, bool),
+    /// Notches, upwards positive.
+    Wheel(f32),
+}
+
+thread_local! {
+    /// All panels live on the thread of the game loop.
+    static PANEL_EVENTS: RefCell<Vec<(isize, PanelEvent)>> = const { RefCell::new(vec![]) };
+}
+
+/// Takes what happened over one panel since the last call.
+pub fn take_panel_events(panel: isize) -> Vec<PanelEvent> {
+    PANEL_EVENTS.with_borrow_mut(|all| {
+        let (mine, rest) = all.drain(..).partition(|e| e.0 == panel);
+        *all = rest;
+        let mine: Vec<(isize, PanelEvent)> = mine;
+        mine.into_iter().map(|e| e.1).collect()
+    })
 }
 
 /// Must run before any window or coordinate call so sizes are real pixels.
@@ -42,19 +70,61 @@ unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     DefWindowProcW(h, msg, wp, lp)
 }
 
+unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let at = ((lp & 0xffff) as i16 as i32, (lp >> 16 & 0xffff) as i16 as i32);
+    let e = match msg {
+        // The game keeps the keyboard while its panels are pressed.
+        WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE => PanelEvent::Move(at.0, at.1),
+        WM_LBUTTONDOWN => {
+            SetCapture(h);
+            PanelEvent::Button(at.0, at.1, true)
+        }
+        WM_LBUTTONUP => {
+            ReleaseCapture();
+            PanelEvent::Button(at.0, at.1, false)
+        }
+        WM_MOUSEWHEEL => PanelEvent::Wheel((wp >> 16 & 0xffff) as i16 as f32 / 120.0),
+        _ => return overlay_proc(h, msg, wp, lp),
+    };
+    PANEL_EVENTS.with_borrow_mut(|all| {
+        // Only the last of many moves matters.
+        if let (PanelEvent::Move(..), Some((w, PanelEvent::Move(..)))) = (e, all.last()) {
+            if *w == h as isize {
+                all.pop();
+            }
+        }
+        all.push((h as isize, e));
+    });
+    0
+}
+
 impl Overlay {
     /// Only one overlay needs to `tick`; the message loop is shared.
     pub fn new(tick: bool) -> Result<Overlay> {
+        let o = Overlay::create(w!("StashFiyatKatmani"), overlay_proc, WS_EX_TRANSPARENT)?;
+        if tick {
+            unsafe { SetTimer(o.hwnd, 1, 40, None) };
+        }
+        Ok(o)
+    }
+
+    /// A window over the game that takes the mouse but never the keyboard.
+    pub fn panel() -> Result<Overlay> {
+        Overlay::create(w!("StashFiyatPanel"), panel_proc, 0)
+    }
+
+    fn create(class: *const u16, proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT, extra: WINDOW_EX_STYLE) -> Result<Overlay> {
         unsafe {
             let inst = GetModuleHandleW(null());
-            let class = w!("StashFiyatKatmani");
             let mut wc: WNDCLASSW = std::mem::zeroed();
-            wc.lpfnWndProc = Some(overlay_proc);
+            wc.lpfnWndProc = Some(proc);
+            wc.hCursor = LoadCursorW(null_mut(), IDC_ARROW);
             wc.hInstance = inst;
             wc.lpszClassName = class;
             RegisterClassW(&wc);
             let hwnd = CreateWindowExW(
-                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                WS_EX_LAYERED | extra | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
                 w!("Stash Fiyat"),
                 WS_POPUP,
@@ -70,10 +140,20 @@ impl Overlay {
             if hwnd.is_null() {
                 bail!("katman penceresi açılamadı ({})", GetLastError());
             }
-            if tick {
-                SetTimer(hwnd, 1, 40, None);
-            }
             Ok(Overlay { hwnd, shown: false })
+        }
+    }
+
+    pub fn id(&self) -> isize {
+        self.hwnd as isize
+    }
+
+    /// Lets clicks through to what is behind, or takes them.
+    pub fn set_through(&self, on: bool) {
+        unsafe {
+            let old = GetWindowLongPtrW(self.hwnd, GWL_EXSTYLE);
+            let bit = WS_EX_TRANSPARENT as isize;
+            SetWindowLongPtrW(self.hwnd, GWL_EXSTYLE, if on { old | bit } else { old & !bit });
         }
     }
 
@@ -87,6 +167,9 @@ impl Overlay {
                     WM_HOTKEY => return Some(Event::Hotkey(m.wParam)),
                     _ => {
                         DispatchMessageW(&m);
+                        if PANEL_EVENTS.with_borrow(|e| !e.is_empty()) {
+                            return Some(Event::Panel);
+                        }
                     }
                 }
             }
@@ -101,9 +184,17 @@ impl Overlay {
         }
     }
 
-    /// Uploads the image at the given position with an overall opacity.
+    /// Shows the image at the given position with an overall opacity.
     pub fn show(&mut self, pm: &Pixmap, at: Screen, alpha: f32) {
-        let (w, h) = (pm.width() as i32, pm.height() as i32);
+        // Both sides are premultiplied.
+        let px: Vec<u32> = pm.data().chunks_exact(4).map(|s| u32::from_be_bytes([s[3], s[0], s[1], s[2]])).collect();
+        self.blit(&px, (pm.width() as usize, pm.height() as usize), at, alpha);
+    }
+
+    /// Uploads 0xAARRGGBB pixels.
+    pub fn blit(&mut self, px: &[u32], (w, h): (usize, usize), at: Screen, alpha: f32) {
+        assert_eq!(px.len(), w * h);
+        let (w, h) = (w as i32, h as i32);
         unsafe {
             let mut bi: BITMAPINFO = std::mem::zeroed();
             bi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -118,10 +209,7 @@ impl Overlay {
                 DeleteDC(dc);
                 return;
             }
-            let dst = std::slice::from_raw_parts_mut(bits as *mut u8, pm.data().len());
-            for (d, s) in dst.chunks_exact_mut(4).zip(pm.data().chunks_exact(4)) {
-                d.copy_from_slice(&[s[2], s[1], s[0], s[3]]); // both sides are premultiplied
-            }
+            std::slice::from_raw_parts_mut(bits as *mut u32, px.len()).copy_from_slice(px);
             let old = SelectObject(dc, bmp);
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
@@ -282,6 +370,11 @@ pub fn cursor() -> (i32, i32) {
 
 pub fn escape_down() -> bool {
     down(VK_ESCAPE)
+}
+
+pub fn button_down() -> bool {
+    // The left button of the hand the player uses.
+    down(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON })
 }
 
 pub fn ctrl_down() -> bool {

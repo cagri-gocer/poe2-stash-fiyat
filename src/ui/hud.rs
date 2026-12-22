@@ -1,0 +1,508 @@
+//! Oyun içi paneller: oyunun üstünde duran, tıklanabilen küçük pencereler. Odağı oyundan almazlar;
+//! başlığından sürüklenir, iğnelenince tıklamalar arkasına, oyuna geçer.
+//!
+//! Yeni panel: `Panel`'i uygula ve `all()` listesine ekle.
+
+use super::kit::*;
+use super::raster::{Canvas, Raster};
+use crate::app::App;
+use crate::lang::t;
+use crate::layout::Screen;
+use crate::window::{self, Overlay, PanelEvent};
+use egui::*;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// How a panel is shown; kept between runs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub on: bool,
+    /// Share of the free space left of and above the panel, 0 to 1.
+    pub x: f32,
+    pub y: f32,
+    /// Fixed: clicks go through to the game, except on the pin itself.
+    pub pin: bool,
+    pub opacity: f32,
+    /// Only the most important, in little space.
+    pub small: bool,
+    pub scale: f32,
+}
+
+impl Default for Place {
+    fn default() -> Place {
+        Place { on: true, x: 1.0, y: 0.3, pin: false, opacity: 1.0, small: false, scale: 1.0 }
+    }
+}
+
+#[derive(Default)]
+struct Places {
+    file: Option<PathBuf>,
+    all: BTreeMap<String, Place>,
+}
+
+static PLACES: Mutex<Places> = Mutex::new(Places { file: None, all: BTreeMap::new() });
+
+fn places() -> MutexGuard<'static, Places> {
+    PLACES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Reads the saved places; the window and the game loop share them afterwards.
+pub fn load(file: PathBuf) {
+    let all = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    *places() = Places { file: Some(file), all };
+}
+
+/// How the panel `p` is shown right now.
+pub fn place(p: &dyn Panel) -> Place {
+    places().all.get(p.id()).cloned().unwrap_or_else(|| p.first())
+}
+
+/// Changes and saves how a panel is shown; from the window as well.
+pub fn change(p: &dyn Panel, f: impl FnOnce(&mut Place)) {
+    let mut all = places();
+    let mut at = all.all.get(p.id()).cloned().unwrap_or_else(|| p.first());
+    f(&mut at);
+    all.all.insert(p.id().into(), at);
+    if let (Some(file), Ok(b)) = (&all.file, serde_json::to_vec_pretty(&all.all)) {
+        if let Err(e) = std::fs::write(file, b) {
+            eprintln!("Panel yerleri kaydedilemedi: {e}");
+        }
+    }
+}
+
+/// What a panel can use while it is drawn.
+pub struct World {
+    pub app: Arc<App>,
+    busy: Arc<AtomicBool>,
+}
+
+impl World {
+    pub fn new(app: Arc<App>, busy: Arc<AtomicBool>) -> World {
+        World { app, busy }
+    }
+
+    /// Runs slow work (writing into the game) off the message loop, one piece at a time;
+    /// tells the player if it did not work.
+    pub fn aside(&self, work: impl FnOnce(&App) -> Result<(), String> + Send + 'static) {
+        if !self.busy.swap(true, Ordering::SeqCst) {
+            let (app, busy) = (self.app.clone(), self.busy.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = work(&app) {
+                    app.lock().tell(&e);
+                }
+                busy.store(false, Ordering::SeqCst);
+            });
+        }
+    }
+
+    /// Writes one line into the game's chat.
+    pub fn chat(&self, line: impl Into<String>) {
+        let line = line.into();
+        self.aside(move |_| crate::chat::send(&line, crate::chat::Into::Chat));
+    }
+}
+
+pub trait Panel {
+    /// Name in the saved places and for the trial driver.
+    fn id(&self) -> &'static str;
+    fn title(&self) -> String;
+    /// How it is shown before the player changes anything.
+    fn first(&self) -> Place {
+        Place::default()
+    }
+    /// Width in points at 1440p.
+    fn width(&self, small: bool) -> f32;
+    /// `None` while there is nothing to show; else a number that changes whenever the picture has to.
+    fn key(&mut self, w: &World) -> Option<u64>;
+    fn draw(&mut self, ui: &mut egui::Ui, w: &World, small: bool);
+}
+
+/// A number for `Panel::key` out of whatever decides the picture.
+pub fn hash(v: impl std::hash::Hash) -> u64 {
+    use std::hash::{DefaultHasher, Hasher};
+    let mut h = DefaultHasher::new();
+    v.hash(&mut h);
+    h.finish()
+}
+
+/// Every panel there is, in the order the settings list them.
+pub fn all() -> Vec<Box<dyn Panel>> {
+    vec![Box::new(super::maps::Recap::default())]
+}
+
+const TALLEST: f32 = 1000.0;
+/// How often a panel is asked whether it has something new.
+const LOOK: Duration = Duration::from_millis(250);
+
+/// One panel: its content, its egui and its window.
+struct Shown {
+    panel: Box<dyn Panel>,
+    ctx: Option<Context>,
+    raster: Raster,
+    canvas: Canvas,
+    window: Option<Overlay>,
+    events: Vec<Event>,
+    /// What the last picture was made of.
+    made: Option<(u64, Place, f32, bool)>,
+    /// When egui wants the next frame.
+    again: Option<Instant>,
+    at: Screen,
+    /// The pin's place in the picture, in pixels.
+    pin: Rect,
+    /// Cursor to corner distance while it is dragged.
+    drag: Option<(i32, i32)>,
+    inside: bool,
+    through: bool,
+    born: Instant,
+    key: Option<u64>,
+    asked: Option<Instant>,
+    on: bool,
+}
+
+/// What pressing the head of a panel does.
+#[derive(Default)]
+struct Head {
+    drag: bool,
+    pin: bool,
+    small: bool,
+    close: bool,
+}
+
+impl Shown {
+    fn new(panel: Box<dyn Panel>) -> Shown {
+        Shown {
+            panel,
+            ctx: None,
+            raster: Raster::default(),
+            canvas: Canvas::default(),
+            window: None,
+            events: vec![],
+            made: None,
+            again: None,
+            at: Screen { x: 0, y: 0, w: 0, h: 0 },
+            pin: Rect::NOTHING,
+            drag: None,
+            inside: false,
+            through: false,
+            born: Instant::now(),
+            key: None,
+            asked: None,
+            on: false,
+        }
+    }
+
+    fn hide(&mut self) {
+        if let Some(w) = &mut self.window {
+            w.hide();
+        }
+        (self.made, self.drag, self.inside) = (None, None, false);
+    }
+
+    /// Draws the panel into the canvas, which gets exactly its size. `k`: pixels per point.
+    fn paint(&mut self, world: &World, at: &Place, k: f32) -> Head {
+        let ctx = self.ctx.get_or_insert_with(|| {
+            let c = Context::default();
+            setup(&c);
+            super::images::Images::install(&c, world.app.cfg.cache("simge"), true);
+            c
+        });
+        let width = self.panel.width(at.small).round();
+        let mut raw = RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, TALLEST))),
+            time: Some(self.born.elapsed().as_secs_f64()),
+            focused: true,
+            events: std::mem::take(&mut self.events),
+            ..Default::default()
+        };
+        raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(k);
+        let (mut head, mut size, mut pin) = (Head::default(), vec2(width, 10.0), Rect::NOTHING);
+        let (panel, inside) = (&mut self.panel, self.inside);
+        let out = ctx.run(raw, |ctx| {
+            ctx.data_mut(|d| d.remove::<Vec<(String, Rect, bool)>>(Id::new("adlar")));
+            let area = Area::new(Id::new("panel")).fixed_pos(Pos2::ZERO).constrain(false).fade_in(false).show(ctx, |ui| {
+                ui.set_width(width);
+                ui.set_max_width(width);
+                ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
+                let margin = Margin { left: 12, right: 10, top: 7, bottom: 10 };
+                plaque(ui, margin, fade(VOID, 0.93), Some(if at.pin { AXIS } else { MOLTEN }), |ui| {
+                    (head, pin) = top(ui, &panel.title(), at, inside);
+                    panel.draw(ui, world, at.small);
+                });
+            });
+            size = area.response.rect.size();
+        });
+        for c in &out.platform_output.commands {
+            if let OutputCommand::CopyText(t) = c {
+                crate::capture::write_text(t);
+            }
+        }
+        let wait = out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
+        self.again = Instant::now().checked_add(wait);
+        self.raster.update(&out.textures_delta);
+        let px = ((width * k).ceil() as usize, (size.y.min(TALLEST) * k).ceil().max(1.0) as usize);
+        let prims = ctx.tessellate(out.shapes, k);
+        self.raster.paint(&prims, k, px, Color32::TRANSPARENT, &mut self.canvas);
+        self.raster.free(&out.textures_delta);
+        self.pin = Rect::from_min_max((pin.min.to_vec2() * k).to_pos2(), (pin.max.to_vec2() * k).to_pos2());
+        head
+    }
+
+    fn tick(&mut self, world: &World, screen: &Screen, k: f32) {
+        let at = place(&*self.panel);
+        // Asking what there is to show costs more than looking at the mouse.
+        if self.asked.is_none_or(|t| t.elapsed() > LOOK) || at.on != self.on {
+            (self.asked, self.on) = (Some(Instant::now()), at.on);
+            self.key = if at.on { self.panel.key(world) } else { None };
+        }
+        let key = self.key;
+        let Some(key) = key else { return self.hide() };
+        if self.window.is_none() {
+            self.window = Overlay::panel().ok();
+        }
+        let Some(hwnd) = self.window.as_ref().map(|w| w.id()) else { return };
+        let k = k * at.scale.clamp(0.6, 2.0);
+
+        // The mouse, from the panel's own window.
+        let (cx, cy) = window::cursor();
+        let local = pos2((cx - self.at.x) as f32, (cy - self.at.y) as f32);
+        let point = |x: i32, y: i32| pos2(x as f32 / k, y as f32 / k);
+        for e in window::take_panel_events(hwnd) {
+            self.events.push(match e {
+                PanelEvent::Move(x, y) => Event::PointerMoved(point(x, y)),
+                PanelEvent::Button(x, y, pressed) => Event::PointerButton { pos: point(x, y), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+                PanelEvent::Wheel(y) => Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: Modifiers::NONE },
+            });
+        }
+        let over = self.made.is_some() && Rect::from_min_size(Pos2::ZERO, vec2(self.at.w as f32, self.at.h as f32)).contains(local);
+        if self.inside && !over && self.drag.is_none() {
+            self.events.push(Event::PointerGone);
+        }
+        let entered = self.inside != over;
+        self.inside = over || self.drag.is_some();
+        // A fixed panel lets the game have every click but the one that frees it.
+        let through = at.pin && !self.pin.expand(4.0).contains(local);
+        if through != self.through || self.made.is_none() {
+            self.through = through;
+            self.window.iter().for_each(|w| w.set_through(through));
+        }
+
+        let want = (key, at.clone(), k, self.inside);
+        let due = self.again.is_some_and(|t| t <= Instant::now());
+        let same = self.made.as_ref() == Some(&want);
+        if same && !due && !entered && self.events.is_empty() && self.drag.is_none() {
+            return self.settle(screen, &at);
+        }
+        let mut head = Head::default();
+        if !same || due || entered || !self.events.is_empty() {
+            self.again = None;
+            // Presses and what they change show in the same picture.
+            head = self.paint(world, &at, k);
+            self.made = Some(want);
+            if self.inside {
+                self.asked = None; // a press may have changed what there is to show
+            }
+        }
+        if head.pin {
+            change(&*self.panel, |p| p.pin = !p.pin);
+        } else if head.small {
+            change(&*self.panel, |p| p.small = !p.small);
+        } else if head.close {
+            change(&*self.panel, |p| p.on = false);
+        }
+        if head.drag && self.drag.is_none() {
+            self.drag = Some((cx - self.at.x, cy - self.at.y));
+        }
+        if let Some((dx, dy)) = self.drag {
+            let (fw, fh) = (screen.w - self.at.w, screen.h - self.at.h);
+            let part = |v: i32, free: i32| if free > 0 { (v as f32 / free as f32).clamp(0.0, 1.0) } else { 0.0 };
+            let to = (part(cx - dx - screen.x, fw), part(cy - dy - screen.y, fh));
+            if !window::button_down() {
+                self.drag = None;
+                change(&*self.panel, |p| (p.x, p.y) = to);
+            }
+            (self.at.x, self.at.y) = (screen.x + (to.0 * fw as f32) as i32, screen.y + (to.1 * fh as f32) as i32);
+        }
+        self.show(screen, &at);
+    }
+
+    fn spot(&self, screen: &Screen, at: &Place) -> Screen {
+        let (w, h) = (self.canvas.w as i32, self.canvas.h as i32);
+        let free = |all: i32, own: i32, part: f32| ((all - own).max(0) as f32 * part.clamp(0.0, 1.0)) as i32;
+        Screen { x: screen.x + free(screen.w, w, at.x), y: screen.y + free(screen.h, h, at.y), w, h }
+    }
+
+    fn show(&mut self, screen: &Screen, at: &Place) {
+        let mut to = self.spot(screen, at);
+        if self.drag.is_some() {
+            (to.x, to.y) = (self.at.x, self.at.y);
+        }
+        self.at = to;
+        if let Some(w) = &mut self.window {
+            w.blit(&self.canvas.px, (self.canvas.w, self.canvas.h), to, at.opacity.clamp(0.2, 1.0));
+        }
+    }
+
+    /// Follows the game's window when only that moved.
+    fn settle(&mut self, screen: &Screen, at: &Place) {
+        if self.spot(screen, at) != self.at {
+            self.show(screen, at);
+        }
+    }
+}
+
+/// Title and the signs at its right: small, pin, close. Dragging the title moves the panel.
+fn top(ui: &mut egui::Ui, title: &str, at: &Place, inside: bool) -> (Head, Rect) {
+    let mut head = Head::default();
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::drag());
+    head.drag = resp.dragged() && !at.pin;
+    let g = ui.painter().layout_no_wrap(title.into(), display(15.0), if at.pin { INK2 } else { MOLTEN });
+    ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, MOLTEN);
+    let sign = |n: usize, label: &str, draw: &dyn Fn(&Painter, Pos2, Stroke)| {
+        let c = pos2(r.right() - 8.0 - 21.0 * n as f32, r.center().y);
+        let spot = Rect::from_center_size(c, vec2(20.0, 20.0));
+        let resp = ui.interact(spot, ui.id().with(("baslik", n)), Sense::click());
+        name(ui, &resp, label);
+        // They stay out of the way until the mouse comes.
+        let ink = if resp.hovered() { INK } else if inside || n == 1 { INK2 } else { fade(INK2, 0.0) };
+        draw(ui.painter(), c, Stroke::new(1.5_f32, ink));
+        (resp.clicked(), spot)
+    };
+    let close = sign(0, "panel kapat", &|p, c, s| {
+        p.line_segment([c + vec2(-3.5, -3.5), c + vec2(3.5, 3.5)], s);
+        p.line_segment([c + vec2(-3.5, 3.5), c + vec2(3.5, -3.5)], s);
+    });
+    let fixed = at.pin;
+    let pin = sign(1, "panel iğnele", &|p, c, s| {
+        // A lock, open or shut.
+        p.rect_stroke(Rect::from_center_size(c + vec2(0.0, 2.0), vec2(9.0, 7.0)), 1.0, s, StrokeKind::Middle);
+        let x = if fixed { 0.0 } else { 3.0 };
+        p.add(Shape::line(vec![c + vec2(-2.5 + x, -1.5), c + vec2(-2.5 + x, -4.5), c + vec2(2.5 + x, -4.5), c + vec2(2.5 + x, if fixed { -1.5 } else { -3.0 })], s));
+    });
+    let small = at.small;
+    let fold = sign(2, "panel küçült", &|p, c, s| {
+        p.line_segment([c + vec2(-4.0, 0.0), c + vec2(4.0, 0.0)], s);
+        if small {
+            p.line_segment([c + vec2(0.0, -4.0), c + vec2(0.0, 4.0)], s);
+        }
+    });
+    (head.pin, head.small, head.close) = (pin.0, fold.0 && !at.pin, close.0 && !at.pin);
+    (head, pin.1)
+}
+
+/// All panels, driven by the loop over the game.
+pub struct Panels {
+    all: Vec<Shown>,
+    world: World,
+}
+
+impl Panels {
+    pub fn new(world: World) -> Panels {
+        Panels { all: all().into_iter().map(Shown::new).collect(), world }
+    }
+
+    pub fn tick(&mut self, screen: &Screen, k: f32) {
+        for s in &mut self.all {
+            s.tick(&self.world, screen, k);
+        }
+    }
+
+    pub fn hide(&mut self) {
+        self.all.iter_mut().for_each(Shown::hide);
+    }
+}
+
+/// Settings of the panels: which are on, their size and how see-through they are.
+pub fn settings(ui: &mut egui::Ui) {
+    for p in all() {
+        let mut at = place(&*p);
+        let old = at.clone();
+        ui.push_id(p.id(), |ui| {
+            chips(ui, |ui| {
+                check(ui, &mut at.on, &p.title());
+                if at.on {
+                    let sizes = [(0.8, "%80"), (1.0, "%100"), (1.2, "%120"), (1.5, "%150")];
+                    muted(ui, t("boyut", "size"));
+                    combo(ui, "boyut", &sizes, &mut at.scale);
+                    muted(ui, t("görünürlük", "opacity"));
+                    combo(ui, "opak", &[(0.5, "%50"), (0.7, "%70"), (0.85, "%85"), (1.0, "%100")], &mut at.opacity);
+                    check(ui, &mut at.small, t("küçük", "compact"));
+                    check(ui, &mut at.pin, t("iğneli", "locked"));
+                    if link(ui, t("Yerini sıfırla", "Reset place")).clicked() {
+                        (at.x, at.y) = (p.first().x, p.first().y);
+                    }
+                }
+            });
+        });
+        if at != old {
+            change(&*p, |x| *x = at);
+        }
+    }
+}
+
+/// Draws a panel without a window, for looking at it; presses `label` first if one is given.
+#[cfg(debug_assertions)]
+pub fn picture(app: &Arc<App>, id: &str, press: Option<&str>) -> anyhow::Result<Canvas> {
+    use anyhow::Context as _;
+    let world = World::new(app.clone(), Default::default());
+    let mut s = Shown::new(all().into_iter().find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
+    let at = Place { small: place(&*s.panel).small, ..s.panel.first() };
+    s.panel.key(&world).context("panelde gösterilecek bir şey yok")?;
+    s.inside = press.is_some();
+    s.paint(&world, &at, 1.0);
+    if let Some(label) = press {
+        let names: Vec<(String, Rect, bool)> = s.ctx.as_ref().and_then(|c| c.data(|d| d.get_temp(Id::new("adlar")))).unwrap_or_default();
+        let pos = names.iter().find(|n| n.0.starts_with(label)).with_context(|| format!("\"{label}\" yok: {names:?}"))?.1.center();
+        for pressed in [true, false] {
+            s.events = vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
+            s.paint(&world, &at, 1.0);
+        }
+        s.panel.key(&world);
+        s.paint(&world, &at, 1.0);
+    }
+    s.paint(&world, &at, 1.0);
+    Ok(s.canvas)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_stay_inside_the_game() {
+        struct P;
+        impl Panel for P {
+            fn id(&self) -> &'static str {
+                "p"
+            }
+            fn title(&self) -> String {
+                String::new()
+            }
+            fn width(&self, _: bool) -> f32 {
+                100.0
+            }
+            fn key(&mut self, _: &World) -> Option<u64> {
+                None
+            }
+            fn draw(&mut self, _: &mut egui::Ui, _: &World, _: bool) {}
+        }
+        let mut s = Shown::new(Box::new(P));
+        (s.canvas.w, s.canvas.h) = (300, 200);
+        let game = Screen { x: 50, y: 20, w: 1000, h: 800 };
+        let at = |x: f32, y: f32| s.spot(&game, &Place { x, y, ..Place::default() });
+        assert_eq!((at(0.0, 0.0).x, at(0.0, 0.0).y), (50, 20));
+        assert_eq!((at(1.0, 1.0).x, at(1.0, 9.0).y), (750, 620));
+    }
+
+    #[test]
+    fn every_panel_has_its_own_name() {
+        let mut ids: Vec<_> = all().iter().map(|p| p.id()).collect();
+        ids.sort();
+        ids.dedup();
+        assert_eq!(ids.len(), all().len());
+    }
+}

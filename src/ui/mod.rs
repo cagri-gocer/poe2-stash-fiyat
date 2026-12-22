@@ -7,6 +7,7 @@ pub mod filter;
 pub mod find;
 pub mod guide;
 pub mod home;
+pub mod hud;
 pub mod images;
 pub mod kept;
 pub mod kit;

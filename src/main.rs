@@ -115,6 +115,8 @@ fn run() -> Result<()> {
     let mut window = shell::open(app.clone(), &beside);
 
     let busy = Arc::new(AtomicBool::new(false));
+    ui::hud::load(app.cfg.cache("paneller.json"));
+    let mut panels = ui::hud::Panels::new(ui::hud::World::new(app.clone(), busy.clone()));
     let mut registered: Vec<(usize, window::Key)> = vec![];
     let mut refused: Vec<String> = vec![];
     let (mut ctrl_was_down, mut esc_was_down) = (false, false);
@@ -149,6 +151,7 @@ fn run() -> Result<()> {
             overlay.hide();
             card.hide();
             strip.hide();
+            panels.hide();
             (drawn, carded, marked, told) = (None, None, None, None);
             continue;
         };
@@ -176,8 +179,9 @@ fn run() -> Result<()> {
                 });
             }
             Event::Hotkey(id) => on_key(&app, id, &screen, &busy),
-            Event::Tick => {}
+            Event::Tick | Event::Panel => {}
         }
+        panels.tick(&screen, screen.h as f32 / 1440.0);
 
         let mut s = app.lock();
         s.expire_message();

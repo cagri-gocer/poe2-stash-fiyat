@@ -821,38 +821,6 @@ pub fn halo(p: &Painter, c: Pos2, r0: f32, r1: f32, col: Color32) {
     p.add(m);
 }
 
-/// An oval of colour, `inner` in the middle and `outer` at the rim. `lift` moves the middle up.
-pub fn radial(p: &Painter, c: Pos2, size: Vec2, inner: Color32, outer: Color32, lift: f32) {
-    let n = 64;
-    let mut m = Mesh::default();
-    let mix = |t: f32| {
-        let l = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t) as u8;
-        Color32::from_rgba_premultiplied(l(inner.r(), outer.r()), l(inner.g(), outer.g()), l(inner.b(), outer.b()), l(inner.a(), outer.a()))
-    };
-    m.vertices.push(Vertex { pos: c - vec2(0.0, size.y * lift), uv: WHITE_UV, color: inner });
-    for k in [0.5, 1.0] {
-        for i in 0..n {
-            let (s, x) = (i as f32 / n as f32 * std::f32::consts::TAU).sin_cos();
-            m.vertices.push(Vertex { pos: c - vec2(0.0, size.y * lift * (1.0 - k)) + vec2(x * size.x, s * size.y) * k, uv: WHITE_UV, color: mix(k) });
-        }
-    }
-    for i in 0..n {
-        let j = (i + 1) % n;
-        m.add_triangle(0, 1 + i, 1 + j);
-        m.add_triangle(1 + i, 1 + n + i, 1 + j);
-        m.add_triangle(1 + j, 1 + n + i, 1 + n + j);
-    }
-    p.add(m);
-}
-
-/// A line that seems to shine.
-pub fn lit_line(p: &Painter, points: Vec<Pos2>, width: f32, c: Color32) {
-    for (w, a) in [(width + 9.0, 0.06), (width + 5.0, 0.12), (width + 2.0, 0.22)] {
-        p.add(PathShape::line(points.clone(), PathStroke::new(w, fade(AMBER, a))));
-    }
-    p.add(PathShape::line(points, PathStroke::new(width, c)));
-}
-
 /// The signs of the pages, drawn in a 24 by 24 box.
 const GLYPHS: [(&str, &str); 14] = [
     ("agac", "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M12 8V3 M12 16v5 M8.5 10L4 7 M15.5 10L20 7 M8.5 14L4 17 M15.5 14l4.500 3"),

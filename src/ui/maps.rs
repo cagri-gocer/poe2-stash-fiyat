@@ -1,8 +1,9 @@
 //! Harita sayacı: süreler, hız, ölümler; hepsi oyunun günlüğünden.
 
 use super::kit::*;
-use super::Ui;
+use super::{hud, Ui};
 use crate::actions::Maps;
+use crate::lang::t;
 use crate::log::Run;
 use egui::*;
 use std::collections::BTreeMap;
@@ -280,6 +281,42 @@ fn latest(ui: &mut egui::Ui, list: &[Run]) {
                 say(ui, when(r.start));
             }
         });
+    }
+}
+
+/// The sitting so far, small over the game.
+#[derive(Default)]
+pub struct Recap {
+    m: Maps,
+}
+
+impl hud::Panel for Recap {
+    fn id(&self) -> &'static str {
+        "oturum"
+    }
+    fn title(&self) -> String {
+        t("Oturum", "Session").into()
+    }
+    fn first(&self) -> hud::Place {
+        hud::Place { on: false, x: 1.0, y: 0.25, ..Default::default() }
+    }
+    fn width(&self, small: bool) -> f32 {
+        if small { 190.0 } else { 250.0 }
+    }
+    fn key(&mut self, w: &hud::World) -> Option<u64> {
+        self.m = crate::actions::maps(&w.app);
+        let (runs, _) = sitting(&self.m);
+        (!runs.is_empty()).then(|| hud::hash((runs.len(), self.m.running)))
+    }
+    fn draw(&mut self, ui: &mut egui::Ui, _: &hud::World, small: bool) {
+        let (runs, pace) = sitting(&self.m);
+        let Some(last) = runs.last() else { return };
+        sides(ui, Vec2::ZERO, |ui, side| {
+            if side == 0 { say(ui, &last.name) } else { text(ui, clock(last.secs), BODY, MOLTEN) };
+        });
+        if !small {
+            muted(ui, tf!("{} harita, saatte {}, {} ölüm", "{} maps, {} per hour, {} deaths", runs.len(), num(pace), runs.iter().map(|r| r.deaths).sum::<u32>()));
+        }
     }
 }
 

@@ -420,7 +420,7 @@ fn card(u: &mut Ui, ui: &mut egui::Ui, v: View, l: &Pulse, at: Pos2, r: f32, ful
     let top = (at.y - high / 2.0).clamp(full.top() + 8.0, (full.bottom() - high - 8.0).max(full.top() + 8.0));
     let left = left.clamp(full.left() + 8.0, (full.right() - wide - 8.0).max(full.left()));
     let mut go = None;
-    let area = Area::new(Id::new("nesne karti")).order(Order::Foreground).fixed_pos(pos2(left, top)).constrain(false);
+    let area = Area::new(Id::new("nesne karti")).order(Order::Foreground).fixed_pos(pos2(left, top)).constrain(false).fade_in(false);
     let out = area.show(ui.ctx(), |ui| {
         ui.set_width(wide);
         plaque(ui, Margin { left: 14, right: 12, top: 11, bottom: 11 }, fade(hex(0x0b0c0d), 0.96), Some(c), |ui| {
