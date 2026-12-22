@@ -997,6 +997,18 @@ impl Check {
         }
     }
 
+    /// Starts with the player's own choice of sale status, age and currency instead of ours.
+    pub fn sold(mut self, p: &crate::config::Prefs) -> Check {
+        let o = &mut self.options;
+        if !p.fiyat_durum.is_empty() {
+            o.durum = p.fiyat_durum.clone();
+        }
+        (o.sure, o.fiyat) = (p.fiyat_sure.clone(), p.fiyat_para.clone());
+        // The exchange only knows a few currencies to pay with.
+        o.odeme = if PAY.contains(&p.fiyat_para.as_str()) { p.fiyat_para.clone() } else { String::new() };
+        self
+    }
+
     /// A finished check with made-up listings. The lines to search for come from the item's text as in a
     /// real one; "satirlar" of older scene files is not looked at. "aranmadi": not searched yet;
     /// "eski": the price is from an earlier search; "kalan": how many more listings there are.
@@ -1629,6 +1641,23 @@ Item Level: 80
         assert_eq!((&all[1]["type"], &all[1]["value"]["min"], &all[1]["filters"][1]["value"]["min"]), (&json!("count"), &json!(1), &json!(45.0)));
         let some = ask(Some(1));
         assert_eq!((ids(&some[0]).len(), &some[0]["value"]["min"]), (3, &json!(1)));
+    }
+
+    #[test]
+    fn a_check_starts_with_the_players_defaults() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut cfg: crate::config::Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
+        cfg.dir = std::env::temp_dir().join("stash-fiyat-yok");
+        let mut p = crate::config::Prefs::load(&cfg);
+        let new = |p: &crate::config::Prefs| Check::new(1, i.clone(), &stats(), &Market::default(), Preset::default(), 10.0).sold(p).options;
+        // Untouched they change nothing.
+        assert_eq!(new(&p), options(&i, &rows(&i, &stats())));
+        (p.fiyat_durum, p.fiyat_sure, p.fiyat_para) = ("any".into(), "1day".into(), "divine".into());
+        let o = new(&p);
+        assert_eq!([o.durum, o.sure, o.fiyat, o.odeme], ["any", "1day", "divine", "divine"]);
+        (p.fiyat_durum, p.fiyat_para) = (String::new(), "exalted_divine".into());
+        let o = new(&p);
+        assert_eq!([o.durum, o.fiyat, o.odeme], ["securable", "exalted_divine", ""]);
     }
 
     #[test]

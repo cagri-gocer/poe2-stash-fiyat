@@ -1313,7 +1313,7 @@ impl<'a> Worker<'a> {
                 let marked = self.app.unwanted(&item);
                 let mut c = {
                     let preset = s.prefs.fiyat_onayar.get(crate::check::family(&item)).copied().unwrap_or_default();
-                    Check::new(s.checks, *item, &self.stats, &self.market, preset, s.prefs.fiyat_pay)
+                    Check::new(s.checks, *item, &self.stats, &self.market, preset, s.prefs.fiyat_pay).sold(&s.prefs)
                 };
                 c.past = self.prices_of(&c.item);
                 (c.watched, c.warnings) = (marked.is_some(), marked.unwrap_or_default());

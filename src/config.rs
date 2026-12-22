@@ -399,7 +399,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_new_install_starts_with_a_folded_menu() {
+    fn older_settings_are_kept_and_filled_in() {
         let mut cfg: Config = toml::from_str(TEMPLATE).unwrap();
         cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-menu-{}", std::process::id()));
         std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
@@ -407,9 +407,13 @@ mod tests {
         std::fs::write(cfg.cache("pencere.json"), r#"{"olcek":1.25}"#).unwrap();
         let mut p = Prefs::load(&cfg);
         assert_eq!((p.menu_acik, p.olcek), (true, 1.25));
+        assert_eq!((p.lig.as_str(), p.fiyat_durum.as_str(), p.fiyat_sure.as_str(), p.fiyat_para.as_str()), ("", "securable", "", ""));
         p.menu_acik = false;
+        (p.lig, p.fiyat_durum, p.fiyat_sure, p.fiyat_para) = ("Standard".into(), "any".into(), "1day".into(), "divine".into());
         p.save(&cfg);
-        assert!(!Prefs::load(&cfg).menu_acik);
+        let back = Prefs::load(&cfg);
+        assert!(!back.menu_acik);
+        assert_eq!((back.lig, back.fiyat_durum, back.fiyat_sure, back.fiyat_para), (p.lig, p.fiyat_durum, p.fiyat_sure, p.fiyat_para));
         std::fs::remove_dir_all(&cfg.dir).unwrap();
     }
 
