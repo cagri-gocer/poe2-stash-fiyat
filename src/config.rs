@@ -190,6 +190,10 @@ pub struct Prefs {
     pub ticaret_uyari: bool,
     pub alarmlar: Vec<Alarm>,
     pub serit: Strip,
+    /// Way of searching a price check starts with, by kind of item.
+    pub fiyat_onayar: BTreeMap<String, crate::check::Preset>,
+    /// How far below the item's own values a loose price check looks, in percent.
+    pub fiyat_pay: f64,
     /// Last known place of the game's log.
     pub gunluk: Option<String>,
 }
@@ -214,6 +218,8 @@ impl Prefs {
             ticaret_uyari: true,
             alarmlar: vec![],
             serit: Strip::Kapali,
+            fiyat_onayar: BTreeMap::new(),
+            fiyat_pay: 10.0,
             gunluk: None,
         };
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());

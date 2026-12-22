@@ -29,6 +29,11 @@ pub fn base(name: &str) -> Option<&'static Base> {
     bases().get(name)
 }
 
+/// Every base type with its class.
+pub fn base_names() -> impl Iterator<Item = (&'static str, &'static str)> {
+    bases().iter().map(|(n, b)| (*n, b.class))
+}
+
 /// Longest known base name contained as whole words in a magic item's full name.
 pub fn find_base_in(full: &str) -> Option<&'static str> {
     let words: Vec<&str> = full.split(' ').collect();

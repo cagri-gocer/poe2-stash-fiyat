@@ -1,6 +1,7 @@
 //! Katmanın çizimi: her eşyanın alt ve üst kenarına fiyatlar; birim harfle yazılır (e, c, d).
 
 use crate::item::Rarity;
+use crate::lang::t;
 use crate::config::View;
 use crate::layout::{self, Grid, Page, Screen};
 use crate::price::Price;
@@ -284,7 +285,7 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
         out[0].right.push((format!("ilvl {}", i.item_level), GREY));
     }
     if let Some([p, e, ch]) = i.dps() {
-        out.push(Line::new(format!("{:.0} DPS", p + e + ch), WHITE, 16.0).and(format!("fiziksel {p:.0} · elemental {e:.0}"), GREY));
+        out.push(Line::new(format!("{:.0} DPS", p + e + ch), WHITE, 16.0).and(tf!("fiziksel {p:.0} · elemental {e:.0}", "physical {p:.0} · elemental {e:.0}"), GREY));
     }
     for m in i.mods.iter().filter(|m| m.tier.is_some()).take(8) {
         let tier = m.tier.as_deref().unwrap_or("");
@@ -296,17 +297,17 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
         let mut l = Line::new(format!("{tier}  "), colour, 15.0);
         l.left.push((m.text.clone(), WHITE));
         if let Some(q) = m.roll {
-            l = l.and(format!("%{:.0}", q * 100.0), if q >= 0.8 { [170, 220, 150] } else { GREY });
+            l = l.and(tf!("%{:.0}", "{:.0}%", q * 100.0), if q >= 0.8 { [170, 220, 150] } else { GREY });
         }
         out.push(l);
     }
     // The warning is what decides whether to open a map, so it stands right under the name.
     let at = out.iter().position(|l| !l.left[0].0.is_empty() && l.size < 21.0).unwrap_or(out.len()).min(1 + usize::from(i.label() != i.base));
     if !c.warnings.is_empty() {
-        let warn = c.warnings.iter().map(|w| Line::new(format!("İSTEMİYORSUN  {w}"), RED, 17.0));
+        let warn = c.warnings.iter().map(|w| Line::new(tf!("İSTEMİYORSUN  {w}", "UNWANTED  {w}"), RED, 17.0));
         out.splice(at..at, warn.collect::<Vec<_>>());
     } else if c.watched {
-        out.insert(at, Line::new("Temiz: istemediğin mod yok", [150, 226, 170], 16.0));
+        out.insert(at, Line::new(t("Temiz: istemediğin mod yok", "Clean: no unwanted modifier"), [150, 226, 170], 16.0));
     }
     match c.best() {
         Some(p) => {
@@ -318,26 +319,32 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
                     .ruled(),
             );
             if i.stack > 1 {
-                out.push(Line::new(format!("{} adet, tanesi {} ex", i.stack, amount(p.divine * r.exalted)), GREY, 15.0));
+                out.push(Line::new(tf!("{} adet, tanesi {} ex", "{} pieces, {} ex each", i.stack, amount(p.divine * r.exalted)), GREY, 15.0));
             }
         }
-        None if c.busy => out.push(Line::new("Benzer ilanlar aranıyor…", GREY, 18.0).ruled()),
-        None => out.push(Line::new(c.error.clone().unwrap_or("Benzer ilan bulunamadı".into()), RED, 16.0).ruled()),
+        None if c.busy => out.push(Line::new(t("Benzer ilanlar aranıyor…", "Looking for similar listings…"), GREY, 18.0).ruled()),
+        None => out.push(Line::new(c.error.clone().unwrap_or(t("Benzer ilan bulunamadı", "Nothing similar for sale").into()), RED, 16.0).ruled()),
     }
     let known: Vec<f64> = c.listings.iter().take(10).filter_map(|l| l.divine).collect();
-    if let (Some(a), Some(b)) = (known.first(), known.last()) {
-        let range = format!("{} ilan · {} – {} ex", c.total, amount(a * r.exalted), amount(b * r.exalted));
-        out.push(Line::new(range, GREY, 15.0));
+    if let Some(x) = crate::check::span(known, c.loosened) {
+        use crate::check::Trust;
+        let (word, colour) = match x.trust {
+            Trust::High => (t("güvenilir", "reliable"), [150, 226, 170]),
+            Trust::Some => (t("idare eder", "fair"), GOLD),
+            Trust::Low => (t("zayıf tahmin", "weak guess"), [255, 176, 120]),
+        };
+        let range = tf!("{} – {} ex · {} ilandan {}", "{} – {} ex · {3} of {2} listings", amount(x.low * r.exalted), amount(x.high * r.exalted), c.total, x.used);
+        out.push(Line::new(range, GREY, 15.0).and(word, colour));
         if c.loosened {
-            out.push(Line::new("Tam benzeri yok, daha gevşek arandı", GREY, 15.0));
+            out.push(Line::new(t("Tam benzeri yok, daha gevşek arandı", "No exact match, searched more loosely"), GREY, 15.0));
         }
     } else if c.market.is_some() && !c.busy {
-        out.push(Line::new("piyasa fiyatı (poe.ninja)", GREY, 15.0));
+        out.push(Line::new(t("piyasa fiyatı (poe.ninja)", "market price (poe.ninja)"), GREY, 15.0));
     }
     if let Some(f) = c.filter.as_ref().filter(|f| !f.sonuc.shown) {
-        out.push(Line::new(format!("Filtren bunu gizliyor ({})", f.dosya), [255, 176, 120], 15.0));
+        out.push(Line::new(tf!("Filtren bunu gizliyor ({})", "Your filter hides this ({})", f.dosya), [255, 176, 120], 15.0));
     }
-    out.push(Line::new(format!("Ayrıntılar pencerede ({key})"), [120, 115, 105], 13.0));
+    out.push(Line::new(tf!("Ayrıntılar pencerede ({key})", "Details in the window ({key})"), [120, 115, 105], 13.0));
     out
 }
 

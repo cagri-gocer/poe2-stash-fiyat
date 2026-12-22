@@ -10,6 +10,7 @@ use crate::layout::{self, Calibration, Page, Spot, TabKind};
 use crate::net::Net;
 use crate::price::{self, Market, Price};
 use crate::render::{amount, Label, Rates};
+use crate::search::{self, Ask, Desk, Found, Hit, Search};
 use crate::stash;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -91,6 +92,9 @@ pub struct State {
     pub toast: Option<(Vec<String>, Instant)>,
     pub highlight: Option<Highlight>,
     pub worth: Vec<Worth>,
+    pub desk: Desk,
+    /// What the user wants from the trade site next.
+    ask: Option<Ask>,
     /// Items looked at lately, newest last.
     pub recent: Vec<Looked>,
 }
@@ -195,8 +199,8 @@ struct DiskCache {
 /// "45 sn" or "7 dk 10 sn".
 fn clock(d: Duration) -> String {
     match d.as_secs() + 1 {
-        s if s < 60 => format!("{s} sn"),
-        s => format!("{} dk {} sn", s / 60, s % 60),
+        s if s < 60 => tf!("{s} sn", "{s} s"),
+        s => tf!("{} dk {} sn", "{} min {} s", s / 60, s % 60),
     }
 }
 
@@ -224,6 +228,12 @@ impl State {
     pub fn tell(&mut self, msg: &str) {
         self.say(msg);
         self.toast = Some((vec![msg.into()], Instant::now() + Duration::from_secs(3)));
+    }
+
+    /// News that must not be missed: in the window and over the game.
+    pub fn alert(&mut self, lines: Vec<String>) {
+        self.say(lines.join(" · "));
+        self.toast = Some((lines, Instant::now() + Duration::from_secs(12)));
     }
 
     pub fn expire_message(&mut self) {
@@ -488,6 +498,8 @@ impl App {
                 job: None,
                 checks: recent.iter().map(|r| r.short.id).max().unwrap_or(0),
                 recent,
+                desk: Desk { book: Arc::new(search::Book::load(&cfg.cache("arama-defteri.json"))), ..Desk::default() },
+                ask: None,
                 card: None,
                 toast: None,
                 highlight: None,
@@ -534,6 +546,14 @@ impl App {
                 s.check = Some(Check::scene(item, &v["bakis"]));
             }
         }
+        if v["arama"].is_object() {
+            let a = &v["arama"];
+            let q: Search = serde_json::from_value(a["sorgu"].clone()).unwrap_or_default();
+            let market = s.market.clone().unwrap_or_default();
+            let hits: Vec<Hit> = a["ilanlar"].as_array().into_iter().flatten().filter_map(|l| Some(Hit { id: l["id"].as_str()?.into(), item: crate::item::parse_api(&l["item"]), sale: crate::check::listing(l, &market)? })).collect();
+            s.desk.found = Some(Arc::new(Found { search: q, league: s.league.clone(), id: "deneme1".into(), total: 214, ids: vec![String::new(); 30], taken: hits.len(), hits, at: unix_now() }));
+            s.desk.book = Arc::new(serde_json::from_value(a["defter"].clone()).unwrap_or_default());
+        }
         s.version += 1;
         drop(s);
         let mut log = self.log();
@@ -561,6 +581,34 @@ impl App {
         s.job = Some(Job::New(Box::new(item), note));
         s.version += 1;
         self.wake.notify_all();
+    }
+
+    /// Asks the trade site for something; a search still waiting is replaced.
+    pub fn ask(&self, a: Ask) {
+        let mut s = self.lock();
+        if let Ask::Run(q) = &a {
+            Arc::make_mut(&mut s.desk.book).remember(q);
+            self.save_book(&s.desk.book);
+        }
+        (s.desk.busy, s.desk.error, s.ask) = (true, None, Some(a));
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    fn save_book(&self, b: &search::Book) {
+        if let Err(e) = b.save(&self.cfg.cache("arama-defteri.json")) {
+            eprintln!("Aramalar kaydedilemedi: {e}");
+        }
+    }
+
+    /// Changes the saved searches.
+    pub fn book<R>(&self, change: impl FnOnce(&mut search::Book) -> R) -> R {
+        let mut s = self.lock();
+        let r = change(Arc::make_mut(&mut s.desk.book));
+        self.save_book(&s.desk.book);
+        s.version += 1;
+        self.wake.notify_all();
+        r
     }
 
     /// Judges the checked item again after its filter was changed.
@@ -864,6 +912,16 @@ impl App {
     }
 }
 
+enum Answer {
+    Found(Found),
+    Brought(Search),
+}
+
+/// Answers of earlier price checks by item.
+fn read_past(file: &std::path::Path) -> HashMap<String, Vec<(u64, f64)>> {
+    std::fs::read(file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
 pub struct Worker<'a> {
     app: &'a App,
     net: Net,
@@ -925,7 +983,7 @@ impl<'a> Worker<'a> {
             }
             self.loaded = Instant::now(); // on failure keep the old data for another round
         }
-        if let Some(wait) = self.check() {
+        if let Some(wait) = self.check().or_else(|| self.search()) {
             return wait;
         }
         let (asked, due) = {
@@ -944,6 +1002,7 @@ impl<'a> Worker<'a> {
             return Duration::from_secs(1);
         }
 
+        self.watch();
         self.note_worth();
         let next = self.app.lock().next_search();
         let Some(item) = next else {
@@ -981,7 +1040,11 @@ impl<'a> Worker<'a> {
             if let Some(Job::New(item, note)) = s.job.take_if(|j| matches!(j, Job::New(..))) {
                 s.checks += 1;
                 let marked = self.app.unwanted(&item);
-                let mut c = Check::new(s.checks, *item, &self.stats, &self.market);
+                let mut c = {
+                    let preset = s.prefs.fiyat_onayar.get(crate::check::family(&item)).copied().unwrap_or_default();
+                    Check::new(s.checks, *item, &self.stats, &self.market, preset, s.prefs.fiyat_pay)
+                };
+                c.past = self.prices_of(&c.item);
                 (c.watched, c.warnings) = (marked.is_some(), marked.unwrap_or_default());
                 c.filter = note;
                 // The game's text has no picture; the market list knows one for currency and uniques.
@@ -998,9 +1061,9 @@ impl<'a> Worker<'a> {
             s.job.as_ref()?;
             s.check.clone()?
         };
-        let wait = self.net.tabs_delay();
+        let wait = self.net.ask_delay(3);
         if !wait.is_zero() {
-            self.set_activity(Some(format!("trade sitesi hız sınırı, fiyat araması {} sonra", clock(wait))));
+            self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site limit, price search in {}", clock(wait))));
             return Some(wait.min(Duration::from_millis(500)));
         }
         let own = {
@@ -1012,6 +1075,9 @@ impl<'a> Worker<'a> {
         let first = c.link.is_none();
         let res = c.run(&mut self.net, &self.market, &self.league, &own, first);
         c.error = res.err().map(|e| format!("{e:#}"));
+        if c.error.is_none() {
+            self.note_price(&c);
+        }
         self.app.update(|s| {
             // The user may have moved on to another item or edited the lines meanwhile.
             if s.job.is_none() && s.check.as_ref().is_some_and(|n| n.id == c.id) {
@@ -1021,6 +1087,140 @@ impl<'a> Worker<'a> {
             }
         });
         Some(Duration::ZERO)
+    }
+
+    /// Earlier answers for the same item.
+    fn prices_of(&self, item: &Item) -> Vec<(u64, f64)> {
+        let mut all = read_past(&self.app.cfg.cache("fiyat-gecmisi.json"));
+        all.remove(&item.price_key()).unwrap_or_default()
+    }
+
+    /// Keeps the answer, one an hour, so the item's price can be followed.
+    fn note_price(&self, c: &Check) {
+        let Some(p) = c.best() else { return };
+        let file = self.app.cfg.cache("fiyat-gecmisi.json");
+        let mut all = read_past(&file);
+        let list = all.entry(c.item.price_key()).or_default();
+        if list.last().is_some_and(|l| c.at < l.0 + 3600) {
+            list.pop();
+        }
+        list.push((c.at, p.divine));
+        let excess = list.len().saturating_sub(40);
+        list.drain(..excess);
+        if all.len() > 400 {
+            let oldest = all.iter().min_by_key(|(_, l)| l.last().map_or(0, |x| x.0)).map(|(k, _)| k.clone());
+            oldest.map(|k| all.remove(&k));
+        }
+        if let Ok(b) = serde_json::to_vec(&all) {
+            let _ = std::fs::write(file, b);
+        }
+    }
+
+    /// Does what the search page asked for. `Some`: how long to wait for the site first.
+    fn search(&mut self) -> Option<Duration> {
+        let ask = self.app.lock().ask.clone()?;
+        let wait = self.net.ask_delay(if matches!(ask, Ask::Run(_)) { 2 } else { 1 });
+        if !wait.is_zero() {
+            self.set_activity(Some(tf!("trade sitesi hız sınırı, arama {} sonra", "trade site limit, search in {}", clock(wait))));
+            return Some(wait.min(Duration::from_millis(500)));
+        }
+        self.set_activity(None);
+        let res = self.answer(&ask);
+        self.app.update(|s| {
+            if s.ask.as_ref() != Some(&ask) {
+                return; // the user wants something else by now
+            }
+            (s.ask, s.desk.busy) = (None, false);
+            match res {
+                Ok(Answer::Found(f)) => s.desk.found = Some(Arc::new(f)),
+                Ok(Answer::Brought(q)) => {
+                    let n = s.desk.brought.as_ref().map_or(1, |b| b.0 + 1);
+                    s.desk.brought = Some((n, Arc::new(q)));
+                }
+                Err(e) => s.desk.error = Some(format!("{e:#}")),
+            }
+        });
+        Some(Duration::ZERO)
+    }
+
+    fn answer(&mut self, ask: &Ask) -> Result<Answer> {
+        let mut f = match ask {
+            Ask::Bring(league, id) => {
+                let v = self.net.searched(league, id)?;
+                let names = self.stat_names();
+                let mut q = Search::from_query(&v, |i| names.get(i).cloned()).context(crate::lang::t("bu arama sitede bulunamadı", "the site does not know this search"))?;
+                q.league = if *league == self.league { String::new() } else { league.clone() };
+                return Ok(Answer::Brought(q));
+            }
+            Ask::Run(q) => {
+                let league = if q.league.is_empty() { self.league.clone() } else { q.league.clone() };
+                let (id, ids, total) = self.net.search(&league, &q.query(false))?;
+                Found { search: q.clone(), league, id, total, ids, taken: 0, hits: vec![], at: unix_now() }
+            }
+            Ask::More => {
+                let f = self.app.lock().desk.found.clone();
+                f.map(|f| (*f).clone()).context(crate::lang::t("sonuç yok", "no results"))?
+            }
+        };
+        let next: Vec<String> = f.ids.iter().skip(f.taken).take(10).cloned().collect();
+        if !next.is_empty() {
+            f.taken += next.len();
+            f.hits.extend(self.hits(&f.id, &next)?);
+        }
+        Ok(Answer::Found(f))
+    }
+
+    fn hits(&mut self, query: &str, ids: &[String]) -> Result<Vec<Hit>> {
+        let hit = |v: &serde_json::Value| Some(Hit { id: v["id"].as_str()?.into(), item: crate::item::parse_api(&v["item"]), sale: crate::check::listing(v, &self.market)? });
+        let got = self.net.fetch(query, ids)?;
+        Ok(got.iter().filter_map(hit).collect())
+    }
+
+    fn stat_names(&self) -> HashMap<String, String> {
+        let v = std::fs::read(self.app.cfg.cache("modlar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        search::stat_texts(&v).into_iter().map(|s| (s.id, s.text)).collect()
+    }
+
+    /// Repeats one watched search if it is time and the site has room.
+    fn watch(&mut self) {
+        let next = {
+            let s = self.app.lock();
+            let due = s.desk.book.saved.iter().filter(|x| x.watch.due(unix_now()));
+            due.min_by_key(|x| x.watch.last).map(|x| (x.id, x.name.clone(), x.search.clone()))
+        };
+        let Some((id, name, q)) = next.filter(|_| self.net.idle()) else { return };
+        let league = if q.league.is_empty() { self.league.clone() } else { q.league.clone() };
+        let res = self.net.search(&league, &q.query(true));
+        let (query, ids) = match res {
+            Ok((query, ids, _)) => (query, ids),
+            Err(e) => {
+                eprintln!("{name}: {e:#}");
+                self.app.book(|b| b.get(id).map(|s| s.watch.last = unix_now())); // tried again in the next round
+                return;
+            }
+        };
+        let (new, rests) = self.app.book(|b| b.get(id).map_or((vec![], false), |s| (s.watch.take(&ids, unix_now()), !s.watch.on)));
+        if rests {
+            self.app.lock().say(tf!("\"{name}\" nöbeti durdu: uzun zamandır yeni ilan yok", "Stopped watching \"{name}\": nothing new for a long time"));
+        }
+        if new.is_empty() {
+            return;
+        }
+        let hits = self.hits(&query, &new[..new.len().min(5)]).unwrap_or_default();
+        let what = |h: &Hit| format!("{} · {} {}", h.item.label(), amount(h.sale.amount), h.sale.currency);
+        let mut lines = vec![tf!("Yeni ilan: {name}", "New listing: {name}")];
+        lines.extend(hits.iter().take(3).map(what));
+        if new.len() > 3 {
+            lines.push(tf!("ve {} tane daha", "and {} more", new.len() - 3));
+        }
+        self.app.book(|b| {
+            if let Some(s) = b.get(id) {
+                s.watch.news.extend(hits.iter().map(|h| (unix_now(), what(h))));
+                let excess = s.watch.news.len().saturating_sub(30);
+                s.watch.news.drain(..excess);
+            }
+        });
+        self.app.lock().alert(lines);
     }
 
     /// Adds a check to the list of recent ones, or updates its price there.

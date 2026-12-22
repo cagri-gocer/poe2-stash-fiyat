@@ -5,6 +5,7 @@ use crate::app::unix_now;
 use crate::data::{self, Stats};
 use crate::filter::Verdict;
 use crate::item::{self, Item, Rarity};
+use crate::lang::t;
 use crate::net::Net;
 use crate::price::{self, Market, Price};
 use crate::render::Rates;
@@ -38,6 +39,57 @@ pub struct Options {
     pub en_az: Option<usize>,
     /// "" does not matter, "evet", "hayir".
     pub corrupted: String,
+    /// The way of searching these came from.
+    #[serde(default)]
+    pub onayar: Preset,
+}
+
+/// Ready-made ways to look for similar items.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Preset {
+    /// What moves the price, a little lower.
+    #[default]
+    Hizli,
+    /// Every modifier with at least the value it has.
+    Birebir,
+    /// What moves the price, but some of it may be missing.
+    Genis,
+    /// Only the base and its item level.
+    Taban,
+}
+
+impl Preset {
+    pub const ALL: [Preset; 4] = [Preset::Hizli, Preset::Birebir, Preset::Genis, Preset::Taban];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Preset::Hizli => t("Hızlı", "Quick"),
+            Preset::Birebir => t("Birebir", "Exact"),
+            Preset::Genis => t("Geniş", "Broad"),
+            Preset::Taban => t("Taban", "Craft base"),
+        }
+    }
+
+    pub fn about(self) -> &'static str {
+        match self {
+            Preset::Hizli => t("Fiyatı belirleyen özellikler, değerleri biraz aşağıdan", "What makes the price, values a little lower"),
+            Preset::Birebir => t("Bütün modlar, en az bu eşyadaki kadar", "Every modifier, at least as high as here"),
+            Preset::Genis => t("Fiyatı belirleyenlerin üçte ikisi yeter", "Two thirds of what makes the price will do"),
+            Preset::Taban => t("Modlara bakmaz: craft için aynı taban ve seviye", "Ignores modifiers: same base and level, for crafting"),
+        }
+    }
+}
+
+/// Kind of item a preferred preset is kept for.
+pub fn family(item: &Item) -> &'static str {
+    match kind_of(item).category.and_then(|c| c.split('.').next()) {
+        Some("weapon") => "silah",
+        Some("armour") => "zirh",
+        Some("accessory") => "taki",
+        Some("jewel") => "jewel",
+        _ => "diger",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +123,11 @@ pub struct Check {
     pub at: u64,
     pub item: Item,
     pub rows: Vec<Row>,
+    /// The rows as first chosen, which the presets start from.
+    pub first: Vec<Row>,
     pub options: Options,
+    /// Earlier answers for the same item: unix time and divine.
+    pub past: Vec<(u64, f64)>,
     /// Price of the exact thing from the market snapshot (currency, uniques).
     pub market: Option<Price>,
     pub estimate: Option<Price>,
@@ -126,6 +182,42 @@ pub fn kind_of(item: &Item) -> Kind {
     Kind { category, weapon: is("weapon"), armour: is("armour") && category != Some("armour.quiver") }
 }
 
+/// The least value to look for, `part` percent below the item's own.
+fn least(r: &Row, percent: f64) -> Option<f64> {
+    let v = r.value?;
+    // Counts and small whole numbers (+3 to skill level) either match or they do not.
+    let counted = ["rune_sockets", "gem_level", "ilvl"].iter().any(|k| r.id.ends_with(k));
+    let whole = v.abs() <= 10.0 && v.fract() == 0.0 && !r.id.starts_with("pseudo.") && !r.id.starts_with("alan:");
+    Some(if counted || whole { v } else { round(v - v.abs() * percent / 100.0) })
+}
+
+/// Sets the rows for one of the ready-made searches; `first` are the rows as they were chosen for the item.
+pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<Row>, Options) {
+    let mut rows = first.to_vec();
+    let modded = item.priced_by_mods();
+    for r in &mut rows {
+        let field = r.id.starts_with("alan:");
+        let level = r.id.ends_with("/ilvl");
+        r.max = None;
+        r.min = least(r, if preset == Preset::Birebir { 0.0 } else { percent.clamp(0.0, 90.0) });
+        match preset {
+            Preset::Birebir if modded => r.on = !field && r.kind != "toplam" && !matches!(r.kind.as_str(), "rune" | "augmented"),
+            Preset::Taban => r.on = level,
+            _ => {}
+        }
+    }
+    let mut o = options(item, &rows);
+    let chosen = rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
+    match preset {
+        Preset::Hizli => {}
+        Preset::Birebir => (o.en_az, o.taban) = (None, true),
+        Preset::Genis => o.en_az = (chosen > 1).then(|| (chosen * 2).div_ceil(3)),
+        Preset::Taban => (o.en_az, o.taban) = (None, true),
+    }
+    o.onayar = preset;
+    (rows, o)
+}
+
 fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
     Row {
         id: format!("alan:{group}/{name}"),
@@ -152,15 +244,15 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             let phys = phys * quality;
             let all = phys + ele + chaos;
             let main = modded && all > 0.0;
-            out.push(field("equipment_filters", "dps", "Toplam DPS", all, main && phys > 0.25 * all && ele + chaos > 0.25 * all));
+            out.push(field("equipment_filters", "dps", t("Toplam DPS", "Total DPS"), all, main && phys > 0.25 * all && ele + chaos > 0.25 * all));
             if phys > 0.0 {
-                out.push(field("equipment_filters", "pdps", "Fiziksel DPS", phys, main && ele + chaos <= 0.25 * all));
+                out.push(field("equipment_filters", "pdps", t("Fiziksel DPS", "Physical DPS"), phys, main && ele + chaos <= 0.25 * all));
             }
             if ele > 0.0 {
                 out.push(field("equipment_filters", "edps", "Elemental DPS", ele, main && phys <= 0.25 * all));
             }
         }
-        for (name, key, text) in [("Critical Hit Chance", "crit", "Kritik şansı"), ("Attacks per Second", "aps", "Saniyede saldırı")] {
+        for (name, key, text) in [("Critical Hit Chance", "crit", t("Kritik şansı", "Critical chance")), ("Attacks per Second", "aps", t("Saniyede saldırı", "Attacks per second"))] {
             if let Some(v) = item.number(name) {
                 out.push(field("equipment_filters", key, text, v, false));
             }
@@ -173,7 +265,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             out.push(field("equipment_filters", f, t, v * quality, modded));
         }
         if let Some(v) = item.number("Block chance") {
-            out.push(field("equipment_filters", "block", "Block şansı", v, false));
+            out.push(field("equipment_filters", "block", t("Block şansı", "Block chance"), v, false));
         }
     }
     if let Some(v) = item.number("Spirit") {
@@ -181,7 +273,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     }
     let sockets = item.prop("Sockets").map_or(0, |s| s.split_whitespace().filter(|p| *p == "S").count());
     if sockets > 0 {
-        out.push(Row { min: Some(sockets as f64), ..field("equipment_filters", "rune_sockets", "Rune yuvası", sockets as f64, false) });
+        out.push(Row { min: Some(sockets as f64), ..field("equipment_filters", "rune_sockets", t("Rune yuvası", "Rune sockets"), sockets as f64, false) });
     }
     for (name, key, text) in [
         ("Item Rarity", "map_iir", "Item Rarity"),
@@ -194,11 +286,11 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         }
     }
     if let Some(l) = item.gem_level.filter(|_| item.rarity == Rarity::Gem) {
-        out.push(Row { min: Some(l as f64), ..field("misc_filters", "gem_level", "Gem seviyesi", l as f64, true) });
+        out.push(Row { min: Some(l as f64), ..field("misc_filters", "gem_level", t("Gem seviyesi", "Gem level"), l as f64, true) });
     }
     if item.item_level > 0 && k.category.is_some() {
         let v = item.item_level as f64;
-        out.push(Row { min: Some(v), ..field("type_filters", "ilvl", "Eşya seviyesi", v, item.rarity == Rarity::Normal && v >= 75.0) });
+        out.push(Row { min: Some(v), ..field("type_filters", "ilvl", t("Eşya seviyesi", "Item level"), v, item.rarity == Rarity::Normal && v >= 75.0) });
     }
 
     // Sums the way players compare gear: one line for all resistances, one for life.
@@ -229,10 +321,10 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         on: item.rarity == Rarity::Rare,
     };
     if modded && res > 0.0 {
-        out.push(sum("pseudo_total_elemental_resistance", "Toplam elemental resistance", res));
+        out.push(sum("pseudo_total_elemental_resistance", t("Toplam elemental resistance", "Total elemental resistance"), res));
     }
     if modded && life > 0.0 {
-        out.push(sum("pseudo_total_life", "Toplam maximum life", life));
+        out.push(sum("pseudo_total_life", t("Toplam maximum life", "Total maximum life"), life));
     }
 
     for m in &item.mods {
@@ -280,6 +372,7 @@ pub fn options(item: &Item, rows: &[Row]) -> Options {
         taban: !item.priced_by_mods() || !equipment || !rows.iter().any(|r| r.on),
         en_az: (item.priced_by_mods() && chosen > 4).then(|| chosen - 1),
         corrupted: if item.corrupted { "" } else if equipment { "hayir" } else { "" }.into(),
+        onayar: Preset::Hizli,
     }
 }
 
@@ -315,6 +408,7 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
         };
     }
     let rarity = match item.rarity {
+        _ if o.onayar == Preset::Taban && item.rarity != Rarity::Unique && kind_of(item).category.is_some() => Some("nonunique"),
         Rarity::Unique => Some("unique"),
         Rarity::Rare => Some("rare"),
         Rarity::Magic => Some("magic"),
@@ -358,7 +452,7 @@ fn parse_time(s: &str) -> Option<u64> {
     u64::try_from(secs).ok()
 }
 
-fn listing(l: &Value, market: &Market) -> Option<Listing> {
+pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     let (x, p) = (&l["listing"], &l["listing"]["price"]);
     let (amount, currency) = (p["amount"].as_f64()?, p["currency"].as_str()?);
     let it = item::parse_api(&l["item"]);
@@ -379,16 +473,18 @@ fn listing(l: &Value, market: &Market) -> Option<Listing> {
 }
 
 impl Check {
-    pub fn new(id: u64, item: Item, stats: &Stats, market: &Market) -> Check {
-        let rows = rows(&item, stats);
-        let options = options(&item, &rows);
+    pub fn new(id: u64, item: Item, stats: &Stats, market: &Market, preset: Preset, percent: f64) -> Check {
+        let first = rows(&item, stats);
+        let (rows, options) = apply(&item, &first, preset, percent);
         let market = market.instant(&item, crate::config::Source::Karma);
         Check {
             id,
             at: unix_now(),
             item,
             rows,
+            first,
             options,
+            past: vec![],
             market,
             estimate: None,
             listings: vec![],
@@ -426,7 +522,9 @@ impl Check {
             id: 1,
             at: unix_now(),
             options: options(&item, &rows),
+            first: rows.clone(),
             rows,
+            past: serde_json::from_value(v["gecmis"].clone()).unwrap_or_default(),
             market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99 }),
             estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8 }),
             listings: v["ilanlar"].as_array().into_iter().flatten().map(listing).collect(),
@@ -437,7 +535,7 @@ impl Check {
             filter: None,
             busy: v["mesgul"].as_bool().unwrap_or(false),
             error: v["hata"].as_str().map(Into::into),
-            loosened: true,
+            loosened: v["gevsek"].as_bool().unwrap_or(false),
             item,
         }
     }
@@ -454,7 +552,7 @@ impl Check {
         for step in 0..2 {
             let chosen = self.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
             let now = self.options.en_az.unwrap_or(chosen);
-            if !loosen || found.2 >= 3 || now < 2 || !self.item.priced_by_mods() {
+            if !loosen || matches!(self.options.onayar, Preset::Birebir | Preset::Taban) || found.2 >= 3 || now < 2 || !self.item.priced_by_mods() {
                 break;
             }
             let options = Options { en_az: Some(if step == 0 { now - 1 } else { (now / 2).max(1) }), ..self.options.clone() };
@@ -483,9 +581,59 @@ impl Check {
     pub fn summary(&self, r: Rates) -> String {
         match self.best() {
             Some(p) => format!("{}: {} div / {} ex", self.item.label(), crate::render::amount(p.divine), crate::render::amount(p.divine * r.exalted)),
-            None => format!("{}: benzer ilan yok", self.item.label()),
+            None => tf!("{}: benzer ilan yok", "{}: nothing similar for sale", self.item.label()),
         }
     }
+}
+
+/// How much an estimate can be trusted.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Trust {
+    High,
+    Some,
+    Low,
+}
+
+/// The span most listings ask for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Span {
+    pub low: f64,
+    pub high: f64,
+    /// Listings it rests on, without those far off.
+    pub used: usize,
+    pub trust: Trust,
+}
+
+/// Span and trust from the prices of the cheapest listings.
+pub fn span(mut v: Vec<f64>, loosened: bool) -> Option<Span> {
+    v.retain(|x| x.is_finite() && *x > 0.0);
+    v.sort_by(f64::total_cmp);
+    let mid = *v.get(v.len() / 2)?;
+    v.retain(|x| (mid * 0.4..=mid * 2.5).contains(x));
+    let at = |part: f64| v[((v.len() - 1) as f64 * part).round() as usize];
+    let (low, high) = (at(0.2), at(0.8));
+    let trust = match (v.len(), high / low) {
+        (8.., w) if w < 1.6 && !loosened => Trust::High,
+        (4.., w) if w < 2.6 => Trust::Some,
+        _ => Trust::Low,
+    };
+    Some(Span { low, high, used: v.len(), trust })
+}
+
+/// The note that gives an item in the stash its price: whole numbers in the unit people use.
+pub fn note(divine: f64, r: Rates, fixed: bool) -> Option<String> {
+    if !(divine.is_finite() && divine > 0.0) {
+        return None;
+    }
+    let ex = divine * r.exalted;
+    let whole = divine.round();
+    // 1.4 divine is better asked in exalted than as 1 divine.
+    let (n, unit) = if divine >= 10.0 || whole >= 1.0 && (divine / whole - 1.0).abs() < 0.06 || r.exalted <= 0.0 {
+        (whole.max(1.0), "divine")
+    } else {
+        (ex.round().max(1.0), "exalted")
+    };
+    Some(format!("{} {n} {unit}", if fixed { "~price" } else { "~b/o" }))
 }
 
 #[cfg(test)]
@@ -542,5 +690,43 @@ mod tests {
     fn listing_time() {
         assert_eq!(parse_time("1970-01-02T00:00:05Z"), Some(86405));
         assert_eq!(parse_time("2026-12-21T18:35:36Z"), Some(1797878136));
+    }
+
+    #[test]
+    fn presets() {
+        let i = parse_clipboard("Item Class: Boots\nRarity: Rare\nX Y\nFeathered Sandals\n--------\nEnergy Shield: 120 (augmented)\n--------\nItem Level: 80\n--------\n30% increased Movement Speed\n+90 to maximum Life\n+40% to Fire Resistance\n+35% to Cold Resistance\n+100 to Stun Threshold\n").unwrap();
+        let first = rows(&i, &stats());
+        let (quick, o) = apply(&i, &first, Preset::Hizli, 10.0);
+        assert_eq!((&quick, o.onayar), (&first, Preset::Hizli));
+        let (exact, o) = apply(&i, &first, Preset::Birebir, 10.0);
+        let on: Vec<_> = exact.iter().filter(|r| r.on).map(|r| (r.id.as_str(), r.min.unwrap())).collect();
+        assert_eq!(on, [("explicit.ms", 30.0), ("explicit.life", 90.0), ("explicit.fire", 40.0), ("explicit.cold", 35.0), ("explicit.stun", 100.0)]);
+        assert!(o.en_az.is_none() && o.taban);
+        let (broad, o) = apply(&i, &first, Preset::Genis, 30.0);
+        assert_eq!(broad.iter().find(|r| r.id == "explicit.ms").unwrap().min, Some(21.0));
+        assert_eq!(o.en_az, Some(2));
+        let (base, o) = apply(&i, &first, Preset::Taban, 10.0);
+        let q = &query(&i, &base, &o)["query"];
+        assert_eq!((&q["type"], &q["filters"]["type_filters"]["filters"]["ilvl"]["min"]), (&json!("Feathered Sandals"), &json!(80.0)));
+        assert_eq!((&q["filters"]["type_filters"]["filters"]["rarity"]["option"], &q["stats"][0]["filters"]), (&json!("nonunique"), &json!([])));
+        assert_eq!(family(&i), "zirh");
+    }
+
+    #[test]
+    fn spans() {
+        let s = span(vec![1.0, 1.1, 1.2, 1.2, 1.3, 1.3, 1.4, 1.4, 0.01, 90.0], false).unwrap();
+        assert_eq!((s.used, s.trust, s.low, s.high), (8, Trust::High, 1.1, 1.4));
+        assert_eq!(span(vec![1.0, 2.0, 2.0, 2.4], false).unwrap().trust, Trust::Some);
+        assert_eq!(span(vec![1.0, 1.0], false).unwrap().trust, Trust::Low);
+        assert_eq!(span(vec![0.0, f64::NAN], false), None);
+    }
+
+    #[test]
+    fn notes() {
+        let r = Rates { exalted: 300.0, chaos: 27.0 };
+        let n = |d: f64| note(d, r, true).unwrap();
+        assert_eq!([n(12.4), n(3.05), n(1.4), n(0.1), n(0.0001)], ["~price 12 divine", "~price 3 divine", "~price 420 exalted", "~price 30 exalted", "~price 1 exalted"]);
+        assert_eq!(note(2.0, r, false).unwrap(), "~b/o 2 divine");
+        assert_eq!((note(0.0, r, true), note(f64::NAN, r, true)), (None, None));
     }
 }

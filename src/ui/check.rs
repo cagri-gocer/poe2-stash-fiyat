@@ -1,13 +1,14 @@
 //! Fiyat bak: tek eşyanın değeri, benzer ilanlar ve düzenlenebilir arama.
 
 use super::kit::*;
-use super::{ago, images, Live, Ui};
+use super::{ago, images, Live, Ui, View};
 use crate::actions;
-use crate::check::{Check, Listing, Options, Row};
+use crate::check::{self, Check, Listing, Options, Preset, Row, Trust};
 use crate::filter::{Level, Verdict};
 use crate::item::{Mod, Rarity};
+use crate::lang::t;
 use crate::price::Price;
-use egui::epaint::{Mesh, RectShape, Vertex, WHITE_UV};
+use egui::epaint::{Mesh, PathShape, RectShape, Vertex, WHITE_UV};
 use egui::*;
 
 #[derive(Default)]
@@ -28,8 +29,20 @@ struct Draft {
     options: Options,
 }
 
-const CORRUPT: [(&str, &str); 3] = [("", "Fark etmez"), ("hayir", "Hayır"), ("evet", "Evet")];
-const SALE: [(&str, &str); 4] = [("securable", "Anında satın al"), ("available", "Anında ya da yüz yüze"), ("online", "Yüz yüze (çevrimiçi)"), ("any", "Hepsi")];
+const CORRUPT: [(&str, &str, &str); 3] = [("", "Fark etmez", "Either"), ("hayir", "Hayır", "No"), ("evet", "Evet", "Yes")];
+/// How a listing can be bought, as the site names it.
+pub const SALE: [(&str, &str, &str); 5] = [
+    ("securable", "Anında satın al", "Instant buyout"),
+    ("available", "Anında ya da yüz yüze", "Instant or in person"),
+    ("onlineleague", "Yüz yüze, ligde çevrimiçi", "In person, online in league"),
+    ("online", "Yüz yüze, çevrimiçi", "In person, online"),
+    ("any", "Hepsi", "Any"),
+];
+
+/// A list to choose from in the language shown.
+pub fn choices(list: &[(&'static str, &'static str, &'static str)]) -> Vec<(String, &'static str)> {
+    list.iter().map(|(v, tr, en)| (v.to_string(), t(tr, en))).collect()
+}
 
 /// The price to go by: listings when there are enough of them, else the market.
 fn best(c: &Check) -> Option<Price> {
@@ -41,20 +54,21 @@ fn best(c: &Check) -> Option<Price> {
 
 /// What was found, in one paragraph.
 fn found(c: &Check, d: &Live) -> String {
-    let mut known = c.listings.iter().filter_map(|l| l.divine);
-    let (first, last) = (known.next(), c.listings.iter().rev().find_map(|l| l.divine));
     let mut out = vec![];
     if let Some(m) = c.market {
-        out.push(format!("Piyasa (poe.ninja): {}", price(Some(m.divine), d)));
+        out.push(tf!("Piyasa (poe.ninja): {}", "Market (poe.ninja): {}", price(Some(m.divine), d)));
     }
-    if first.is_some() {
-        let total = if c.total >= 10000 { "10.000+".into() } else { whole(c.total as f64) };
-        out.push(format!("{total} ilan, gösterilenler {} – {}", price(first, d), price(last, d)));
-    } else if c.market.is_none() {
-        out.push("Benzer ilan bulunamadı. Aşağıdan bazı satırları kapatıp yeniden ara.".into());
+    if c.listings.is_empty() {
+        if c.market.is_none() {
+            out.push(t("Benzer ilan bulunamadı. Geniş aramayı dene ya da aşağıdan bazı satırları kapat.", "Nothing similar for sale. Try the broad search or switch off some lines below.").into());
+        }
+    } else {
+        let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
+        let n = c.listings.len();
+        out.push(tf!("{total} ilanın en ucuz {n} tanesine göre", "From the cheapest {n} of {total} listings"));
     }
     if c.loosened {
-        out.push("Birebir benzeri az olduğu için daha gevşek arandı.".into());
+        out.push(t("Birebir benzeri az olduğu için daha gevşek arandı", "Few exact matches, so it searched more loosely").into());
     }
     out.join(" · ")
 }
@@ -70,12 +84,13 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             }
             u.check.draft = Some(Draft { id: c.id, rows: c.rows.clone(), options: c.options.clone(), from });
         }
-        section(ui, |ui| {
-            columns(ui, &[1.0, 2.0], 560.0, |ui, i| match i {
+        edged(ui, super::art::accent(View::Check), |ui| {
+            columns(ui, &[1.0, 1.7], 600.0, |ui, i| match i {
                 0 => item(u, ui, c),
-                _ => result(u, ui, c, &d),
+                _ => scale(u, ui, c, &d),
             });
         });
+        section(ui, |ui| conditions(u, ui, c));
         if !c.listings.is_empty() {
             listings(u, ui, &c.listings);
         }
@@ -94,28 +109,28 @@ fn intro(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
     let mut again = None;
     section(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 10.0;
-        h2(ui, if d.check.is_some() { "Başka bir eşya" } else { "Eşyanın fiyatına bak" });
-        let key = if d.prefs.tus_fiyat.is_empty() { "(tuş atanmadı)" } else { &d.prefs.tus_fiyat };
-        let tail = " tuşuna bas: fiyat eşyanın yanında, ayrıntılar burada çıkar. Tuşu Ayarlar'dan değiştirebilirsin.";
-        mixed(ui, &[("Oyunda imleci eşyanın üzerine getirip ", BODY, INK2), (key, BODY, MOLTEN), (tail, BODY, INK2)]);
-        let hint = RichText::new("Oyunda eşyanın üzerindeyken Ctrl+C yap, buraya yapıştır").color(INK2);
+        h2(ui, if d.check.is_some() { t("Başka bir eşya", "Another item") } else { t("Eşyayı tartıya koy", "Put an item on the scales") });
+        let key = if d.prefs.tus_fiyat.is_empty() { t("(tuş atanmadı)", "(no key set)") } else { &d.prefs.tus_fiyat };
+        let tail = t(" tuşuna bas: fiyat eşyanın yanında, ayrıntılar burada çıkar. Tuşu Ayarlar'dan değiştirebilirsin.", ": the price appears beside the item, the details here. You can change the key in Settings.");
+        mixed(ui, &[(t("Oyunda imleci eşyanın üzerine getirip ", "In the game, point at an item and press "), BODY, INK2), (key, BODY, MOLTEN), (tail, BODY, INK2)]);
+        let hint = RichText::new(t("Oyunda eşyanın üzerindeyken Ctrl+C yap, buraya yapıştır", "Press Ctrl+C over an item in the game and paste it here")).color(INK2);
         let w = ui.available_width() - 20.0;
         let r = ui.add(TextEdit::multiline(&mut u.check.paste).hint_text(hint).font(body(13.5)).margin(Margin::symmetric(10, 7)).desired_rows(3).desired_width(w));
         name(ui, &r, "Eşya metni");
         if r.changed() {
             paste = pasted(ui).map(|_| u.check.paste.clone());
         }
-        if !u.check.paste.trim().is_empty() && paste.is_none() && btn(ui, "Fiyatına bak").clicked() {
+        if !u.check.paste.trim().is_empty() && paste.is_none() && btn(ui, t("Fiyatına bak", "Check price")).clicked() {
             paste = Some(u.check.paste.clone());
         }
         if u.check.waiting {
-            text(ui, d.activity.clone().unwrap_or("Eşyaya bakılıyor…".into()), BODY, MOLTEN);
+            text(ui, d.activity.clone().unwrap_or(t("Eşyaya bakılıyor…", "Looking at the item…").into()), BODY, MOLTEN);
         } else if !d.ready {
-            muted(ui, d.activity.clone().unwrap_or("Piyasa verisi yükleniyor…".into()));
+            muted(ui, d.activity.clone().unwrap_or(t("Piyasa verisi yükleniyor…", "Loading market prices…").into()));
         }
         if !d.recent.is_empty() {
             ui.add_space(4.0);
-            text(ui, "Son baktıkların", 13.0, INK2);
+            text(ui, t("Son baktıkların", "Checked lately"), 13.0, INK2);
             again = recent(ui, d);
         }
     });
@@ -164,7 +179,7 @@ fn recent(ui: &mut egui::Ui, d: &Live) -> Option<u64> {
             cut(ui, area.left_top() + vec2(0.0, 26.0), area.width(), &line, SMALL, INK2);
             focus_ring(ui, &resp, r, 3.0);
         }
-        if hand(resp).on_hover_text("Yeniden bak").clicked() {
+        if hand(resp).on_hover_text(t("Yeniden bak", "Check again")).clicked() {
             hit = Some(x.id);
         }
     }
@@ -201,9 +216,10 @@ pub fn cut(ui: &egui::Ui, at: Pos2, width: f32, s: &str, size: f32, c: Color32) 
 
 /// The dark box of an item as in the game: picture, name, base, a dim line and what `rest` adds.
 pub fn item_card(ui: &mut egui::Ui, icon: &str, title: &str, base: &str, r: Rarity, line: &str, rest: impl FnOnce(&mut egui::Ui)) {
-    Frame::new().fill(DEEP).stroke(Stroke::new(1.0_f32, AXIS)).inner_margin(Margin::same(14)).show(ui, |ui| {
+    Frame::new().fill(DEEP).stroke(Stroke::new(1.0_f32, fade(rarity(r), 0.4))).inner_margin(Margin { left: 12, right: 12, top: 4, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 4.0;
+        plate(ui, title, if base == title { "" } else { base }, r);
         ui.vertical_centered(|ui| {
             if let Some(s) = images::size(ui.ctx(), icon).filter(|_| !icon.is_empty()) {
                 let k = (96.0 / s.y).min(ui.available_width() / s.x).min(1.0);
@@ -211,16 +227,105 @@ pub fn item_card(ui: &mut egui::Ui, icon: &str, title: &str, base: &str, r: Rari
                 images::paint(ui, icon, at);
                 ui.add_space(2.0);
             }
-            ui.label(RichText::new(title).font(display(21.0)).color(rarity(r)));
-            if base != title {
-                text(ui, base, BODY, rarity(r));
-            }
             if !line.is_empty() {
                 muted(ui, line);
             }
             rest(ui);
         });
     });
+}
+
+/// Name and base on a lit band, as over an item in the game.
+pub fn plate(ui: &mut egui::Ui, title: &str, base: &str, r: Rarity) {
+    let c = rarity(r);
+    let w = ui.available_width();
+    let lay = |s: &str, f: FontId| {
+        let mut job = egui::text::LayoutJob::simple(s.into(), f, c, w - 44.0);
+        job.halign = Align::Center;
+        job.wrap.max_rows = 2;
+        ui.painter().layout_job(job)
+    };
+    let (a, b) = (lay(title, display(20.0)), lay(base, body(13.5)));
+    let two = if base.is_empty() { 0.0 } else { b.size().y };
+    let (at, _) = ui.allocate_exact_size(vec2(w, a.size().y + two + 14.0), Sense::hover());
+    let p = ui.painter();
+    let mut m = Mesh::default();
+    let xs = [(at.left() - 11.0, 0.05), (at.center().x, 0.30), (at.right() + 11.0, 0.05)];
+    for (i, (x, k)) in xs.into_iter().enumerate() {
+        for (y, k) in [(at.top() - 3.0, k), (at.bottom(), k * 0.45)] {
+            m.vertices.push(Vertex { pos: pos2(x, y), uv: WHITE_UV, color: fade(c, k) });
+        }
+        if i > 0 {
+            let n = i as u32 * 2;
+            m.add_triangle(n - 2, n - 1, n);
+            m.add_triangle(n - 1, n + 1, n);
+        }
+    }
+    p.add(m);
+    p.hline(at.left() - 11.0..=at.right() + 11.0, at.bottom(), Stroke::new(1.0_f32, fade(c, 0.45)));
+    // A small jewel at both ends of the band.
+    for x in [at.left() + 3.0, at.right() - 3.0] {
+        let o = pos2(x, at.center().y);
+        let gem = |k: f32| vec![o + vec2(0.0, -k), o + vec2(k * 0.7, 0.0), o + vec2(0.0, k), o + vec2(-k * 0.7, 0.0)];
+        p.add(Shape::convex_polygon(gem(6.0), fade(c, 0.25), Stroke::new(1.0_f32, fade(c, 0.8))));
+        p.add(Shape::convex_polygon(gem(2.0), c, Stroke::NONE));
+    }
+    let y = at.top() + 6.0;
+    let high = a.size().y;
+    p.galley(pos2(at.center().x, y), a, c);
+    if two > 0.0 {
+        p.galley(pos2(at.center().x, y + high), b, c);
+    }
+}
+
+/// Colour of a tier such as "P1".
+pub fn grade(tier: &str) -> Color32 {
+    match tier.get(1..).and_then(|t| t.parse().ok()).unwrap_or(9u32) {
+        1 => MOLTEN,
+        2 | 3 => GOOD,
+        _ => INK2,
+    }
+}
+
+/// Modifiers with their tier at the left and how well they rolled at the right.
+pub fn graded(ui: &mut egui::Ui, list: &[Mod]) {
+    if list.is_empty() {
+        return;
+    }
+    shine(ui);
+    for m in list {
+        let w = ui.available_width();
+        let ink = if m.kind == "explicit" || m.kind.is_empty() { MODS } else { INK2 };
+        let tier = m.tier.clone().unwrap_or_default();
+        let (left, right) = (if tier.is_empty() { 4.0 } else { 32.0 }, if m.roll.is_some() { 46.0 } else { 4.0 });
+        let g = ui.painter().layout(m.text.clone(), body(13.5), ink, w - left - right);
+        let (r, resp) = ui.allocate_exact_size(vec2(w, g.size().y + 5.0), Sense::hover());
+        let (p, y) = (ui.painter(), r.center().y);
+        if !tier.is_empty() {
+            let chip = Rect::from_center_size(pos2(r.left() + 13.0, y), vec2(26.0, 17.0));
+            p.rect(chip, 2.0, fade(grade(&tier), 0.12), Stroke::new(1.0_f32, fade(grade(&tier), 0.5)), StrokeKind::Inside);
+            p.text(chip.center(), Align2::CENTER_CENTER, &tier, body(11.5), grade(&tier));
+        }
+        p.galley(pos2(r.left() + left, y - g.size().y / 2.0), g, ink);
+        if let Some(q) = m.roll {
+            let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
+            p.text(pos2(r.right(), y - 2.0), Align2::RIGHT_CENTER, tf!("%{}", "{}%", whole(q * 100.0)), body(11.5), c);
+            let bar = Rect::from_min_max(pos2(r.right() - 34.0, y + 6.0), pos2(r.right(), y + 8.0));
+            p.rect_filled(bar, 0.0, LINE);
+            p.rect_filled(Rect::from_min_size(bar.min, vec2(34.0 * q as f32, 2.0)), 0.0, c);
+        }
+        if !tier.is_empty() || m.roll.is_some() {
+            let side = match tier.get(..1) {
+                Some("P") => t("Prefix", "Prefix"),
+                Some("S") => t("Suffix", "Suffix"),
+                _ => "",
+            };
+            let number = tier.get(1..).unwrap_or("");
+            let first = if number.is_empty() { m.kind.clone() } else { tf!("{side}, tier {number} (1 en iyisi)", "{side}, tier {number} (1 is best)") };
+            let second = m.roll.map_or(String::new(), |q| tf!("Tier'ı içinde %{} iyi gelmiş", "Rolled {}% within its tier", whole(q * 100.0)));
+            tip(resp, &[first, second]);
+        }
+    }
 }
 
 /// A rule that fades out at both ends.
@@ -303,13 +408,13 @@ fn item(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
     let title = if i.name.is_empty() { &i.base } else { &i.name };
     let mut line = vec![];
     if i.item_level > 0 {
-        line.push(format!("eşya seviyesi {}", i.item_level));
+        line.push(tf!("eşya seviyesi {}", "item level {}", i.item_level));
     }
     if i.corrupted {
         line.push("corrupted".into());
     }
     if i.stack > 1 {
-        line.push(format!("{} adet", whole(i.stack as f64)));
+        line.push(tf!("{} adet", "{} pieces", whole(i.stack as f64)));
     }
     item_card(ui, &i.icon, title, &i.base, i.rarity, &line.join(" · "), |ui| {
         if !i.props.is_empty() {
@@ -320,31 +425,31 @@ fn item(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
         }
         let dps: Vec<String> = c.rows.iter().filter(|r| r.text.ends_with("DPS")).map(|r| format!("{}: {}", r.text, opt(r.value))).collect();
         if !dps.is_empty() {
-            muted(ui, dps.join(" · ")).on_hover_text("Trade sitesi gibi %20 kaliteye göre");
+            muted(ui, dps.join(" · ")).on_hover_text(t("Trade sitesi gibi %20 kaliteye göre", "At 20% quality, as the trade site counts"));
         }
-        mods(ui, &i.mods);
+        graded(ui, &i.mods);
         if !c.warnings.is_empty() {
             boxed(ui, 0x2b1210, 0x6b2f29, |ui| {
                 let red = Color32::from_rgb(0xff, 0xb4, 0xaa);
-                text(ui, "İstemediğin mod var", BODY, red);
+                text(ui, t("İstemediğin mod var", "Has a modifier you do not want"), BODY, red);
                 c.warnings.iter().for_each(|w| {
                     text(ui, w, 13.5, red);
                 });
             });
-        } else if c.watched {
+        } else if c.watched && !i.mods.is_empty() {
             boxed(ui, 0x0e2016, 0x2c5a3d, |ui| {
-                text(ui, "Temiz: istemediğin mod yok", 13.5, GOOD);
+                text(ui, t("Temiz: istemediğin mod yok", "Clean: no unwanted modifier"), 13.5, GOOD);
             });
         } else if i.base.starts_with("Waystone") || i.base.contains("Tablet") || i.base.ends_with("Relic") {
             ui.add_space(6.0);
-            muted(ui, "Regex sayfasında istemediğin modları işaretlersen burada ve oyunda uyarırım.");
+            muted(ui, t("Regex sayfasında istemediğin modları işaretlersen burada ve oyunda uyarırım.", "Mark unwanted modifiers on the Regex page and you are warned here and in the game."));
         }
         if let Some(f) = &c.filter {
             ui.add_space(8.0);
-            muted(ui, if f.sonuc.shown { "Filtren yerde böyle gösteriyor" } else { "Filtren bunu yerde göstermiyor" });
+            muted(ui, if f.sonuc.shown { t("Filtren yerde böyle gösteriyor", "Your filter shows it like this") } else { t("Filtren bunu yerde göstermiyor", "Your filter hides this") });
             drop_label(ui, title, &f.sonuc);
             if i.rarity == Rarity::Currency && !f.online {
-                let all = [(Level::Vurgula, "Vurgula"), (Level::Goster, "Göster"), (Level::Gizle, "Gizle")];
+                let all = [(Level::Vurgula, t("Vurgula", "Highlight")), (Level::Goster, t("Göster", "Show")), (Level::Gizle, t("Gizle", "Hide"))];
                 let mut set = None;
                 ui.add_space(4.0);
                 centred(ui, &all.map(|a| a.1), SMALL, 18.0, 6.0, |ui, n| {
@@ -361,7 +466,7 @@ fn item(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
                     }
                 }
             }
-            if u.check.reload && u.d.game && link(ui, "Oyunda yenile").on_hover_text("Oyun filtreyi yeniden okur").clicked() {
+            if u.check.reload && u.d.game && link(ui, t("Oyunda yenile", "Reload in game")).on_hover_text(t("Oyun filtreyi yeniden okur", "The game reads the filter again")).clicked() {
                 u.chat("/reloaditemfilter");
                 u.check.reload = false;
             }
@@ -369,9 +474,9 @@ fn item(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
         ui.add_space(8.0);
         let page = i.wiki();
         let wiki = page.replace("https://poe2db.tw/us/", "https://www.poe2wiki.net/wiki/");
-        let mut links = vec![("poe2db", page), ("Wiki", wiki)];
+        let mut links = vec![("poe2db", page), ("Wiki", wiki), ("poe.ninja", "https://poe.ninja/poe2/economy".to_string())];
         if let Some(l) = &c.link {
-            links.insert(0, ("Trade sitesinde aç", l.clone()));
+            links.insert(0, (t("Trade sitesinde aç", "Open on the trade site"), l.clone()));
         }
         let labels: Vec<&str> = links.iter().map(|l| l.0).collect();
         centred(ui, &labels, SMALL, 0.0, 14.0, |ui, n| {
@@ -385,33 +490,265 @@ fn item(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
 
 // ---- price and search ----
 
-fn result(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
-    ui.spacing_mut().item_spacing.y = 8.0;
-    // The large digits reach above their box.
-    ui.add_space(6.0);
-    let best = best(c);
-    let tile = |k: f64| best.map_or(if c.busy { "…" } else { "–" }.into(), |b| num(b.divine * c.item.stack as f64 * k));
-    tiles(ui, true, &[(tile(1.0), "Divine"), (tile(d.exalted), "Exalted"), (tile(d.chaos), "Chaos")]);
-    if c.busy {
-        muted(ui, d.activity.clone().unwrap_or("Benzer ilanlar aranıyor…".into()));
-    } else if let Some(e) = &c.error {
-        text(ui, e, SMALL, BAD);
-    } else {
-        muted(ui, found(c, d));
+/// The price on its dial, the ready-made searches and what can be done with it.
+fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
+    ui.spacing_mut().item_spacing.y = 9.0;
+    if !c.first.is_empty() || c.item.priced_by_mods() {
+        presets(u, ui, c);
     }
+    let best = best(c).map(|b| b.divine);
     let known: Vec<&Listing> = c.listings.iter().filter(|l| l.divine.is_some_and(|v| v > 0.0)).collect();
-    if known.len() > 2 {
-        strip(ui, &known, best.map(|b| b.divine), d);
+    dial(ui, c, &known, best, d);
+    if c.busy {
+        centre(ui, d.activity.clone().unwrap_or(t("Benzer ilanlar aranıyor…", "Looking for similar listings…").into()), INK2);
+    } else if let Some(e) = &c.error {
+        centre(ui, e.clone(), BAD);
+    } else {
+        centre(ui, found(c, d), INK2);
     }
+    if known.len() > 2 {
+        let all: Vec<f64> = known.iter().filter_map(|l| l.divine).collect();
+        let cheapest = all.iter().copied().fold(f64::INFINITY, f64::min);
+        let quick = quick_sale(&all, best);
+        let bait = if quick > cheapest { t(" Daha ucuz ilan gerçek olmayabilir.", " Cheaper ones may be bait.") } else { "" };
+        centre(ui, tf!("Çabuk satmak için {} ya da biraz altı.{bait}", "For a quick sale ask {} or a little less.{bait}", price(Some(quick), d)), INK2);
+    }
+    let rates = u.app.lock().rates();
+    let fixed = best.and_then(|b| check::note(b, rates, true));
+    if let Some(fixed) = fixed {
+        ui.add_space(2.0);
+        let offer = fixed.replacen("~price", "~b/o", 1);
+        ui.vertical_centered(|ui| {
+            row(ui, |ui| {
+                ui.add_space((ui.available_width() / 2.0 - 190.0).max(0.0));
+                tip(copy_btn(ui, &tf!("Fiyatı kopyala: {fixed}", "Copy price: {fixed}"), &fixed, true), &[t("Stash'te eşyanın not alanına yapıştır", "Paste it into the item's note in your stash").into()]);
+                tip(copy_btn(ui, t("Pazarlıklı", "Negotiable"), &offer, false), std::slice::from_ref(&offer));
+                copy_btn(ui, t("Özeti kopyala", "Copy summary"), &c.summary(rates), false);
+            });
+        });
+    }
+    course(u, ui, c, d);
+}
+
+pub fn centre(ui: &mut egui::Ui, s: String, c: Color32) {
+    if !s.is_empty() {
+        ui.vertical_centered(|ui| ui.label(RichText::new(s).font(body(13.0)).color(c)));
+    }
+}
+
+/// Ready-made searches; the chosen one can be kept for this kind of item.
+fn presets(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
+    let now = c.options.onayar;
+    let kind = check::family(&c.item);
+    let mut share = u.d.prefs.fiyat_pay;
+    let mut chosen = None;
+    row(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for p in Preset::ALL {
+            if p == Preset::Taban && check::kind_of(&c.item).category.is_none() {
+                continue;
+            }
+            if pill(ui, p.name(), p == now).on_hover_text(p.about()).clicked() && !c.busy {
+                chosen = Some(p);
+            }
+        }
+        if matches!(now, Preset::Hizli | Preset::Genis) && c.item.priced_by_mods() {
+            together(ui, "pay", |ui| {
+                muted(ui, t("pay %", "margin %")).on_hover_text(t("Aranan değerler eşyadakinden bu kadar aşağıda olabilir", "How far below the item's own values a listing may be"));
+                let mut v = Some(share);
+                let f = number(ui, ("pay", c.id), &mut v, 44.0);
+                if f.changed() {
+                    share = v.unwrap_or(10.0).clamp(0.0, 90.0);
+                }
+                if f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+                    chosen = Some(now);
+                }
+            });
+        }
+        if u.d.prefs.fiyat_onayar.get(kind).copied().unwrap_or_default() != now {
+            let about = t("Bu tür eşyalara her bakışında bununla başlar", "Every check of this kind of item starts with it");
+            if link(ui, t("Hep böyle başla", "Always start so")).on_hover_text(about).clicked() {
+                u.set(|p| _ = p.fiyat_onayar.insert(kind.into(), now));
+            }
+        }
+    });
+    if share != u.d.prefs.fiyat_pay {
+        u.set(|p| p.fiyat_pay = share);
+    }
+    if let Some(p) = chosen {
+        let (rows, options) = check::apply(&c.item, &c.first, p, share);
+        u.app.check_again(rows, options);
+        u.run(Ok(()));
+    }
+}
+
+/// The dial: listings around a logarithmic price arc, the usual span lit, a pointer at the estimate.
+fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &Live) {
+    let w = ui.available_width();
+    let arc = list.len() > 2 || c.busy;
+    let r = if arc { (w / 2.0 - 54.0).clamp(90.0, 200.0) } else { 60.0 };
+    let v: Vec<f64> = list.iter().filter_map(|l| l.divine).collect();
+    let mid = est.filter(|e| *e > 0.0);
+    let (lo, hi) = v.iter().copied().chain(mid).fold((f64::INFINITY, 0.0f64), |a, x| (a.0.min(x), a.1.max(x)));
+    // A little air at both ends, so the outermost listings do not lie on the edge.
+    let (lo, hi) = if lo.is_finite() && hi > 0.0 { (lo / 1.12, hi * 1.12) } else { (0.5, 2.0) };
+    let part = |p: f64| ((p / lo).ln() / (hi / lo).ln()).clamp(0.0, 1.0) as f32;
+    let dots = stacked(&v.iter().map(|p| part(*p) * std::f32::consts::PI * (r + 15.0)).collect::<Vec<_>>());
+    let most = dots.iter().map(|q| q.1).max().unwrap_or(0).min(7) as f32;
+    let (area, _) = ui.allocate_exact_size(vec2(w, if arc { r + 34.0 + most * 10.0 } else { 112.0 }), Sense::hover());
+    let o = pos2(area.center().x, area.bottom() - if arc { 16.0 } else { 22.0 });
+    let at = |f: f32, r: f32| {
+        let a = std::f32::consts::PI * (1.0 - f);
+        o + vec2(a.cos(), -a.sin()) * r
+    };
+    let curve = |a: f32, b: f32, r: f32| (0..=48).map(|i| at(a + (b - a) * i as f32 / 48.0, r)).collect::<Vec<_>>();
+    let p = ui.painter().clone();
+    let tone = super::art::accent(View::Check);
+    let span = check::span(v.iter().copied().take(10).collect(), c.loosened).filter(|_| arc);
+    if arc {
+        halo(&p, o, 0.0, r * 0.95, fade(tone, 0.10));
+        p.add(PathShape::line(curve(0.0, 1.0, r), Stroke::new(13.0_f32, DEEP)));
+        p.add(PathShape::line(curve(0.0, 1.0, r + 7.0), Stroke::new(1.0_f32, AXIS)));
+        p.add(PathShape::line(curve(0.0, 1.0, r - 7.0), Stroke::new(1.0_f32, LINE)));
+        if let Some(s) = &span {
+            let (a, b) = (part(s.low), part(s.high).max(part(s.low) + 0.012));
+            for (wide, k) in [(22.0f32, 0.10f32), (16.0, 0.16), (10.0, 0.85)] {
+                p.add(PathShape::line(curve(a, b, r), Stroke::new(wide, fade(tone, k))));
+            }
+        }
+        // Round prices along the inside.
+        let unit = if hi >= 2.0 { 1.0 } else { d.exalted.max(1.0) };
+        let mut last = -1.0;
+        for e in -4..7 {
+            for m in [1.0, 2.0, 5.0] {
+                let n = m * 10f64.powi(e);
+                let f = ((n / unit / lo).ln() / (hi / lo).ln()) as f32;
+                if !(0.02..=0.98).contains(&f) {
+                    continue;
+                }
+                p.line_segment([at(f, r - 7.0), at(f, r - 14.0)], Stroke::new(1.0_f32, INK2));
+                let clear = mid.is_none_or(|e| (part(e) - f).abs() * std::f32::consts::PI * r > 30.0);
+                if clear && (f - last) * std::f32::consts::PI * r > 34.0 {
+                    p.text(at(f, r - 25.0), Align2::CENTER_CENTER, num(n), body(11.0), INK2);
+                    last = f;
+                }
+            }
+        }
+    }
+    for (n, (l, (slot, up))) in list.iter().zip(dots).enumerate().filter(|_| arc) {
+        let f = slot as f32 * 11.0 / (std::f32::consts::PI * (r + 15.0));
+        let c = at(f, r + 15.0 + up.min(7) as f32 * 10.0);
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(11.0)), ui.id().with(("ilan", n)), Sense::hover());
+        let size = if resp.hovered() { 5.5 } else { 4.2 };
+        let line = if resp.hovered() { INK } else { tone };
+        p.circle(c, size, if l.instant { tone } else { PANEL }, Stroke::new(1.5_f32, line));
+        let how = if l.instant { t("anında satın alınır", "instant buyout") } else { t("yüz yüze", "in person") };
+        tip(resp, &[price(l.divine, d), format!("{} {}", num(l.amount), l.currency), format!("{how}, {}", old(l.age))]);
+    }
+    if let Some(e) = mid.filter(|_| arc && !list.is_empty()) {
+        let f = part(e);
+        let (tip, side) = (at(f, r + 5.0), (at(f, 1.0) - o).rot90() * 6.0);
+        let foot = at(f, r * 0.62);
+        p.add(Shape::convex_polygon(vec![tip, foot + side * 0.7, at(f, r * 0.57), foot - side * 0.7], INK, Stroke::NONE));
+    }
+    // The number sits where the hub of a real scale would be.
+    let stack = c.item.stack as f64;
+    let whole = est.map(|e| e * stack);
+    let (big, unit) = match whole {
+        Some(v) if v >= 1.0 || d.exalted <= 0.0 => (num(v), "div"),
+        Some(v) => (num(v * d.exalted), "ex"),
+        None => (if c.busy { "…".into() } else { "–".into() }, ""),
+    };
+    let size = if arc { (r * 0.33).clamp(34.0, 58.0) } else { 58.0 };
+    let g = p.layout_no_wrap(big, display(size), MOLTEN);
+    let u = p.layout_no_wrap(unit.into(), display(size * 0.42), AMBER);
+    let x = o.x - (g.size().x + u.size().x + 6.0) / 2.0;
+    let y = o.y - 8.0;
+    p.galley(pos2(x + g.size().x + 6.0, y - u.size().y - size * 0.10), u, AMBER);
+    p.galley(pos2(x, y - g.size().y), g, MOLTEN);
+    if let Some(v) = whole {
+        let other = if v >= 1.0 { format!("{} ex · {} c", num(v * d.exalted), num(v * d.chaos)) } else { format!("{} div · {} c", num(v), num(v * d.chaos)) };
+        let other = if stack > 1.0 { tf!("{other} · tanesi {} ex", "{other} · {} ex each", num(v / stack * d.exalted)) } else { other };
+        p.text(pos2(o.x, y - 2.0), Align2::CENTER_TOP, other, body(13.0), INK);
+    }
+    if let Some(s) = span {
+        let (word, colour) = match s.trust {
+            Trust::High => (t("Güvenilir", "Reliable"), GOOD),
+            Trust::Some => (t("İdare eder", "Fair"), MOLTEN),
+            Trust::Low => (t("Zayıf tahmin", "Weak guess"), AMBER),
+        };
+        let line = tf!("{word}: çoğu {} – {}", "{word}: most ask {} – {}", price(Some(s.low), d), price(Some(s.high), d));
+        let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, line, body(13.5), colour);
+        let why = match s.trust {
+            Trust::High => t("Çok ilan var ve fiyatları birbirine yakın", "Many listings with prices close together"),
+            Trust::Some => t("Birkaç benzer ilan var, fiyatları biraz dağınık", "Some listings, prices a little apart"),
+            Trust::Low => t("Az ilan var ya da fiyatları çok dağınık; kendi gözünle de bak", "Few listings or prices far apart; look for yourself too"),
+        };
+        tip(resp, &[tf!("{} ilana dayanıyor", "Based on {} listings", s.used), why.into()]);
+    }
+}
+
+/// How the price moved: on the market within a week, and in one's own earlier checks.
+fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
+    if let Some(m) = &u.market {
+        let known = c.item.label();
+        let same: Vec<_> = m.entries.iter().filter(|e| e.name == known || e.name.strip_suffix(" (corrupted)") == Some(known)).collect();
+        if let Some(e) = same.iter().find(|e| e.name == known).filter(|e| e.spark.iter().flatten().count() > 1) {
+            let days: Vec<f64> = e.spark.iter().flatten().copied().collect();
+            let by = e.change.map_or(String::new(), |c| format!("{}{}%", if c > 0.0 { "+" } else { "" }, whole(c)));
+            graph(ui, t("Piyasada 7 gün", "7 days on the market"), &days, &by, if e.change.unwrap_or(0.0) < 0.0 { BAD } else { GOOD });
+        }
+        if same.len() > 1 {
+            muted(ui, t("Çeşitleri", "Variants"));
+            for e in same.iter().take(5) {
+                sides(ui, Vec2::ZERO, |ui, i| {
+                    if i == 0 {
+                        let base = e.base.as_deref().filter(|b| *b != known).map_or(String::new(), |b| format!(" · {b}"));
+                        say(ui, format!("{}{base}", e.name));
+                    } else {
+                        text(ui, price(Some(e.divine), d), BODY, MOLTEN);
+                    }
+                });
+            }
+        }
+    }
+    if let Some((when, first)) = c.past.first().copied() {
+        let all: Vec<f64> = c.past.iter().map(|p| p.1).chain(best(c).map(|b| b.divine)).collect();
+        let label = tf!("Kendi bakışların · ilki {}: {}", "Your own checks · first {}: {}", old(Some(ago(when))), price(Some(first), d));
+        graph(ui, &label, &all, "", MOLTEN);
+    }
+}
+
+/// A named small curve across the width.
+fn graph(ui: &mut egui::Ui, label: &str, v: &[f64], end: &str, c: Color32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::hover());
+    let p = ui.painter();
+    p.text(r.min, Align2::LEFT_TOP, label, body(SMALL), INK2);
+    p.text(r.right_top(), Align2::RIGHT_TOP, end, body(13.0), c);
+    let area = Rect::from_min_max(r.min + vec2(2.0, 22.0), r.max - vec2(6.0, 4.0));
+    let (lo, hi) = v.iter().fold((f64::MAX, f64::MIN), |a, x| (a.0.min(*x), a.1.max(*x)));
+    let y = |x: f64| if hi > lo { area.bottom() - area.height() * ((x - lo) / (hi - lo)) as f32 } else { area.center().y };
+    let line: Vec<Pos2> = v.iter().enumerate().map(|(i, x)| pos2(area.left() + area.width() * i as f32 / (v.len() - 1).max(1) as f32, y(*x))).collect();
+    p.hline(area.x_range(), area.bottom() + 3.0, Stroke::new(1.0_f32, LINE));
+    let last = line[line.len() - 1];
+    if line.len() > 1 {
+        p.add(PathShape::line(line, Stroke::new(2.0_f32, c)));
+    }
+    p.circle_filled(last, 3.5, c);
+}
+
+/// The search itself, line by line.
+fn conditions(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
     let Some(x) = &mut u.check.draft else { return };
     let mut search = false;
     if !x.rows.is_empty() {
-        let t = Table::new(ui, &[(W::Part(1.0), false), (W::Pt(66.0), true), (W::Pt(66.0), true)]);
+        let table = Table::new(ui, &[(W::Part(1.0), false), (W::Pt(66.0), true), (W::Pt(66.0), true)]);
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            t.head(ui, &["Aranacak özellikler", "En az", "En çok"]);
+            table.head(ui, &[t("Aranacak özellikler", "What to look for"), t("En az", "Min"), t("En çok", "Max")]);
             for (n, r) in x.rows.iter_mut().enumerate() {
-                t.tall(ui, |ui, i| match i {
+                table.tall(ui, |ui, i| match i {
                     0 => search_row(ui, r),
                     _ if r.value.is_none() => {}
                     _ => {
@@ -429,31 +766,30 @@ fn result(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     }
     row(ui, |ui| {
         let o = &mut x.options;
-        let choice = |ui: &mut egui::Ui, label: &str, list: &[(&str, &str)], v: &mut String| {
+        let choice = |ui: &mut egui::Ui, label: &str, list: &[(&'static str, &'static str, &'static str)], v: &mut String| {
             together(ui, label, |ui| {
                 say(ui, label);
-                let list: Vec<(String, &str)> = list.iter().map(|(v, t)| (v.to_string(), *t)).collect();
-                combo(ui, (label, c.id), &list, v);
+                combo(ui, (label, c.id), &choices(list), v);
             });
         };
-        choice(ui, "Satış", &SALE, &mut o.durum);
+        choice(ui, t("Satış", "Sale"), &SALE, &mut o.durum);
         choice(ui, "Corrupted", &CORRUPT, &mut o.corrupted);
         if c.item.rarity != Rarity::Unique {
-            check(ui, &mut o.taban, &format!("Yalnızca {}", c.item.base)).on_hover_text("Kapatırsan aynı türdeki bütün tabanlarda arar");
+            check(ui, &mut o.taban, &tf!("Yalnızca {}", "Only {}", c.item.base)).on_hover_text(t("Kapatırsan aynı türdeki bütün tabanlarda arar", "Switched off it searches every base of this kind"));
         }
         let chosen = x.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
         if chosen > 1 {
             together(ui, "en az", |ui| {
-                say(ui, "En az");
+                say(ui, t("En az", "At least"));
                 let mut v = Some(o.en_az.unwrap_or(chosen) as f64);
-                if number(ui, ("en az", c.id), &mut v, 46.0).on_hover_text("Seçili modların kaçı ilanda bulunmalı").changed() {
+                if number(ui, ("en az", c.id), &mut v, 46.0).on_hover_text(t("Seçili modların kaçı ilanda bulunmalı", "How many of the chosen modifiers a listing needs")).changed() {
                     o.en_az = v.filter(|v| *v >= 1.0).map(|v| v as usize);
                 }
-                say(ui, "mod tutsun");
+                say(ui, t("mod tutsun", "modifiers match"));
             });
         }
         together(ui, "ara", |ui| {
-            search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, "Yeniden ara")).inner.clicked();
+            search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, t("Yeniden ara", "Search again"))).inner.clicked();
         });
     });
     if search && !c.busy {
@@ -471,13 +807,12 @@ fn search_row(ui: &mut egui::Ui, r: &mut Row) {
         check(ui, &mut r.on, "");
         let ink = if r.on { INK } else { INK2 };
         let tier = r.tier.as_ref().map_or(String::new(), |t| format!("{t}  "));
-        let n = r.tier.as_deref().and_then(|t| t.get(1..)).and_then(|t| t.parse().ok()).unwrap_or(9u32);
-        let kind = if matches!(r.kind.as_str(), "explicit" | "ozellik") { String::new() } else { format!("  {}", r.kind) };
-        let grade = match n {
-            1 => MOLTEN,
-            2 | 3 => GOOD,
-            _ => INK2,
+        let kind = if matches!(r.kind.as_str(), "explicit" | "ozellik") {
+            String::new()
+        } else {
+            format!("  {}", if r.kind == "toplam" { t("toplam", "total") } else { &r.kind })
         };
+        let grade = r.tier.as_deref().map_or(INK2, grade);
         let label = mixed(ui, &[(&tier, SMALL, grade), (&r.text, BODY, ink), (&kind, SMALL, INK2)]).interact(Sense::click());
         name(ui, &label, &r.text);
         if hand(label).clicked() {
@@ -499,48 +834,6 @@ fn stacked(xs: &[f32]) -> Vec<(i32, usize)> {
         .collect()
 }
 
-/// Listings along a logarithmic price axis, the estimate marked.
-fn strip(ui: &mut egui::Ui, list: &[&Listing], est: Option<f64>, d: &Live) {
-    let v: Vec<f64> = list.iter().filter_map(|l| l.divine).collect();
-    let est = est.filter(|e| *e > 0.0);
-    let cheapest = v.iter().copied().fold(f64::INFINITY, f64::min);
-    let (lo, hi) = (cheapest.min(est.unwrap_or(f64::INFINITY)), v.iter().copied().fold(est.unwrap_or(0.0), f64::max));
-    let (w, edge) = (ui.available_width(), 14.0);
-    let span = if hi > lo { (hi / lo).ln() } else { 1.0 };
-    let x = |p: f64| edge + ((p / lo).ln() / span) as f32 * (w - 2.0 * edge);
-    let dots = stacked(&v.iter().map(|p| x(*p)).collect::<Vec<_>>());
-    let most = dots.iter().map(|q| q.1).max().unwrap_or(0) as f32;
-    let (r, _) = ui.allocate_exact_size(vec2(w, 54.0 + most * 10.0), Sense::hover());
-    let y = r.bottom() - 32.0;
-    ui.painter().hline(r.left() + edge..=r.right() - edge, y, Stroke::new(1.0_f32, AXIS));
-    for (n, (l, (slot, up))) in list.iter().zip(dots).enumerate() {
-        let at = pos2(r.left() + slot as f32 * 11.0, y - 8.0 - up as f32 * 10.0);
-        let resp = ui.interact(Rect::from_center_size(at, Vec2::splat(10.0)), ui.id().with(("ilan", n)), Sense::hover());
-        let size = if resp.hovered() { 5.5 } else { 4.5 };
-        ui.painter().circle(at, size, if l.instant { VERDIGRIS } else { PANEL }, Stroke::new(1.5_f32, if resp.hovered() { INK } else { VERDIGRIS }));
-        let how = if l.instant { "anında satın alınır" } else { "yüz yüze" };
-        tip(resp, &[price(l.divine, d), format!("{} {}", num(l.amount), l.currency), format!("{how}, {}", old(l.age))]);
-    }
-    let put = |x: f32, a: Align2, s: String, c: Color32| ui.painter().text(pos2(r.left() + x, y + 14.0), a, s, body(12.0), c);
-    if let Some(e) = est {
-        let x = x(e);
-        let c = pos2(r.left() + x, y);
-        ui.painter().add(Shape::convex_polygon(vec![c + vec2(0.0, 2.0), c + vec2(6.0, 11.0), c + vec2(-6.0, 11.0)], MOLTEN, Stroke::NONE));
-        put(x.clamp(60.0, (w - 60.0).max(60.0)), Align2::CENTER_TOP, format!("tahmin {}", price(est, d)), MOLTEN);
-    }
-    if est.is_none_or(|e| x(e) > 150.0) {
-        put(edge, Align2::LEFT_TOP, format!("en ucuz {}", price(Some(lo), d)), INK2);
-    }
-    if est.is_none_or(|e| x(e) < w - 130.0) {
-        put(w - edge, Align2::RIGHT_TOP, price(Some(hi), d), INK2);
-    }
-    let all: Vec<f64> = list.iter().filter_map(|l| l.divine).collect();
-    let quick = quick_sale(&all, est);
-    let wait = est.filter(|e| *e > quick * 1.05).map_or(".".into(), |_| format!(", beklersen {}.", price(est, d)));
-    let bait = if quick > cheapest { " Daha ucuz ilan gerçek olmayabilir." } else { "" };
-    muted(ui, format!("Çabuk satmak için {} ya da biraz altı{wait}{bait}", price(Some(quick), d)));
-}
-
 /// The lowest price that is not far below what such items go for; lone ones there are often bait.
 fn quick_sale(prices: &[f64], est: Option<f64>) -> f64 {
     let low = |over: f64| prices.iter().copied().filter(|p| *p >= over).fold(f64::INFINITY, f64::min);
@@ -549,11 +842,11 @@ fn quick_sale(prices: &[f64], est: Option<f64>) -> f64 {
 }
 
 /// "5 dk önce"
-fn old(age: Option<u64>) -> String {
+pub fn old(age: Option<u64>) -> String {
     match age {
-        None => "yaşı bilinmiyor".into(),
-        Some(s) if s < 60 => "şimdi".into(),
-        Some(s) => format!("{} önce", since(s)),
+        None => t("yaşı bilinmiyor", "age unknown").into(),
+        Some(s) if s < 60 => t("şimdi", "now").into(),
+        Some(s) => tf!("{} önce", "{} ago", since(s)),
     }
 }
 
@@ -562,16 +855,20 @@ fn old(age: Option<u64>) -> String {
 fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
     let wide = ui.available_width() > 640.0;
     list(ui, |ui| {
-        pad(ui, |ui| h2(ui, "Benzer ilanlar"));
-        let t = if wide {
+        pad(ui, |ui| h2(ui, t("Benzer ilanlar", "Similar listings")));
+        let table = if wide {
             Table::new(ui, &[(W::Pt(96.0), false), (W::Pt(58.0), true), (W::Part(1.0), false), (W::Pt(52.0), true), (W::Pt(64.0), true), (W::Pt(130.0), false)])
         } else {
             Table::new(ui, &[(W::Pt(88.0), false), (W::Part(1.0), false), (W::Pt(108.0), false)])
         };
-        t.head(ui, if wide { &["Fiyat", "Divine", "Özellikler", "Seviye", "İlan yaşı", "Satıcı"] } else { &["Fiyat", "Özellikler", "Satıcı"] });
+        table.head(ui, &if wide {
+            vec![t("Fiyat", "Price"), "Divine", t("Özellikler", "Modifiers"), t("Seviye", "Level"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]
+        } else {
+            vec![t("Fiyat", "Price"), t("Özellikler", "Modifiers"), t("Satıcı", "Seller")]
+        });
         for l in all {
             need_letters(ui.ctx(), &l.seller);
-            t.tall(ui, |ui, i| match if wide { i } else { [0, 2, 5][i] } {
+            table.tall(ui, |ui, i| match if wide { i } else { [0, 2, 5][i] } {
                 0 => {
                     say(ui, format!("{} {}", num(l.amount), l.currency));
                     if !wide {
@@ -590,15 +887,15 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
                 }
                 _ => {
                     match (l.instant, l.online) {
-                        (true, _) => badge(ui, "anında", true),
-                        (_, true) => text(ui, "çevrimiçi", SMALL, INK),
-                        _ => muted(ui, "çevrimdışı"),
+                        (true, _) => badge(ui, t("anında", "instant"), true),
+                        (_, true) => text(ui, t("çevrimiçi", "online"), SMALL, INK),
+                        _ => muted(ui, t("çevrimdışı", "offline")),
                     };
                     muted(ui, &l.seller);
                     if !wide {
                         muted(ui, old(l.age));
                     }
-                    if !l.instant && !l.whisper.is_empty() && link(ui, "Mesaj at").on_hover_text(&l.whisper).clicked() {
+                    if !l.instant && !l.whisper.is_empty() && link(ui, t("Mesaj at", "Whisper")).on_hover_text(&l.whisper).clicked() {
                         u.chat(&l.whisper);
                     }
                 }
@@ -612,7 +909,7 @@ fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
     let main = ["Damage", "Armour", "Evasion", "Energy Shield", "per Second"];
     let mut line: Vec<String> = l.props.iter().filter(|(k, _)| main.iter().any(|m| k.contains(m))).map(|(k, v)| format!("{k} {v}")).collect();
     if !wide && l.ilvl > 0 {
-        line.push(format!("seviye {}", l.ilvl));
+        line.push(tf!("seviye {}", "level {}", l.ilvl));
     }
     if l.corrupted {
         line.push("corrupted".into());

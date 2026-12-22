@@ -137,6 +137,7 @@ pub struct Live {
     /// The game is running.
     pub game: bool,
     pub worth: Vec<Worth>,
+    pub desk: crate::search::Desk,
 }
 
 impl Deref for Live {
@@ -150,10 +151,10 @@ impl Live {
     fn of(app: &App) -> Live {
         let game = crate::window::game().is_some();
         let s = app.lock();
-        let (tabs, check, worth) = (report::collect(&s), s.check.clone(), s.worth.clone());
+        let (tabs, check, worth, desk) = (report::collect(&s), s.check.clone(), s.worth.clone(), s.desk.clone());
         drop(s);
         let l = app.log();
-        Live { tabs, check, trades: l.trades.clone(), whispers: l.whispers.iter().cloned().collect(), zone: l.zone.clone(), game, worth }
+        Live { tabs, check, trades: l.trades.clone(), whispers: l.whispers.iter().cloned().collect(), zone: l.zone.clone(), game, worth, desk }
     }
 
     pub fn items_of(&self, tab: usize) -> impl Iterator<Item = &report::Entry> {

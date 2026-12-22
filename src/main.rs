@@ -21,6 +21,7 @@ mod prepare;
 mod price;
 mod render;
 mod report;
+mod search;
 mod stash;
 mod ui;
 mod window;

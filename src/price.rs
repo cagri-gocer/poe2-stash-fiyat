@@ -91,7 +91,7 @@ impl Market {
             }
         }
         if m.exalted_per_divine <= 0.0 || m.chaos_per_divine <= 0.0 {
-            bail!("'{league}' ligi için exalted/chaos kuru bulunamadı");
+            bail!(tf!("'{league}' ligi için exalted/chaos kuru bulunamadı", "no exalted/chaos rate found for league '{league}'"));
         }
         Ok(m)
     }

@@ -69,7 +69,7 @@ pub fn forget_calibration(app: &App) {
 /// Checks the price of a pasted item text.
 pub fn check_text(app: &App, text: &str) -> Done {
     let i = crate::item::parse_clipboard(text.trim_start())
-        .ok_or("Bu bir eşya metni değil. Oyunda eşyanın üzerindeyken Ctrl+C yap (oyun dili İngilizce olmalı)")?;
+        .ok_or(crate::lang::t("Bu bir eşya metni değil. Oyunda eşyanın üzerindeyken Ctrl+C yap (oyun dili İngilizce olmalı)", "This is not an item. Press Ctrl+C over an item in the game (the game has to be in English)"))?;
     app.check(i, None);
     Ok(())
 }
@@ -77,7 +77,7 @@ pub fn check_text(app: &App, text: &str) -> Done {
 /// Checks the item at a place in the list.
 pub fn check_listed(app: &App, tab: usize, n: usize) -> Done {
     let i = app.lock().pages.get(tab).and_then(|p| p.items.get(n)).map(|p| p.item.clone());
-    app.check(i.ok_or("Bu eşya artık listede yok")?, None);
+    app.check(i.ok_or(crate::lang::t("Bu eşya artık listede yok", "This item is no longer in the list"))?, None);
     Ok(())
 }
 
