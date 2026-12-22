@@ -282,8 +282,8 @@ pub struct Prefs {
     pub fiyat_durum: String,
     pub fiyat_sure: String,
     pub fiyat_para: String,
-    /// Pages left out of the menu; `None` on a first install, where nothing was chosen yet.
-    pub gizli_sayfalar: Option<Vec<String>>,
+    /// The menu shows the seldom used pages too.
+    pub menu_acik: bool,
     pub carklar: Vec<Wheel>,
     /// The session panel opens by itself while the player is away.
     pub oturum_afk: bool,
@@ -327,7 +327,7 @@ impl Prefs {
             fiyat_durum: "securable".into(),
             fiyat_sure: String::new(),
             fiyat_para: String::new(),
-            gizli_sayfalar: None,
+            menu_acik: false,
             carklar: wheels(),
             oturum_afk: true,
             oturum_ozet: true,
@@ -337,8 +337,8 @@ impl Prefs {
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         match (serde_json::to_value(&first), saved) {
             (Ok(serde_json::Value::Object(mut all)), Some(serde_json::Value::Object(mut saved))) => {
-                // Settings from before pages could be hidden: that menu stays whole.
-                saved.entry("gizli_sayfalar").or_insert_with(|| serde_json::json!([]));
+                // Settings from before the menu could be folded: it stays as the player knows it.
+                saved.entry("menu_acik").or_insert(true.into());
                 let read = |all: &serde_json::Map<String, serde_json::Value>| serde_json::from_value::<Prefs>(all.clone().into()).ok();
                 let mut whole = all.clone();
                 whole.extend(saved.clone());
@@ -396,6 +396,21 @@ mod tests {
         assert_eq!(c.hesap, "Ada \"x\"#12");
         assert_eq!(t.lines().count(), TEMPLATE.lines().count());
         assert!(with_account("[tuslar]\na = 1\n", "A#1").starts_with("hesap"));
+    }
+
+    #[test]
+    fn only_a_new_install_starts_with_a_folded_menu() {
+        let mut cfg: Config = toml::from_str(TEMPLATE).unwrap();
+        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-menu-{}", std::process::id()));
+        std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
+        assert!(!Prefs::load(&cfg).menu_acik);
+        std::fs::write(cfg.cache("pencere.json"), r#"{"olcek":1.25}"#).unwrap();
+        let mut p = Prefs::load(&cfg);
+        assert_eq!((p.menu_acik, p.olcek), (true, 1.25));
+        p.menu_acik = false;
+        p.save(&cfg);
+        assert!(!Prefs::load(&cfg).menu_acik);
+        std::fs::remove_dir_all(&cfg.dir).unwrap();
     }
 
     #[test]
