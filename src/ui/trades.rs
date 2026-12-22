@@ -355,6 +355,16 @@ fn past(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
 
 // ---- ledger ----
 
+impl Span {
+    /// How many days the chart draws. A single day says nothing, so today comes with its week.
+    fn days(self) -> usize {
+        match self {
+            Span::Day | Span::Week => 7,
+            Span::Month | Span::All => 30,
+        }
+    }
+}
+
 fn book(u: &mut Ui, ui: &mut egui::Ui) {
     let all: Vec<Entry> = u.app.ledger().entries().to_vec();
     let market = u.market.clone();
@@ -403,8 +413,7 @@ fn book(u: &mut Ui, ui: &mut egui::Ui) {
             muted(ui, tf!("{} kaydın fiyatı divine'a çevrilemedi, toplamda yok.", "{} entries have no known price and are not in the totals.", s.unknown));
         }
         ui.add_space(6.0);
-        let n = if matches!(u.trades.span, Span::Day | Span::Week) { 14 } else { 30 };
-        chart(ui, &ledger::days(&all, n, now, m), today);
+        chart(ui, &ledger::days(&all, u.trades.span.days(), now, m), today);
     });
     let wide = ui.available_width() >= 900.0;
     let edit = u.trades.edit.clone();

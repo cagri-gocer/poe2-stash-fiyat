@@ -291,6 +291,16 @@ fn known(u: &Ui, typed: &str) -> Vec<Known> {
     out
 }
 
+/// The site's kind for a base type, as the list of kinds names it; empty if it names none.
+fn kind_of(base: &str) -> &'static str {
+    let kind = crate::data::base(base).and_then(|b| crate::data::trade_category(b.class)).unwrap_or("");
+    match kind {
+        "armour.towershield" | "armour.targe" | "armour.crestshield" => "armour.shield",
+        k if search::category_name(k).is_some() => k,
+        _ => "",
+    }
+}
+
 /// The big box: a unique, a base type, or free words.
 fn what(u: &Ui, ui: &mut egui::Ui, p: &mut Page) {
     let r = field(ui, &mut p.words, t("Unique, taban ya da herhangi bir kelime", "A unique, a base type or any words"), 0.0);
@@ -312,6 +322,8 @@ fn what(u: &Ui, ui: &mut egui::Ui, p: &mut Page) {
             f.term.clear();
             p.words = k.name.clone();
             (f.name, f.base) = if k.unique { (k.name.clone(), k.about.clone()) } else { (String::new(), k.name.clone()) };
+            // A kind chosen for something else would find nothing.
+            f.set_option("type_filters/category", kind_of(&f.base));
         }
     }
     if !f.name.is_empty() && !f.base.is_empty() {
@@ -887,4 +899,16 @@ fn past(u: &mut Ui, ui: &mut egui::Ui, p: &mut Page) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_item_brings_its_kind() {
+        assert_eq!([kind_of("Amethyst Ring"), kind_of("Ruby"), kind_of("yok böyle")], ["accessory.ring", "jewel", ""]);
+        // Kinds the list does not know by themselves.
+        assert!(crate::data::base_names().all(|(n, _)| kind_of(n).is_empty() || search::category_name(kind_of(n)).is_some()));
+    }
 }

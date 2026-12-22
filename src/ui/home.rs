@@ -411,7 +411,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
 
     if day {
         let at = Rect::from_min_max(pos2(full.left(), pic.bottom() - 6.0), full.max).shrink2(vec2(18.0, 10.0));
-        let n = today(u, ui, &p, at);
+        let n = today(u, ui, &p, at, counting);
         go = go.or(n);
     }
 
@@ -507,7 +507,7 @@ fn card(u: &mut Ui, ui: &mut egui::Ui, v: View, l: &Pulse, at: Pos2, r: f32, ful
 }
 
 /// The strip below the picture: how the day went.
-fn today(u: &Ui, ui: &mut egui::Ui, p: &Painter, r: Rect) -> Option<(View, Option<Go>)> {
+fn today(u: &Ui, ui: &mut egui::Ui, p: &Painter, r: Rect, counting: bool) -> Option<(View, Option<Go>)> {
     let d = &u.d;
     let mut go = None;
     let n = if r.width() < 760.0 { 2 } else { 3 };
@@ -548,7 +548,12 @@ fn today(u: &Ui, ui: &mut egui::Ui, p: &Painter, r: Rect) -> Option<(View, Optio
                     let end = line[line.len() - 1];
                     p.add(PathShape::line(line, Stroke::new(2.0_f32, MOLTEN)));
                     p.circle_filled(end, 3.5, MOLTEN);
-                    p.text(end + vec2(8.0, 0.0), Align2::LEFT_CENTER, num(mine[mine.len() - 1]), body(13.0), INK);
+                    if !counting {
+                        p.text(end + vec2(8.0, 0.0), Align2::LEFT_CENTER, num(mine[mine.len() - 1]), body(13.0), INK);
+                    } else {
+                        // The big number above is of a count still going on.
+                        p.text(pos2(c.right(), c.top() + 3.0), Align2::RIGHT_TOP, tf!("son tam sayım: {} div", "last full count: {} div", num(mine[mine.len() - 1])), body(12.5), INK2);
+                    }
                 }
             }
             1 => {

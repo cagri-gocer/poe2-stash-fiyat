@@ -20,10 +20,17 @@ pub struct Page {
 fn families(group: &str, kind: &str, q: &str) -> Vec<(usize, &'static Family)> {
     let all = data::tables();
     let q = q.trim().to_lowercase();
-    let fits = |f: &Family| q.is_empty() || format!("{} {}", f.t[0].2, f.g.join(" ")).to_lowercase().contains(&q);
+    // Words of the game's data count from their beginning: "mana" is not in "amanamu_mod".
+    let word = |g: &String| format!(" {}", g.replace('_', " ")).contains(&format!(" {q}"));
+    let fits = |f: &Family| q.is_empty() || f.t[0].2.to_lowercase().contains(&q) || f.g.iter().any(word);
     let mut own: Vec<_> = all.groups.get(group).into_iter().flatten().map(|i| (*i, &all.families[*i])).filter(|(_, f)| f.k == kind && fits(f)).collect();
     own.sort_by_cached_key(|(_, f)| (f.d, f.t[0].2.chars().filter(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase()));
     own
+}
+
+/// The Abyss lord whose bones give a modifier.
+fn lord(f: &Family) -> Option<&'static str> {
+    [("amanamu_mod", "Amanamu"), ("kurgal_mod", "Kurgal"), ("ulaman_mod", "Ulaman")].into_iter().find(|l| f.g.iter().any(|g| g == l.0)).map(|l| l.1)
 }
 
 /// Words worth filtering by, as the game's data writes them.
@@ -182,8 +189,9 @@ fn family(ui: &mut egui::Ui, page: &mut Page, n: usize, f: &Family, ilvl: u32, v
     let open = page.open.contains(&n);
     let side = ui.painter().layout_no_wrap(side, body(SMALL), INK2);
     let mut job = text::LayoutJob::simple(f.t[at.unwrap_or(0)].2.clone(), body(BODY), ink, (ui.available_width() - 32.0 - side.size().x - 14.0).max(80.0));
-    if f.d > 0 {
-        job.append("\ndesecrated", 0.0, TextFormat::simple(body(SMALL), INK2));
+    let origin: Vec<&str> = (f.d > 0).then_some("desecrated").into_iter().chain(lord(f)).collect();
+    if !origin.is_empty() {
+        job.append(&format!("\n{}", origin.join(" · ")), 0.0, TextFormat::simple(body(SMALL), INK2));
     }
     match versus {
         Some(Some(o)) if o.t.iter().map(|t| &t.2).ne(f.t.iter().map(|t| &t.2)) => {
@@ -299,6 +307,17 @@ mod tests {
         assert!(rings.iter().any(|a| belts.iter().any(|b| letters(a.1) == letters(b.1))));
         let f = rings[0].1;
         assert!(reach(f, 100) == Some(0) && reach(f, 0).is_none());
+    }
+
+    #[test]
+    fn a_lord_is_not_mana() {
+        let all = data::tables();
+        let has = |f: &Family| f.t[0].2.to_lowercase().contains("mana") || f.g.iter().any(|g| g.split('_').any(|w| w == "mana"));
+        for (g, k) in all.groups.keys().flat_map(|g| [(g, "p"), (g, "s")]) {
+            assert!(families(g, k, "mana").iter().all(|f| has(f.1)), "{g}");
+        }
+        let own: Vec<_> = all.groups.keys().flat_map(|g| families(g, "s", "Amanamu")).collect();
+        assert!(!own.is_empty() && own.iter().all(|f| lord(f.1) == Some("Amanamu")));
     }
 
     #[test]
