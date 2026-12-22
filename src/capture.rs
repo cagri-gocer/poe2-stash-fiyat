@@ -70,6 +70,42 @@ pub fn write_text(s: &str) {
     }
 }
 
+/// Puts a file on the clipboard, as the Explorer does.
+pub fn write_file(path: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Ole::CF_HDROP;
+    use windows_sys::Win32::UI::Shell::DROPFILES;
+    // A trial pressing every button must leave the player's clipboard alone.
+    if crate::window::trial().is_some() {
+        return path.is_file();
+    }
+    let Some(_c) = Clipboard::open() else { return false };
+    let name: Vec<u16> = path.as_os_str().encode_wide().chain([0, 0]).collect();
+    let head = size_of::<DROPFILES>();
+    unsafe {
+        let h = GlobalAlloc(GMEM_MOVEABLE, head + name.len() * 2);
+        if h.is_null() {
+            return false;
+        }
+        let p = GlobalLock(h) as *mut u8;
+        if p.is_null() {
+            GlobalFree(h);
+            return false;
+        }
+        let mut d: DROPFILES = std::mem::zeroed();
+        (d.pFiles, d.fWide) = (head as u32, 1);
+        std::ptr::write_unaligned(p as *mut DROPFILES, d);
+        std::ptr::copy_nonoverlapping(name.as_ptr() as *const u8, p.add(head), name.len() * 2);
+        GlobalUnlock(h);
+        EmptyClipboard();
+        if SetClipboardData(CF_HDROP as u32, h as HANDLE).is_null() {
+            GlobalFree(h);
+            return false;
+        }
+    }
+    true
+}
+
 /// Presses the keys together and releases them in reverse order.
 pub fn press(keys: &[u16]) -> bool {
     let key = |vk: u16, up: bool| INPUT {

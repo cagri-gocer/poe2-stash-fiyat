@@ -191,7 +191,21 @@ fn pulse(u: &Ui, v: View) -> Pulse {
             Pulse { lit: !first.is_empty(), text, ..Default::default() }
         }
         View::Search => Pulse { text: t("Sitede ara, kaydet, izle", "Search, save and watch").into(), ..Default::default() },
-        View::Clips => Pulse { text: t("Son anların kaydı", "Replays of your runs").into(), ..Default::default() },
+        View::Clips => {
+            let look = u.app.replay.look();
+            let (word, _, _) = super::clips::state(&look.state);
+            let clips = look.library.clips.iter().map(|c| {
+                let what = if c.name.is_empty() { &c.map } else { &c.name };
+                sat(if c.why == crate::replay::Why::Olum { RED } else { ON }, vec![what.clone(), when(c.at)], Go::Page)
+            });
+            Pulse {
+                lit: matches!(look.state, crate::replay::State::Recording(_)),
+                alert: matches!(look.state, crate::replay::State::Problem(_)),
+                text: word,
+                sats: clips.collect(),
+                ..Default::default()
+            }
+        }
         _ => Pulse { lit: true, text: tf!("{}, sv {}", "{}, ilvl {}", u.kept.mods.group, u.kept.mods.ilvl), ..Default::default() },
     }
 }

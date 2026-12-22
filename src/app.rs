@@ -10,6 +10,7 @@ use crate::layout::{self, Calibration, Page, Spot, TabKind};
 use crate::net::Net;
 use crate::price::{self, Market, Price};
 use crate::render::{amount, Label, Rates};
+use crate::replay::{self, Recorder};
 use crate::stash;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -155,6 +156,7 @@ pub struct App {
     pub cfg: Config,
     state: Mutex<State>,
     pub log: Mutex<Tracker>,
+    pub replay: Recorder,
     wake: Condvar,
 }
 
@@ -494,6 +496,7 @@ impl App {
                 worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
             }),
             log: Mutex::new(Tracker::default()),
+            replay: Recorder::default(),
             wake: Condvar::new(),
             cfg,
         };
@@ -636,10 +639,17 @@ impl App {
             }
             if let Some(t) = &mut tail {
                 let mut log = self.log();
-                match t.read(&mut log) {
+                let died = log.died;
+                let news = t.read(&mut log);
+                let died = log.died > died;
+                let offer = log.trades.last().cloned();
+                drop(log);
+                if died && self.lock().prefs.kayit.olum {
+                    // Not possible while recording is off, and nobody asked for it then.
+                    let _ = self.keep_clip(replay::Why::Olum);
+                }
+                match news {
                     Ok(true) => {
-                        let offer = log.trades.last().cloned();
-                        drop(log);
                         if let Some(o) = offer {
                             self.announce(&o);
                         }
@@ -650,6 +660,12 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(if tail.is_some() { 400 } else { 5000 }));
         }
+    }
+
+    /// Keeps the last seconds of the game as a clip.
+    pub fn keep_clip(&self, why: replay::Why) -> std::result::Result<(), String> {
+        let map = self.log().zone.as_ref().map_or(String::new(), |z| z.name.clone());
+        self.replay.keep(why, map, crate::window::local_time())
     }
 
     fn announce(&self, o: &log::Trade) {

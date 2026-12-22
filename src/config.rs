@@ -190,6 +190,8 @@ pub struct Prefs {
     pub ticaret_uyari: bool,
     pub alarmlar: Vec<Alarm>,
     pub serit: Strip,
+    /// The replay recorder.
+    pub kayit: crate::replay::Settings,
     /// Last known place of the game's log.
     pub gunluk: Option<String>,
 }
@@ -214,6 +216,7 @@ impl Prefs {
             ticaret_uyari: true,
             alarmlar: vec![],
             serit: Strip::Kapali,
+            kayit: Default::default(),
             gunluk: None,
         };
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());

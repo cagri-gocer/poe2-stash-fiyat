@@ -146,7 +146,7 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
 
 /// Shortcuts chosen in more than one place; only one of them can work.
 fn doubles(p: &crate::config::Prefs) -> Vec<String> {
-    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki].into_iter().chain(p.makrolar.iter().map(|m| &m.tus));
+    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki, &p.kayit.tus].into_iter().chain(p.makrolar.iter().map(|m| &m.tus));
     let all: Vec<&String> = all.filter(|k| !k.is_empty()).collect();
     let mut out: Vec<String> = vec![];
     for (i, k) in all.iter().enumerate() {
@@ -160,7 +160,7 @@ fn doubles(p: &crate::config::Prefs) -> Vec<String> {
 const KEY_WIDE: f32 = 124.0;
 
 /// A box that takes the next key pressed. Gives the new key, empty for none.
-fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
+pub fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
     let id = ui.make_persistent_id(("tuş", label));
     let (r, _) = ui.allocate_exact_size(vec2(KEY_WIDE, 27.0), Sense::hover());
     let resp = ui.interact(r, id, Sense::click());
