@@ -113,7 +113,7 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
 /// The button that copies the note for the stash, or why there is none. `fresh`: the price belongs to the search on show.
 pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: crate::render::Rates, fresh: bool, golden: bool) {
     let Some(n) = c.note(rates, true) else {
-        if c.item.stack <= 1 && fresh && c.best().is_some_and(|b| b.divine * rates.exalted < 1.0) {
+        if c.item.stack <= 1 && fresh && c.best().is_some_and(|b| b.divine * rates.exalted < check::LEAST_NOTE) {
             muted(ui, t("tek tanesi 1 exalted etmiyor", "one is worth less than 1 exalted"));
         }
         return;

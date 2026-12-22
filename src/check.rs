@@ -1078,8 +1078,8 @@ impl Check {
         if self.item.stack > 1 {
             return stack_note(divine, self.item.stack, r, fixed).filter(|_| STACK_NOTES);
         }
-        // "1 exalted" would ask for more than it is worth.
-        if divine * r.exalted < 1.0 - 1e-9 && r.exalted > 0.0 {
+        // "1 exalted" would ask for clearly more than it is worth.
+        if divine * r.exalted < LEAST_NOTE && r.exalted > 0.0 {
             return None;
         }
         let (amount, currency) = whole_price(divine, r)?;
@@ -1155,6 +1155,9 @@ impl Check {
         }
     }
 }
+
+/// From this many exalted a single item can be asked 1 exalted for.
+pub const LEAST_NOTE: f64 = 0.9;
 
 /// A price note for the stash: `amount` `currency` for `pieces` pieces.
 #[derive(Clone, Debug, PartialEq)]
@@ -1612,6 +1615,9 @@ mod tests {
         assert_eq!(c.note(R, true), Some(Note { text: "~price 30 exalted".into(), pieces: 1, amount: 30, currency: "exalted" }));
         c.estimate = Some(Price { divine: 0.004, samples: 8, rough: false });
         assert_eq!(c.note(R, true), None);
+        // Everyone asks 1 exalted, one a little less.
+        c.estimate = Some(Price { divine: 0.97 / 200.0, samples: 8, rough: false });
+        assert_eq!(c.note(R, true).map(|n| n.text).as_deref(), Some("~price 1 exalted"));
         let mut c = regal(7);
         c.market = Some(Price { divine: 0.025, samples: 99, rough: false });
         // Until both forms were tried in the game.
