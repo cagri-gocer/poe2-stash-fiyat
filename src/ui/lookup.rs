@@ -618,7 +618,7 @@ impl Lookup {
         if let Some(s) = chosen.and_then(|n| found.get(n)) {
             match x.rows.iter_mut().find(|r| r.id == s.id) {
                 Some(r) => r.on = true,
-                None => x.rows.push(Row { id: s.id.clone(), text: s.text.clone(), kind: ADDED.into(), tier: None, roll: None, value: None, min: None, max: None, on: true }),
+                None => x.rows.push(Row { id: s.id.clone(), text: s.text.clone(), kind: ADDED.into(), tier: None, roll: None, value: None, min: None, max: None, on: true, range: None, twins: s.twins.clone() }),
             }
             self.adding.clear();
         }
@@ -1166,7 +1166,7 @@ mod tests {
 
     fn draft() -> Draft {
         let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
-        let row = Row { id: "explicit.a".into(), text: "+92 to maximum Life".into(), kind: "explicit".into(), tier: None, roll: None, value: Some(92.0), min: Some(80.0), max: None, on: true };
+        let row = Row { id: "explicit.a".into(), text: "+92 to maximum Life".into(), kind: "explicit".into(), tier: None, roll: None, value: Some(92.0), min: Some(80.0), max: None, on: true, range: None, twins: vec![] };
         Draft::of(1, (vec![row], check::options(&item, &[])))
     }
 

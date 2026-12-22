@@ -276,6 +276,14 @@ pub struct Prefs {
     pub fiyat_onayar: BTreeMap<String, crate::check::Preset>,
     /// How far below the item's own values a loose price check looks, in percent.
     pub fiyat_pay: f64,
+    /// League chosen in the window; "" leaves it to `config.toml`.
+    pub lig: String,
+    /// What a price check starts with: sale status, age and currency as in `check::Options`.
+    pub fiyat_durum: String,
+    pub fiyat_sure: String,
+    pub fiyat_para: String,
+    /// Pages left out of the menu; `None` on a first install, where nothing was chosen yet.
+    pub gizli_sayfalar: Option<Vec<String>>,
     pub carklar: Vec<Wheel>,
     /// The session panel opens by itself while the player is away.
     pub oturum_afk: bool,
@@ -315,6 +323,11 @@ impl Prefs {
             ticaret: Default::default(),
             fiyat_onayar: BTreeMap::new(),
             fiyat_pay: 10.0,
+            lig: String::new(),
+            fiyat_durum: "securable".into(),
+            fiyat_sure: String::new(),
+            fiyat_para: String::new(),
+            gizli_sayfalar: None,
             carklar: wheels(),
             oturum_afk: true,
             oturum_ozet: true,
@@ -323,7 +336,9 @@ impl Prefs {
         };
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         match (serde_json::to_value(&first), saved) {
-            (Ok(serde_json::Value::Object(mut all)), Some(serde_json::Value::Object(saved))) => {
+            (Ok(serde_json::Value::Object(mut all)), Some(serde_json::Value::Object(mut saved))) => {
+                // Settings from before pages could be hidden: that menu stays whole.
+                saved.entry("gizli_sayfalar").or_insert_with(|| serde_json::json!([]));
                 let read = |all: &serde_json::Map<String, serde_json::Value>| serde_json::from_value::<Prefs>(all.clone().into()).ok();
                 let mut whole = all.clone();
                 whole.extend(saved.clone());

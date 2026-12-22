@@ -460,6 +460,8 @@ pub fn suits(kind: &str, category: &str) -> bool {
 pub struct StatText {
     pub id: String,
     pub text: String,
+    /// Other ids under which the site knows the same modifier.
+    pub twins: Vec<String>,
     low: String,
 }
 
@@ -468,7 +470,7 @@ pub fn stat_texts(v: &Value) -> Vec<StatText> {
     for e in v["result"].as_array().into_iter().flatten().flat_map(|g| g["entries"].as_array().into_iter().flatten()) {
         if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
             let text = crate::data::strip_markup(text).replace('\n', " ");
-            out.push(StatText { id: id.into(), low: text.to_lowercase(), text });
+            out.push(StatText { id: id.into(), low: text.to_lowercase(), text, twins: vec![] });
         }
     }
     out

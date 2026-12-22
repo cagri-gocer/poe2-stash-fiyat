@@ -28,6 +28,12 @@ pub struct Row {
     pub min: Option<f64>,
     pub max: Option<f64>,
     pub on: bool,
+    /// Lowest and highest roll of the modifier's tier; `None` where the item's text does not say.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
+    /// Other ids under which the site knows the same modifier.
+    #[serde(default)]
+    pub twins: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -57,6 +63,9 @@ pub struct Options {
     pub sure: String,
     #[serde(default)]
     pub sira: Sort,
+    /// The other way round: dearest, oldest or lowest first.
+    #[serde(default)]
+    pub ters: bool,
     /// Currency to pay stackables with, one of [`PAY`]; "" is any of them.
     #[serde(default)]
     pub odeme: String,
@@ -81,6 +90,40 @@ pub enum Sort {
     Seviye,
     /// Highest value of the row with this id first.
     Mod(String),
+    /// Most in stock first; only for stackables, and always among the listings at hand.
+    Stok,
+    /// Least purchase first; like `Stok`.
+    EnAz,
+}
+
+/// Why a search can find nothing, whatever is for sale.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Problem {
+    /// The least value of the row with this number is above its greatest.
+    MinOverMax(usize),
+}
+
+pub fn problem(_rows: &[Row]) -> Option<Problem> {
+    None
+}
+
+/// Brings the options in line with the rows: no more modifiers can be asked for than are chosen.
+pub fn tidy(_rows: &[Row], _o: &mut Options) {}
+
+/// Whether a ready-made search asks for the same as the quick one.
+pub fn same_as_quick(_item: &Item, _first: &[Row], _p: Preset, _pay: f64) -> bool {
+    false
+}
+
+/// The cheapest way to buy a number of pieces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Buy {
+    /// Can be more than wanted where lots do not add up to it, and less where sellers have too few.
+    pub pieces: u32,
+    /// For all of them.
+    pub divine: f64,
+    /// Which listings, by their place in [`Check::listings`], and how many pieces of each.
+    pub from: Vec<(usize, u32)>,
 }
 
 /// Ready-made ways to look for similar items.
@@ -302,6 +345,8 @@ fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
         min: Some(round(value * 0.9)),
         max: None,
         on,
+        range: None,
+        twins: vec![],
     }
 }
 
@@ -384,6 +429,8 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         min: Some(round(v * 0.9)),
         max: None,
         on: item.rarity == Rarity::Rare,
+        range: None,
+        twins: vec![],
     };
     if modded && res > 0.0 {
         out.push(sum("pseudo_total_elemental_resistance", t("Toplam elemental resistance", "Total elemental resistance"), res));
@@ -418,6 +465,8 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             min: f.value.map(|v| if whole { v } else { round(v - v.abs() * 0.1) }),
             max: None,
             on,
+            range: None,
+            twins: vec![],
         });
     }
     if modded && !out.iter().any(|r| r.on) {
@@ -443,6 +492,7 @@ pub fn options(item: &Item, rows: &[Row]) -> Options {
         fiyat: String::new(),
         sure: String::new(),
         sira: Sort::Fiyat,
+        ters: false,
         odeme: String::new(),
     }
 }
@@ -531,7 +581,7 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
 /// by: those come cheapest first and are put in order here.
 fn site_order(rows: &[Row], o: &Options) -> Option<String> {
     match &o.sira {
-        Sort::Fiyat => None,
+        Sort::Fiyat | Sort::Stok | Sort::EnAz => None,
         Sort::Yeni => Some("indexed".into()),
         Sort::Seviye => Some("ilvl".into()),
         Sort::Mod(id) => {
@@ -1047,6 +1097,32 @@ impl Check {
         }
     }
 
+    /// For every listing, in their order, whether the estimate rests on it.
+    pub fn counted(&self) -> Vec<bool> {
+        vec![true; self.listings.len()]
+    }
+
+    /// Whether the listings can be put in this order without asking the site.
+    /// [`App::check_again`](crate::app::App::check_again) uses it by itself when only the order changed.
+    pub fn sorts_here(&self, _s: &Sort) -> bool {
+        false
+    }
+
+    pub fn sort_here(&mut self, s: Sort, ters: bool) {
+        (self.options.sira, self.options.ters) = (s, ters);
+    }
+
+    /// The note for a quick sale; none when it would be the same as [`Check::note`].
+    pub fn quick_note(&self, _r: Rates) -> Option<Note> {
+        None
+    }
+
+    /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
+    /// Not for every frame: ask again only when the number or the listings change.
+    pub fn buy(&self, _want: u32) -> Option<Buy> {
+        None
+    }
+
     /// Span and trust of the estimate.
     pub fn span(&self) -> Option<Span> {
         span(self.prices.clone(), self.loosened)
@@ -1371,7 +1447,7 @@ mod tests {
 
     #[test]
     fn a_listing_knows_its_own_values() {
-        let row = |id: &str, text: &str, value: f64| Row { id: id.into(), text: text.into(), kind: String::new(), tier: None, roll: None, value: Some(value), min: None, max: None, on: true };
+        let row = |id: &str, text: &str, value: f64| Row { id: id.into(), text: text.into(), kind: String::new(), tier: None, roll: None, value: Some(value), min: None, max: None, on: true, range: None, twins: vec![] };
         let l = sale(1.0, &[("Energy Shield", "100 (augmented)"), ("Quality", "+20%")], &["+77 to maximum Life", "+10% to Fire Resistance", "+5% to all Elemental Resistances", "Adds 10 to 20 Fire Damage", "15% reduced Attribute Requirements"]);
         assert_eq!(l.value_of(&row("explicit.life", "+90 to maximum Life", 90.0)), Some(77.0));
         assert_eq!(l.value_of(&row("explicit.add", "Adds 1 to 3 Fire Damage", 2.0)), Some(15.0));

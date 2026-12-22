@@ -73,6 +73,8 @@ pub struct State {
     market: Option<Arc<Market>>,
     pub account: String,
     pub league: String,
+    /// Leagues to choose from.
+    pub leagues: Vec<String>,
     pub reload: bool,
     tabs_loaded: Option<Instant>,
     /// Unix time of the last successful read, for display.
@@ -513,6 +515,7 @@ impl App {
                 market: None,
                 account,
                 league: String::new(),
+                leagues: vec![],
                 reload: false,
                 tabs_loaded: None,
                 tabs_at,
@@ -692,6 +695,9 @@ impl App {
         s.prefs.save(&self.cfg);
         s.version += 1;
     }
+
+    /// Prices and searches go on in this league; "" for the site's newest one.
+    pub fn set_league(&self, _id: &str) {}
 
     pub fn check_again(&self, rows: Vec<Row>, options: Options) -> bool {
         let mut s = self.lock();
