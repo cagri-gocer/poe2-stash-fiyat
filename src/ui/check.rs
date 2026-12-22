@@ -8,6 +8,7 @@ use crate::filter::{Level, Verdict};
 use crate::item::{Mod, Rarity};
 use crate::lang::t;
 use crate::price::Price;
+use crate::render::Rates;
 use egui::epaint::{Mesh, PathShape, RectShape, Vertex, WHITE_UV};
 use egui::*;
 
@@ -92,7 +93,8 @@ pub fn trust(c: &Check) -> (&'static str, Color32) {
 }
 
 /// "Çoğu 30–61 ex · çabuk satış 24 ex"; for what is sold by the piece who asks it, and that it is for one.
-pub fn range(c: &Check, exalted: f64) -> Option<String> {
+/// `quick`: with the price for a quick sale, where no button says it.
+pub fn range(c: &Check, exalted: f64, quick: bool) -> Option<String> {
     let s = c.span()?;
     let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
     let unit = if k == 1.0 { "div" } else { "ex" };
@@ -107,7 +109,7 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
         tf!("Satıcıların çoğu 1 {unit}'e {} tane veriyor", "Most sellers give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
     };
-    Some(match c.quick() {
+    Some(match c.quick().filter(|_| quick) {
         Some((v, _)) => {
             let (d, ex) = (v >= 1.0 || exalted <= 0.0, v * exalted);
             let ask = if !d && ex >= 10.0 { format!("{} ex", whole(ex)) } else { single(c, v, exalted) };
@@ -118,7 +120,7 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
 }
 
 /// The button that copies the note for the stash, or why there is none. `fresh`: the price belongs to the search on show.
-pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: crate::render::Rates, fresh: bool, golden: bool) {
+pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: Rates, fresh: bool, golden: bool) {
     let Some(n) = c.note(rates, true) else {
         if c.item.stack <= 1 && fresh && c.best().is_some_and(|b| b.divine * rates.exalted < check::LEAST_NOTE) {
             muted(ui, t("tek tanesi 1 exalted etmiyor", "one is worth less than 1 exalted"));
@@ -129,9 +131,15 @@ pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: crate::render::Rates, fresh
         ui.add_enabled_ui(false, |ui| link(ui, t("Yeni fiyat bekleniyor", "Waiting for the new price")));
         return;
     }
+    let quick = c.quick_note(rates);
     let sum = if n.pieces > 1 { tf!("{} tanesi {} {}", "{} for {} {}", n.pieces, n.amount, n.currency) } else { format!("{} {}", n.amount, n.currency) };
+    let how = t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note");
     let r = copy_btn(ui, &tf!("{sum} · notu kopyala", "{sum} · copy note"), &n.text, golden);
-    tip(r, &[n.text.clone(), t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note").into()]);
+    tip(r, &[n.text.clone(), how.into()]);
+    if let Some(q) = quick {
+        let r = copy_btn(ui, &tf!("{} {} · hızlı sat", "{} {} · sell fast", q.amount, q.currency), &q.text, false);
+        tip(r, &[q.text.clone(), how.into(), t("En ucuz inandırıcı ilanın fiyatı", "The price of the cheapest listing that looks real").into()]);
+    }
 }
 
 /// How many listings there are, how many came and how many of them the estimate rests on.
@@ -189,7 +197,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         });
         section(ui, |ui| conditions(u, ui, c));
         if !c.listings.is_empty() {
-            if c.bulk.is_some() { offers(u, ui, &c.listings, measure(c, d.exalted)) } else { listings(u, ui, &c.listings) }
+            if c.bulk.is_some() { offers(u, ui, &c.listings, measure(c, d.exalted)) } else { listings(u, ui, c) }
         }
     }
     intro(u, ui, &d);
@@ -621,7 +629,11 @@ fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
         ui.add_space(2.0);
         ui.vertical_centered(|ui| {
             row(ui, |ui| {
-                let wide = if c.note(rates, true).is_some() && fresh { 190.0 } else { 65.0 };
+                let wide = match (c.note(rates, true).is_some() && fresh, c.quick_note(rates).is_some()) {
+                    (true, true) => 270.0,
+                    (true, false) => 190.0,
+                    _ => 65.0,
+                };
                 ui.add_space((ui.available_width() / 2.0 - wide).max(0.0));
                 note_btn(ui, c, rates, fresh, true);
                 if let (Some(n), true) = (c.note(rates, false), fresh) {
@@ -810,7 +822,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     }
     if let Some(s) = span {
         let (word, colour) = trust(c);
-        let line = format!("{} · {word}", range(c, d.exalted).unwrap_or_default());
+        let line = format!("{} · {word}", range(c, d.exalted, c.quick_note(Rates { exalted: d.exalted, chaos: d.chaos }).is_none()).unwrap_or_default());
         let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
         ui.painter().text(r.center(), Align2::CENTER_CENTER, line, body(13.5), colour);
         let why = match s.trust {
@@ -1027,7 +1039,8 @@ fn offers(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing], m: Measure) {
     });
 }
 
-fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
+fn listings(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
+    let (all, own) = (&c.listings, own_values(c));
     let wide = ui.available_width() > 640.0;
     list(ui, |ui| {
         pad(ui, |ui| h2(ui, t("Benzer ilanlar", "Similar listings")));
@@ -1053,7 +1066,7 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
                 1 => {
                     say(ui, price(l.divine, &u.d));
                 }
-                2 => traits(ui, l, wide),
+                2 => traits(ui, l, &own, wide),
                 3 => {
                     say(ui, if l.ilvl > 0 { l.ilvl.to_string() } else { "–".into() });
                 }
@@ -1079,8 +1092,39 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
     });
 }
 
-/// Damage or defence of a listed item and its modifiers.
-pub fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
+/// A modifier's text without its numbers, and their mean.
+fn value(text: &str) -> (String, Option<f64>) {
+    let (what, n) = crate::data::template(text);
+    let mean = (!n.is_empty()).then(|| n.iter().sum::<f64>() / n.len() as f64);
+    (what, mean)
+}
+
+/// What the item itself has of each modifier.
+pub fn own_values(c: &Check) -> std::collections::HashMap<String, f64> {
+    let mut all = std::collections::HashMap::new();
+    for (what, n) in c.item.mods.iter().map(|m| value(&m.text)) {
+        if let Some(n) = n {
+            // The same twice, such as an implicit and an explicit one, compares with nothing.
+            all.entry(what).and_modify(|v| *v = f64::NAN).or_insert(n);
+        }
+    }
+    all.retain(|_, v| !v.is_nan());
+    all
+}
+
+/// How much more or less a listing has than the item: "+4", "−12".
+fn versus(text: &str, own: &std::collections::HashMap<String, f64>) -> Option<(String, Color32)> {
+    let (what, n) = value(text);
+    let by = n? - own.get(&what)?;
+    match by {
+        _ if by.abs() < 0.005 => Some(("=".into(), INK2)),
+        _ if by > 0.0 => Some((format!("+{}", num(by)), GOOD)),
+        _ => Some((format!("−{}", num(-by)), BAD)),
+    }
+}
+
+/// Damage or defence of a listed item and its modifiers, each beside what the item itself has.
+pub fn traits(ui: &mut egui::Ui, l: &Listing, own: &std::collections::HashMap<String, f64>, wide: bool) {
     let main = ["Damage", "Armour", "Evasion", "Energy Shield", "per Second"];
     let mut line: Vec<String> = l.props.iter().filter(|(k, _)| main.iter().any(|m| k.contains(m))).map(|(k, v)| format!("{k} {v}")).collect();
     if !wide && l.ilvl > 0 {
@@ -1093,7 +1137,17 @@ pub fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
         muted(ui, line.join(" · "));
     }
     for (t, tier) in &l.mods {
-        mod_line(ui, &Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None, range: None });
+        let m = Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None, range: None };
+        let Some((by, ink)) = versus(t, own) else {
+            mod_line(ui, &m);
+            continue;
+        };
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            ui.spacing_mut().interact_size.y = 0.0;
+            mod_line(ui, &m);
+            text(ui, by, SMALL, ink).on_hover_text(crate::lang::t("Senin eşyana göre", "Compared with your item"));
+        });
     }
 }
 
@@ -1114,13 +1168,22 @@ mod tests {
         };
         let l = |v: f64| serde_json::json!({ "amount": 1, "currency": "exalted", "divine": v });
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.1), l(0.1), l(0.12), l(0.13)], "toplam": 4, "tahmin": 0.11 }));
-        assert!(range(&c, 300.0).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0));
+        assert!(range(&c, 300.0, true).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0, true));
         // Below one the pieces are counted, never the coin split.
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.001), l(0.001), l(0.0011), l(0.0012)], "toplam": 4, "tahmin": 0.001 }));
-        let line = range(&c, 300.0).unwrap();
+        let line = range(&c, 300.0, true).unwrap();
         assert!(line.starts_with("Satıcıların çoğu 1 ex'e ") && !line.contains("0,"), "{line}");
-        assert!(range(&bakis(serde_json::json!({})), 300.0).is_none());
+        assert!(range(&bakis(serde_json::json!({})), 300.0, true).is_none());
         assert_eq!((single(&c, 0.001, 300.0).as_str(), apiece_line(0.01, 300.0).as_str()), ("10 tanesi 3 ex", "tanesi 3 ex"));
+    }
+
+    #[test]
+    fn listings_are_compared_with_the_item() {
+        let own = [("# to maximum life".to_string(), 92.0)].into();
+        assert_eq!(versus("+96 to maximum Life", &own).unwrap().0, "+4");
+        assert_eq!(versus("+80 to maximum Life", &own).unwrap().0, "−12");
+        assert_eq!(versus("+92 to maximum Life", &own).unwrap().0, "=");
+        assert!(versus("+92 to maximum Mana", &own).is_none());
     }
 
     #[test]

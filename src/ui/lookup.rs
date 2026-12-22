@@ -6,12 +6,13 @@ use super::hud::{self, World};
 use super::kit::*;
 use crate::actions;
 use crate::app::App;
-use crate::check::{self, Buy, Check, Listing, Options, Preset, Row, Sort};
+use crate::check::{self, Buy, Check, Listing, Options, Preset, Row, Sort, Step};
 use crate::item::Rarity;
 use crate::lang::t;
 use crate::render::Rates;
 use crate::search::{self, StatText};
 use egui::*;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -24,6 +25,8 @@ pub struct Lookup {
     open: Option<usize>,
     /// How many listings there were when more were last asked for.
     more: usize,
+    /// Every tier of the lines that have more than one, by the line's id.
+    steps: HashMap<String, Vec<Step>>,
     /// How many of a stackable to buy, and the cheapest way: worked out anew when that or the listings change.
     want: Option<f64>,
     buy: Option<((u32, u64), Option<Buy>)>,
@@ -252,6 +255,7 @@ impl hud::Panel for Lookup {
         if self.draft.as_ref().is_none_or(|x| x.id != c.id) {
             self.adding.clear();
             (self.want, self.buy) = (None, None);
+            self.steps = c.rows.iter().map(|r| (r.id.clone(), check::ladder(&c.item, r))).filter(|s| !s.1.is_empty()).collect();
             (self.open, self.more, self.why, self.draft) = (None, 0, false, Some(Draft::new(&c)));
         }
         let Some(x) = &mut self.draft else { return };
@@ -260,7 +264,7 @@ impl hud::Panel for Lookup {
             self.open = None;
         }
         let fresh = c.answers(&x.rows, &x.options);
-        head(ui, &c, x, rates, fresh);
+        head(ui, &c, x, rates, fresh, small);
         if small {
             state(ui, &c, doing, None);
             return;
@@ -392,7 +396,7 @@ fn part(ui: &mut Ui, at: Pos2, room: f32, p: Part) -> (Response, f32) {
 }
 
 /// Name, base and kind, each a filter of its own, and the price with how far to trust it.
-fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
+fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, small: bool) {
     // The line with the item level says it already.
     let leveled = x.rows.iter().any(|r| r.id.ends_with("/ilvl"));
     let o = &mut x.options;
@@ -403,7 +407,7 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
     let at = band(ui, i.rarity, if kind.is_some() && named { 80.0 } else { 66.0 });
     let left = at.left() + 12.0;
     // Every line of the price leaves its own room.
-    let [first, second, third] = worth(ui, c, at, r, fresh).map(|x| x - left - 12.0);
+    let [first, second, third] = worth(ui, c, at, r, fresh, small || !fresh || c.quick_note(r).is_none()).map(|x| x - left - 12.0);
     let mut y = at.top() + 7.0;
     let ink = rarity(i.rarity);
     let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
@@ -523,7 +527,7 @@ fn kind_name(category: &str) -> String {
 }
 
 /// The price at the right of the band, how far to trust it and what most ask; returns where each line begins.
-fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
+fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool, quick: bool) -> [f32; 3] {
     let p = ui.painter();
     let stack = c.item.stack.max(1);
     let best = c.best();
@@ -555,7 +559,7 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     // The same sum in the next smaller coin.
     let other = sum.and_then(|v| sums(v, r.exalted, r.chaos).into_iter().nth(1)).unwrap_or_default();
     let two = p.text(pos2(word.left() - 10.0, top + 30.0), Align2::RIGHT_TOP, other, body(12.5), dim(INK2)).left();
-    let three = page::range(c, r.exalted).map_or(edge, |s| p.text(pos2(edge, top + 47.0), Align2::RIGHT_TOP, s, body(12.5), dim(INK)).left());
+    let three = page::range(c, r.exalted, quick).map_or(edge, |s| p.text(pos2(edge, top + 47.0), Align2::RIGHT_TOP, s, body(12.5), dim(INK)).left());
     [one, two, three]
 }
 
@@ -642,7 +646,7 @@ impl Lookup {
                         ui.painter().hline(at.x_range(), at.center().y, Stroke::new(1.0_f32, AXIS));
                     }
                     let was = before.and_then(|b| b.iter().find(|b| b.id == r.id)).and_then(|b| b.min).filter(|m| r.min != Some(*m));
-                    search |= line(ui, wide, (c.id, n), r, was, &mut drop, n);
+                    search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, &mut drop, n);
                 }
             });
         }
@@ -951,9 +955,45 @@ fn meaning(r: &Row) -> String {
         out += &tf!("\n{tier}: {side}{n}. tier (1 en iyisi)", "\n{tier}: {side}tier {n} (1 is best)");
     }
     if let Some(q) = r.roll {
-        out += &tf!("\n%{0}: bu tier içindeki yeri", "\n{0}%: how high it rolled within its tier", whole(q * 100.0));
+        out += &tf!("\n%{0}: aralığı içindeki yeri", "\n{0}%: how high it rolled within its range", whole(q * 100.0));
+        if let Some(r) = r.range {
+            out += &format!(" ({})", span(r));
+        }
     }
     out
+}
+
+/// "80–99"; with a minus in it dots tell the two apart.
+fn span((a, b): (f64, f64)) -> String {
+    match (a, b) {
+        _ if a == b => num(a),
+        _ if a < 0.0 || b < 0.0 => format!("{}…{}", num(a), num(b)),
+        _ => format!("{}–{}", num(a), num(b)),
+    }
+}
+
+/// The ladder of a modifier under its tag; returns the least value of the tier pressed.
+fn tiers(tag: &Response, steps: &[Step]) -> Option<f64> {
+    let mut least = None;
+    Popup::menu(tag).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        for s in steps {
+            let (at, resp) = ui.allocate_exact_size(vec2(210.0, 22.0), Sense::click());
+            name(ui, &resp, &format!("tier {}", s.tier));
+            let p = ui.painter();
+            if resp.hovered() || s.here {
+                p.rect_filled(at, 2.0, fade(MOLTEN, if resp.hovered() { 0.2 } else { 0.1 }));
+            }
+            let ink = if s.here { MOLTEN } else { INK };
+            p.text(at.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("T{}", s.tier), body(13.0), ink);
+            p.text(at.left_center() + vec2(48.0, 0.0), Align2::LEFT_CENTER, span(s.range), body(13.0), ink);
+            p.text(at.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tf!("seviye {}", "level {}", s.ilvl), body(12.0), INK2);
+            if hand(resp).on_hover_text(t("En az bu tier'ı ara", "Search for this tier at least")).clicked() {
+                least = Some(s.range.0);
+            }
+        }
+    });
+    least
 }
 
 /// Kind of a line the player added; only these can be removed again.
@@ -961,7 +1001,8 @@ const ADDED: &str = "eklenen";
 
 /// One line of the search: pressing it anywhere but in its numbers puts it in or takes it out.
 /// `was`: its least value before the search was loosened.
-fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
+#[allow(clippy::too_many_arguments)]
+fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
     let bounded = r.value.is_some() || r.kind == ADDED && r.text.contains('#');
     let (at, resp) = ui.allocate_exact_size(vec2(wide, LINE_HIGH), Sense::click());
     name(ui, &resp, &r.text);
@@ -978,9 +1019,18 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, was: Option<f64>,
     let mut left = at.left() + 26.0;
     if let Some(tier) = &r.tier {
         let chip = Rect::from_min_size(pos2(left, y - 8.0), vec2(26.0, 16.0));
-        p.rect(chip, 2.0, fade(grade(tier), 0.12), Stroke::new(1.0_f32, fade(grade(tier), 0.5)), StrokeKind::Inside);
+        let tag = (!steps.is_empty()).then(|| ui.interact(chip.expand(2.0), ui.id().with(("tier", id)), Sense::click()));
+        let lit = tag.as_ref().is_some_and(|t| t.hovered());
+        p.rect(chip, 2.0, fade(grade(tier), if lit { 0.3 } else { 0.12 }), Stroke::new(1.0_f32, fade(grade(tier), if lit { 1.0 } else { 0.5 })), StrokeKind::Inside);
         p.text(chip.center(), Align2::CENTER_CENTER, tier, body(11.5), grade(tier));
         left += 33.0;
+        if let Some(tag) = tag {
+            name(ui, &tag, &format!("tier {}", r.text));
+            let tag = hand(tag).on_hover_text(t("Bütün tier'ları göster", "Show every tier"));
+            if let Some(least) = tiers(&tag, steps) {
+                (r.min, r.on) = (Some(least), true);
+            }
+        }
     }
     let mut right = at.right() - 4.0;
     if r.kind == ADDED {
@@ -1023,11 +1073,13 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, was: Option<f64>,
     } else if let Some(q) = r.roll {
         // How good the roll is within its tier.
         let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
-        p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, format!("{}%", whole(q * 100.0)), body(11.5), c);
+        // The range of a tier says more than the share, and the bar shows the share anyway.
+        let says = r.range.filter(|_| r.tier.is_some()).map_or(format!("{}%", whole(q * 100.0)), span);
+        let says = p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, says, body(11.5), c);
         let bar = Rect::from_min_max(pos2(right - 32.0, y + 6.0), pos2(right, y + 8.0));
         p.rect_filled(bar, 1.0, AXIS);
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * q.clamp(0.0, 1.0) as f32, 2.0)), 1.0, c);
-        right -= 40.0;
+        right = (right - 40.0).min(says.left() - 8.0);
     }
     let kind = match r.kind.as_str() {
         "explicit" | "ozellik" | ADDED => "",
@@ -1240,7 +1292,7 @@ fn details(ui: &mut Ui, w: &World, c: &Check, l: &Listing) {
     Frame::new().fill(DEEP).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
-        page::traits(ui, l, true);
+        page::traits(ui, l, &page::own_values(c), true);
         ui.add_space(3.0);
         row(ui, |ui| {
             if !l.instant && !l.whisper.is_empty() {
@@ -1399,6 +1451,11 @@ mod tests {
         d.rows[0].on = false;
         d.watch(3.0, false);
         assert!(d.undo.is_none());
+    }
+
+    #[test]
+    fn ranges_read_well_with_a_minus() {
+        assert_eq!([(80.0, 99.0), (35.0, 35.0), (-20.0, -10.0), (0.5, 1.5)].map(span), ["80–99", "35", "-20…-10", "0,5–1,5"]);
     }
 
     #[test]
