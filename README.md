@@ -1,92 +1,107 @@
-# Stash Fiyat (Path of Exile 2)
+<p align="center"><b>Türkçe</b> · <a href="README.en.md">English</a></p>
 
-PoE2 oyuncusu için yardımcı araçlar: stash sayma, oyun içinde fiyat bakma, piyasa, ticaret mesajları, harita sayacı, loot filtresi denetimi, stash aramaları, mod listesi, hikâye rehberi ve notlar. Baştan sona Rust ile yazıldı; tek exe, tek pencere, tarayıcı gerekmez.
+<p align="center"><img src="docs/resim/hideout.png" alt="Stash Fiyat'ın hideout ana ekranı" width="900"></p>
 
-Ana ekran bir pasif ağaçtır: her düğüm bir araç, çevresindeki küçük noktalar o aracın canlı verisi (sekmelerin değeri, piyasada oynayanlar, son haritalar, bekleyen teklifler). Ortada stash değerin durur. Bir düğüme tıkla, içine gir; **Esc** ağaca döner. Her yerden yazmaya başlayınca ya da **Ctrl+K** ile arama açılır: eşya, sayfa, makro bulur, `2 div + 300 ex` gibi hesapları yapar.
+<h1 align="center">Stash Fiyat</h1>
 
-| Sayfa | Ne yapar |
+<p align="center">Path of Exile 2 için tek programda fiyat bakma, stash sayma, ticaret, harita takibi ve fazlası.<br>
+Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
+
+<p align="center"><a href="https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest"><b>⬇ Son sürümü indir</b></a> · Windows 10/11</p>
+
+## Ne işine yarar?
+
+- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** ne edeceği, mod tier'ları ve DPS'i eşyanın yanında çıkar.
+- **Stash'in kaç divine, öğren:** public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar.
+- **Satışları kolaylaştır:** gelen teklif oyunun üstünde bir kart olur; davet et, trade aç, teşekkür et.
+- **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler.
+
+| | |
 |---|---|
-| **Ağaç** | Ana ekran: bütün araçların canlı özeti |
-| **Stash** | Public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar, toplam değerin geçmişini çizer |
-| **Fiyat bak** | Oyunda eşyanın üzerindeyken **Ctrl+D**: fiyat, DPS ve mod tier'ları eşyanın yanında çıkar. Pencerede aranan modları ve sınırları değiştirip yeniden arayabilirsin. |
-| **Piyasa** | poe.ninja fiyatları, 7 günlük değişim, favoriler, para çevirme, birleştirince kazandıran yükseltmeler |
-| **Ticaret** | Gelen ve giden satın alma mesajları; davet, trade, teşekkür düğmeleri, eşyanın stash'teki yerini gösterme |
-| **Haritalar** | Oturumdaki harita sayısı, saatte kaç harita, ortalama süre, ölümler |
-| **Loot filtresi** | Filtrenin gizlediği değerli ve gösterdiği ucuz eşyaları bulur, tek tıkla düzeltir |
-| **Regex** | Waystone, tablet, relic ve ekipman için stash arama metni (250 karakter sınırıyla) |
-| **Modlar** | Bir eşya türüne ve seviyesine gelebilen modlar ve tier'ları |
-| **Hikâye** | Perdelere göre bölgeler ve kalıcı ödüllü görevler |
-| **Notlar** | Notlar ve `resimler` klasöründeki kopya kâğıtları |
+| ![Fiyat bak](docs/resim/fiyat.png) | ![Stash](docs/resim/stash.png) |
+| ![Ticaret](docs/resim/ticaret.png) | ![Haritalar](docs/resim/harita.png) |
 
-Oyun içi tuşlar (Ayarlar'dan değişir): **Ctrl+D** fiyata bak, **Ctrl+Shift+D** pencereyi öne getir, **F5** hideout'a dön. Yalnızca oyun öndeyken çalışırlar. Tek başına harf ya da rakam ve Ctrl+A/C/V tuş olarak seçilemez. Diğer makrolar tuşsuz gelir. Oyun dili **İngilizce** olmalı.
+## Kurulum
 
-## Stash sayma
+1. [Son sürüm](https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest) sayfasından **StashFiyat.zip** dosyasını indir.
+2. Zip'e sağ tıkla, **Tümünü ayıkla** de. Zip'in içinden çalıştırma.
+3. **stash-fiyat.exe** dosyasını aç.
+4. Windows "bilgisayarınızı korudu" derse: programın dijital imzası olmadığı için bu uyarı çıkar. Dosyayı bu sayfadan indirdiysen **Ek bilgi › Yine de çalıştır**.
+5. Açılıştaki kısa tanıtım dili, hesap adını (`İsim#1234`) ve tuşları sorar. Şifre istenmez.
 
-1. Oyunda saymak istediğin sekmeleri **public** yap, ama **fiyat yazma**. Fiyatsız eşya satışa çıkmaz; yine de trade sitesinde görünür ve teklif mesajı gelebilir. Sekmenin tamamına fiyat verirsen o fiyattan ilan olur.
-2. Oyun **borderless/windowed** olsun. `stash-fiyat.exe` dosyasını çalıştır; pencere stash'in yanında açılır. İlk açılışta hesap adını (`Isim#1234`) sorar.
-3. Pencerede public sekmelerin listelenir. **Saymak istediğin sekmeye tıkla.** Yalnızca seçtiğin sekme fiyatlanır; **Hepsi** tüm sekmeleri birlikte sayar.
-4. Oyunda stash'i açıp aynı sekmeye geç: fiyatlar eşyaların üzerinde görünür.
+Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya da **Windowed**.
 
-Pencereyi kapatınca program da kapanır; fiyatlar oyunda kalsın istiyorsan küçült.
+**Güncellemek için** yeni zip'teki dosyaları eskilerinin üzerine kopyala; ayarların kalır. **Silmek için** programı kapatıp klasörü sil. Windows'la başlamasını açtıysan önce Ayarlar'dan kapat.
 
-| Pencerede | İş |
+## İlk beş dakika
+
+1. Oyunu aç, bir eşyanın üstüne gel, **Ctrl+D** bas.
+2. Stash'ini saydırmak için oyunda bir sekmeyi **public** yap ama **fiyat yazma**. Fiyatsız eşya satışa çıkmaz; yine de trade sitesinde görünür ve teklif mesajı gelebilir.
+3. Birkaç dakika bekle, programda **Stash › Siteden yenile** de ve sekmeye tıkla.
+4. Oyunda aynı sekmeyi aç: fiyatlar eşyaların üstünde.
+5. **F2**'yi basılı tut: komut çarkı açılır. Bir dilimin üstünde bırak.
+
+## Tuşlar
+
+| Tuş | Ne yapar |
 |---|---|
-| **Siteden yenile** | Sekmeleri trade sitesinden yeniden okur |
-| Fiyatları oyunda göster | Oyunun üstündeki yazıları açar / kapatır. Esc de gizler. |
-| Düzen | Sekme quad ise ve yanlış tanındıysa düzelt; seçim hatırlanır |
-| Sekme bir klasörün içinde | Klasördeki sekmede ızgara aşağı kayar, işaretle |
-| Bu sekmeyi gizle | Sekmeyi listeden ve toplamdan çıkarır; geri almak için "Gizli sekmeler" |
-| Ayarlar | Pencere üstte dursun, Esc, tek / üç birim, tuşlar, makrolar, fiyatların yeri, hesap |
+| `Ctrl+D` | İmlecin altındaki eşyanın fiyatı |
+| `Ctrl+Shift+D` | Pencereyi öne getirir |
+| `Ctrl+Shift+W` | Eşyanın wiki sayfasını açar |
+| `Ctrl+Shift+F` | Eşyayı stash'inde arar |
+| `F5` | Hideout'a dön |
+| `F2` / `F3` / `F4` / `Ctrl+F2` basılı | Komut, stash araması, not ve sayfa çarkları |
+| `Ctrl+K` (pencerede) | Her şeyde ara; `2 div + 300 ex` gibi hesap da yapar |
 
-Liste en değerliden başlar; başlığa tıklayınca sıralanır, satıra tıklayınca modlar açılır.
+Hepsi **Ayarlar**'dan değişir ya da kapatılır. Yalnızca oyun öndeyken çalışırlar.
 
-Trade sitesi bir sekmeyi göstermiyorsa (sekme public değil, boş ya da siteye henüz düşmemiş) pencere bunu yazar, varsa son bildiği listeyi 30 dakika korur ve sekme gelene kadar 5 dakikada bir yeniden bakar. Sekme seçildiğinde liste 5 dakikadan eskiyse kendiliğinden yenilenir.
+## Sayfalar
 
-Site hız sınırı koyarsa (programı kısa aralıklarla açıp kapatınca olabilir, birkaç dakika sürer) pencere kalan süreyi gösterir ve süre dolunca kendisi okur. Açılışta, site yanıt verene kadar son bilinen sekmeler okunma saatiyle listelenir.
+| Sayfa | İçinde ne var |
+|---|---|
+| **Hideout** | Ana ekran. Her nesne bir araç; ışığı ve üzerindeki yazı o aracın durumunu gösterir |
+| **Stash** | Sekmelerin değeri, eşya listesi, değer geçmişi, oyunda eşya üstü fiyatlar |
+| **Fiyat bak** | Fiyat aralığı ve ne kadar güvenilir olduğu, aranan modları değiştirme, ilanlar, fiyat notu kopyalama |
+| **Eşya ara** | Trade sitesinde arama, kayıtlı aramalar ve klasörler, paylaşım kodu, yeni ilan nöbeti |
+| **Piyasa** | poe.ninja fiyatları, 7 günlük değişim, favoriler, fiyat alarmı, para çevirme |
+| **Ticaret** | Teklifler, hazır yanıtlar, sesler, kazanç defteri, istersen Discord bildirimi |
+| **Haritalar** | Oturum özeti, harita yolu, günler, nerede ne kadar zaman geçirdiğin |
+| **Kayıtlar** | Ölüm ve an kayıtları |
+| **Loot filtresi** | Filtrenin gizlediği değerli, gösterdiği ucuz eşyalar; tek tıkla düzeltme |
+| **Regex** | Waystone, tablet, relic ve ekipman için stash arama metni |
+| **Modlar** | Bir eşyaya gelebilen modlar ve tier'ları |
+| **Hikâye** | Perde perde yol, kalıcı ödüller, perde sürelerin |
+| **Notlar** | Notlar ve resimler; oyunun üstüne iğnelenir |
 
-**Klavye kısayolları** kapalı gelir. Ayarlardan açarsan: F6 imlecin altındaki eşyadan açık sekmeyi tanır (public olmayan sekmede yalnızca o eşyayı okur, oyun **İngilizce** olmalı), Shift+F6 tek tek okunanları siler, F7 sıradaki sekme, Shift+F7 yenile, F9 düzen, Shift+F9 klasör, Ctrl+F9 fiyatların yerini ayarla, F10 göster/gizle, Shift+F10 birim, F11 pencereyi öne getir. Tuşlar `config.toml` içinden değişir.
+Program Türkçe ve İngilizce'dir; Windows'un dilini kendisi seçer, **Ayarlar › Dil ve boyut**'tan değişir.
 
-Fiyatlar yığının toplam değeridir. `~` işareti üçten az ilan olduğunu gösterir. 1 divine ve üzeri eşyalar altın çerçeve alır.
+## Güvenli mi?
 
-## Nasıl çalışıyor
-
-**1. Okuma.** Oyun belleği okunmaz ve görüntü tanıma yapılmaz.
-- *Public sekme:* resmi trade sitesi, hesaba ait ilanları sekme adı, x/y konumu ve boyutuyla verir.
-- *Özel sekme:* oyunun kendi `Ctrl+C` özelliği. Bir tuş basışı bir kopyalama yapar, fare hareket ettirilmez.
-
-**2. Fiyat.**
-- Currency, rune, essence, omen, gem ve unique: poe.ninja piyasa verisi (anında, 30 dakikada bir yenilenir).
-- Rare, magic, normal ve listede olmayanlar: `pathofexile.com/trade2` araması. Aynı kategoride, modların en az %80'ini (sonuç azsa %50'sini) %90 değerle taşıyan en ucuz 10 ilan alınır, uç değerler atılır, ortalaması yazılır. Sonuç 6 saat saklanır.
-- Sitenin `X-Rate-Limit` başlıklarına uyulur. Site bunların dışında, art arda yaklaşık 30 istekten sonra kendini 10 dakika kapatıyor. Sayım bu yüzden 10 dakikada 12 istekle sınırlıdır: eşya başına yaklaşık 2 dakika. 60 rare'li bir stash iki saat kadar sürer, en umut verici eşyalar önce gelir. Bu sırada oyunda fiyat bakmak çalışır.
-
-**3. Günlük.** Haritalar ve ticaret mesajları, oyunun kendi yazdığı `logs/Client.txt` dosyasından okunur.
-
-**4. Oyuna yazma.** Makrolar ve düğmeler, her basışta oyuna tek bir sohbet satırı ya da arama metni yapıştırır. Kendi kendine hiçbir şey göndermez.
-
-**5. Loot filtresi.** Değişiklikler `.filter` dosyasının başına, iki işaret satırı arasına yazılır; filtrenin kalanına dokunulmaz. Dosyanın önceki hali `cache/filtre-yedek` klasöründe durur. Online takip edilen filtreyi oyun yenilediği için önce kopyası çıkarılır.
-
-**6. Katman.** Tıklamaları oyuna geçiren, oyun ya da pencere öndeyken görünen Win32 katmanı. Pencere de programın kendisidir: ekran kartı gerektirmeden işlemcide çizilir ve yalnızca bir şey değişince yenilenir.
-
-## Bilinen sınırlar
-
-- Uygulama stash'in açık olup olmadığını veya sekme değiştirdiğini kendisi anlayamaz. Oyunda sekme değiştirince pencereden de onu seç; Esc ile gizlenen fiyatlar sekmeye tıklayınca geri gelir.
-- Currency gibi özel sekmelerde eşyanın oyundaki yeri bilinmez, fiyatlar yalnızca listede görünür. Aynı adlı sekmeler birleşir.
-- Rare fiyatları tahmindir: en ucuz benzer ilanların ortalaması, satış garantisi değil.
-- F6 ile okunan büyük eşyalarda etiket, imlecin olduğu karede durur.
-- Hesapta 100'den fazla public eşya varsa arama kategorilere bölünür; çok dolu hesaplarda bir kısmı eksik kalabilir.
-- Regex kısaltmaları oyun verisinden üretilir; yeni bir yamada geliştirme sürümünün `stash-fiyat veri <klasör>` komutuyla `data/oyun.json` yenilenmeli.
-- Loot denetimi eşyayı tek adet ve alan seviyesi 80 varsayar; unique'ler yalnızca bilgi içindir.
-- Hikâyedeki 5. ve 6. perde ödülleri tek kaynaktan (theclick.gg) alındı.
+- Oyunun belleğini okumaz, oyun dosyalarını değiştirmez, fareyi oynatmaz.
+- Bir basış, oyuna en çok bir komut gönderir. Kendi kendine mesaj atmaz.
+- Loot filtrende değişiklik yaparsan önce yedeğini alır ve yalnızca kendi bölümünü yazar.
+- Şifre ya da site çerezi istemez. Hesap adın yalnızca `pathofexile.com`'a gönderilir.
+- Bağlandığı diğer yerler: fiyatlar için `poe.ninja`, eşya resimleri için oyunun resim sunucusu, yeni sürüm için `github.com` (kapatılabilir), sen açarsan Discord.
 - GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.
 
-## Geliştirme
+## Sık sorulanlar
 
-```powershell
-cargo test --release
-```
+**Ctrl+D bir şey yapmıyor.** Oyun dili English mi, ekran Windowed Fullscreen mi? Oyun yönetici olarak açılıyorsa programı da yönetici olarak aç.
 
-`stash-fiyat fiyatla esya.txt` bir Ctrl+C metnini fiyatlar, `stash-fiyat onizle cikti.png` katmanı resme çizer, `stash-fiyat kart esya.txt cikti.png` oyundaki fiyat kartını çizer.
+**Sekmem listede yok.** Sekme public olmalı ve içinde eşya bulunmalı. Siteye düşmesi birkaç dakika, bazen daha uzun sürer.
 
-Geliştirme derlemesinde `STASH_DENEME` ortam değişkeni bir klasörü gösterirse filtreler ve günlük oradan okunur, gerçek oyuna hiçbir şey yazılmaz (oyun yerine "Path of Exile 2 deneme" başlıklı pencere aranır). `stash-fiyat dene adimlar.txt` arayüzü pencere açmadan kullanır ve ekran görüntüsü alır; adımlar `src/ui/trial.rs` başında yazılı.
+**Rare eşyalar neden yavaş sayılıyor?** Trade sitesi az soru kabul eder: sayarken eşya başına yaklaşık 2 dakika. Program açık kaldıkça sayım sürer; currency ve unique'ler hemen gelir.
 
-`data/bases.tsv` eşya boyutlarını, `data/oyun.json` mod, bölge ve sınıf listelerini içerir; kaynağı [RePoE](https://repoe-fork.github.io/poe2/) verileri. PoE Overlay II ve Scalpel yalnızca davranışlarını anlamak için incelendi, kodları kullanılmadı.
+**Fiyatlar kesin mi?** Rare fiyatları tahmindir, en ucuz benzer ilanlara dayanır. Güven yazısına bak.
+
+**Fiyatlar eşyaların biraz yukarısında.** Sekme klasördeyse "Sekme bir klasörün içinde" kutusunu işaretle.
+
+## Hata bildir
+
+Programda **Ayarlar › Hata raporunu kopyala** de, sonra [buradan bildir](https://github.com/cagri-gocer/poe2-stash-fiyat/issues/new/choose). Raporda hesap adın yoktur. Ekran görüntüsünde adın görünüyorsa kapat.
+
+## Geliştiriciler için
+
+Derleme, çalışma mantığı ve bilinen sınırlar: [docs/TEKNIK.md](docs/TEKNIK.md)
+
+<sub>Bu proje Grinding Gear Games ile bağlantılı değildir ve onun tarafından desteklenmez. Path of Exile, Grinding Gear Games'in markasıdır.</sub>

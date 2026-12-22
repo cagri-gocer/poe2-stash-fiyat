@@ -1,0 +1,32 @@
+﻿STASH FIYAT (Path of Exile 2)
+https://github.com/cagri-gocer/poe2-stash-fiyat
+
+KURULUM
+1. Zip'e sağ tıkla, "Tümünü ayıkla" de. Zip'in içinden çalıştırma.
+2. stash-fiyat.exe dosyasını aç.
+3. Windows "bilgisayarınızı korudu" derse: programın dijital imzası yok.
+   Dosyayı yukarıdaki adresten aldıysan "Ek bilgi" > "Yine de çalıştır".
+4. Tanıtımda dilini seç, hesap adını yaz (İsim#1234). Şifre istenmez.
+
+OYUNDA
+Oyun dili English, ekran "Windowed Fullscreen" ya da "Windowed" olmalı.
+  Ctrl+D          imlecin altındaki eşyanın fiyatı
+  Ctrl+Shift+D    pencereyi öne getirir
+  F5              hideout'a dön
+  F2 (basılı tut) komut çarkı
+Tuşlar Ayarlar'dan değişir ya da kapatılır. Oyun yönetici olarak
+açılıyorsa programı da yönetici olarak aç.
+
+STASH SAYMA
+1. Oyunda sekmeyi public yap ama FİYAT YAZMA. Fiyatsız eşya satışa çıkmaz,
+   yine de sitede görünür ve teklif mesajı gelebilir.
+2. Birkaç dakika sonra Stash sayfasında "Siteden yenile" de, sekmeye tıkla.
+3. Oyunda aynı sekmeyi aç: fiyatlar eşyaların üstünde görünür.
+
+BİLMEN GEREKENLER
+- Rare fiyatları tahmindir. Site az soru kabul ettiği için sayım, rare eşya
+  başına yaklaşık 2 dakika sürer; program açık kaldıkça devam eder.
+- Oyunun belleğine dokunmaz. Hesap adın yalnızca pathofexile.com'a gider.
+- GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.
+- Güncellemek için yeni dosyaları eskilerinin üzerine kopyala.
+- Silmek için programı kapatıp klasörü sil.

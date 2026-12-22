@@ -1,0 +1,35 @@
+﻿STASH FIYAT (Path of Exile 2)
+https://github.com/cagri-gocer/poe2-stash-fiyat
+
+INSTALLATION
+1. Right-click the zip and choose "Extract All". Do not run it from the zip.
+2. Open stash-fiyat.exe.
+3. If Windows says it "protected your PC": the program has no digital
+   signature. If you got it from the address above, "More info" > "Run anyway".
+4. Choose your language and enter your account name (Name#1234) in the
+   introduction. It never asks for a password.
+
+IN THE GAME
+The game must be in English and in "Windowed Fullscreen" or "Windowed" mode.
+  Ctrl+D        price of the item under the cursor
+  Ctrl+Shift+D  brings the window to the front
+  F5            go to your hideout
+  F2 (hold)     command wheel
+Keys can be changed or turned off in Settings. If the game runs as
+administrator, run this program as administrator too.
+
+COUNTING YOUR STASH
+1. Make the tab public in the game but DO NOT SET A PRICE. Items without a
+   price are not for sale; they still show on the site and may get offers.
+2. After a few minutes choose "Refresh from the site" on the Stash page and
+   click the tab.
+3. Open the same tab in the game: the prices are on the items.
+
+GOOD TO KNOW
+- Prices of rares are estimates. The site accepts few questions, so counting
+  takes about 2 minutes per rare; it goes on while the program is open.
+- It never touches the game's memory. Your account name goes only to
+  pathofexile.com.
+- GGG does not approve third-party tools; you use it at your own risk.
+- To update, copy the new files over the old ones.
+- To remove it, close the program and delete the folder.

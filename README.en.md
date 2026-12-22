@@ -1,0 +1,107 @@
+<p align="center"><a href="README.md">Türkçe</a> · <b>English</b></p>
+
+<p align="center"><img src="docs/img/hideout.png" alt="The hideout home screen of Stash Fiyat" width="900"></p>
+
+<h1 align="center">Stash Fiyat</h1>
+
+<p align="center">Price checks, stash value, trading, map tracking and more for Path of Exile 2, in one program.<br>
+One exe, no installer, no ads, never asks for a password. Written entirely in Rust.</p>
+
+<p align="center"><a href="https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest"><b>⬇ Download the latest version</b></a> · Windows 10/11</p>
+
+## What does it do for you?
+
+- **Point at an item in the game and press `Ctrl+D`:** its likely price, mod tiers and DPS show up next to it.
+- **See how many divines your stash is worth:** it counts your public tabs and writes the prices over the items in the game.
+- **Sell with less typing:** an incoming offer becomes a card over the game; invite, open trade, say thanks.
+- **Keep track of your maps:** maps per hour, average time, deaths.
+
+| | |
+|---|---|
+| ![Price check](docs/img/fiyat.png) | ![Stash](docs/img/stash.png) |
+| ![Trade](docs/img/ticaret.png) | ![Maps](docs/img/harita.png) |
+
+## Installation
+
+1. Download **StashFiyat.zip** from the [latest release](https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest).
+2. Right-click the zip and choose **Extract All**. Do not run it from inside the zip.
+3. Open **stash-fiyat.exe**.
+4. If Windows says it "protected your PC": this appears because the program has no digital signature. If you downloaded it from this page, choose **More info › Run anyway**.
+5. A short introduction asks for the language, your account name (`Name#1234`) and the keys. It never asks for a password.
+
+Two game settings are needed: the game language must be **English**, and the display mode **Windowed Fullscreen** or **Windowed**.
+
+**To update,** copy the files from the new zip over the old ones; your settings stay. **To remove it,** close the program and delete the folder. If you turned on starting with Windows, turn it off in Settings first.
+
+## Your first five minutes
+
+1. Start the game, point at an item and press **Ctrl+D**.
+2. To count your stash, make a tab **public** in the game but **do not set a price**. Items without a price are not for sale; they still show on the trade site, so you may get an offer.
+3. Wait a few minutes, choose **Stash › Refresh from the site** in the program and click the tab.
+4. Open the same tab in the game: the prices are on the items.
+5. Hold **F2**: the command wheel opens. Release over a slice.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| `Ctrl+D` | Price of the item under the cursor |
+| `Ctrl+Shift+D` | Brings the window to the front |
+| `Ctrl+Shift+W` | Opens the item's wiki page |
+| `Ctrl+Shift+F` | Looks for the item in your stash |
+| `F5` | Go to your hideout |
+| Hold `F2` / `F3` / `F4` / `Ctrl+F2` | Wheels for commands, stash searches, notes and pages |
+| `Ctrl+K` (in the window) | Search everything; also does sums such as `2 div + 300 ex` |
+
+All of them can be changed or turned off in **Settings**. They work only while the game is in front.
+
+## Pages
+
+| Page | What is in it |
+|---|---|
+| **Hideout** | The home screen. Every object is a tool; its light and label show how that tool is doing |
+| **Stash** | Value of your tabs, item list, value over time, prices over the items in the game |
+| **Price check** | Price range and how reliable it is, changing the mods searched for, listings, copying a price note |
+| **Item search** | Searching the trade site, saved searches and folders, share codes, a watch for new listings |
+| **Market** | poe.ninja prices, 7-day change, favourites, price alarms, currency converter |
+| **Trade** | Offers, ready answers, sounds, a ledger of what you earned, Discord notices if you want them |
+| **Maps** | Session summary, the trail of your maps, days played, where your time went |
+| **Clips** | Recordings of deaths and moments |
+| **Loot filter** | Valuable items your filter hides and cheap ones it shows, fixed with one click |
+| **Regex** | Stash search text for waystones, tablets, relics and gear |
+| **Mods** | The mods an item can have, with their tiers |
+| **Campaign** | The way act by act, permanent rewards, your act times |
+| **Notes** | Notes and pictures that can be pinned over the game |
+
+The program speaks Turkish and English. It follows Windows at first; change it under **Settings › Language and size**.
+
+## Is it safe?
+
+- It does not read the game's memory, change game files or move your mouse.
+- One press sends at most one command to the game. It never sends a message by itself.
+- If you change your loot filter with it, it makes a backup first and writes only its own section.
+- It asks for no password and no site cookie. Your account name goes only to `pathofexile.com`.
+- Other places it connects to: `poe.ninja` for prices, the game's picture server for item pictures, `github.com` for new versions (can be turned off), and Discord if you turn that on.
+- GGG does not approve third-party tools; you use it at your own risk.
+
+## Common questions
+
+**Ctrl+D does nothing.** Is the game in English and in Windowed Fullscreen? If the game runs as administrator, run this program as administrator too.
+
+**My tab is not in the list.** The tab has to be public and must not be empty. It takes a few minutes to reach the site, sometimes longer.
+
+**Why are rare items counted so slowly?** The trade site accepts few questions: about 2 minutes per item while counting. It goes on as long as the program is open; currency and uniques come at once.
+
+**Are the prices exact?** Prices of rares are estimates based on the cheapest similar listings. Look at the confidence shown with them.
+
+**The prices sit a little above the items.** If the tab is in a folder, tick "The tab is inside a folder".
+
+## Report a problem
+
+Choose **Settings › Copy problem report** in the program, then [report it here](https://github.com/cagri-gocer/poe2-stash-fiyat/issues/new/choose). Your account name is not in the report. Hide your name if it shows in a screenshot.
+
+## For developers
+
+Building, how it works and known limits: [docs/TECHNICAL.md](docs/TECHNICAL.md)
+
+<sub>This project is not affiliated with or endorsed by Grinding Gear Games. Path of Exile is a trademark of Grinding Gear Games.</sub>
