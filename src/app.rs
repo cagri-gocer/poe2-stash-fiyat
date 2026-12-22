@@ -139,8 +139,8 @@ fn filter_note(item: &Item) -> Option<FilterNote> {
 enum Job {
     /// Check a new item.
     New(Box<Item>, Option<FilterNote>),
-    /// Search again with the lines the user edited.
-    Again,
+    /// Search again with the lines the user edited; `true` asks the site even for what is on show.
+    Again(bool),
     /// Fetch more listings of the search with this address.
     More(String),
 }
@@ -699,12 +699,19 @@ impl App {
     /// Prices and searches go on in this league; "" for the site's newest one.
     pub fn set_league(&self, _id: &str) {}
 
-    pub fn check_again(&self, rows: Vec<Row>, options: Options) -> bool {
+    /// Searches with these lines; `false` when nothing can come of it. Asked for exactly what is on show,
+    /// the player wants it fresh; anything else that comes down to the same question costs no request.
+    pub fn check_again(&self, rows: Vec<Row>, mut options: Options) -> bool {
+        if crate::check::problem(&rows).is_some() {
+            return false;
+        }
         let mut s = self.lock();
         let Some(c) = &mut s.check else { return false };
+        let fresh = c.rows == rows && c.options == options;
+        crate::check::tidy(&rows, &mut options);
         (c.rows, c.options, c.busy, c.error) = (rows, options, true, None);
         c.loading = false;
-        s.job = Some(Job::Again);
+        s.job = Some(Job::Again(fresh));
         s.version += 1;
         self.wake.notify_all();
         true
@@ -1174,7 +1181,7 @@ impl<'a> Worker<'a> {
                 }
                 c.bulk = self.bulk.id(&c.item);
                 c.busy = c.worth_searching();
-                s.job = c.busy.then_some(Job::Again);
+                s.job = c.busy.then_some(Job::Again(false));
                 self.remember(&mut s, &c);
                 s.check = Some(c);
                 s.version += 1;
@@ -1182,12 +1189,12 @@ impl<'a> Worker<'a> {
             s.job.as_ref()?;
             s.check.clone()?
         };
-        let more = match &self.app.lock().job {
-            Some(Job::More(link)) => Some(link.clone()),
-            _ => None,
+        let (more, fresh) = match &self.app.lock().job {
+            Some(Job::More(link)) => (Some(link.clone()), false),
+            job => (None, matches!(job, Some(Job::Again(true)))),
         };
         let first = c.link.is_none();
-        if more.is_none() && self.memory.recall(&mut c, first, unix_now()) {
+        if more.is_none() && self.memory.recall(&mut c, first, fresh, unix_now()) {
             self.app.lock().job = None;
             self.finish(c);
             return Some(Duration::ZERO);
@@ -1564,14 +1571,22 @@ mod tests {
         assert!(matches!(&app.lock().job, Some(Job::More(l)) if l == "https://site/abc"));
         // Already on its way.
         assert!(!app.check_more());
-        // A changed search takes its place.
+        // A changed search takes its place; one that cannot find anything does not.
         let (rows, options) = {
             let s = app.lock();
             let c = s.check.as_ref().unwrap();
             (c.rows.clone(), c.options.clone())
         };
-        assert!(app.check_again(rows, options));
-        assert!(matches!(app.lock().job, Some(Job::Again)));
+        let mut odd = rows.clone();
+        odd.push(serde_json::from_value(serde_json::json!({"id": "a", "text": "", "kind": "explicit", "tier": null, "roll": null, "value": 90.0, "min": 82.0, "max": 10.0, "on": true})).unwrap());
+        assert!(!app.check_again(odd.clone(), options.clone()));
+        assert!(matches!(app.lock().job, Some(Job::More(_))));
+        assert!(app.check_again(rows, options.clone()));
+        assert!(matches!(app.lock().job, Some(Job::Again(true))));
+        odd[0].max = None;
+        assert!(app.check_again(odd, Options { en_az: Some(99), ..options }));
+        assert!(matches!(app.lock().job, Some(Job::Again(false))));
+        assert_eq!(app.lock().check.as_ref().unwrap().options.en_az, Some(1));
         assert!(!app.check_more());
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
@@ -1582,7 +1597,7 @@ mod tests {
         assert!(!app.may_search_alone());
         app.lock().roomy = true;
         assert!(app.may_search_alone());
-        app.lock().job = Some(Job::Again);
+        app.lock().job = Some(Job::Again(false));
         assert!(!app.may_search_alone());
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }

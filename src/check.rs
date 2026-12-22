@@ -103,16 +103,28 @@ pub enum Problem {
     MinOverMax(usize),
 }
 
-pub fn problem(_rows: &[Row]) -> Option<Problem> {
-    None
+pub fn problem(rows: &[Row]) -> Option<Problem> {
+    rows.iter().position(|r| r.on && matches!((r.min, r.max), (Some(a), Some(b)) if a > b)).map(Problem::MinOverMax)
 }
 
 /// Brings the options in line with the rows: no more modifiers can be asked for than are chosen.
-pub fn tidy(_rows: &[Row], _o: &mut Options) {}
+pub fn tidy(rows: &[Row], o: &mut Options) {
+    let chosen = chosen(rows);
+    o.en_az = o.en_az.filter(|_| chosen > 0).map(|n| n.clamp(1, chosen));
+}
+
+/// Rows that are modifiers and are searched for.
+fn chosen(rows: &[Row]) -> usize {
+    rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count()
+}
 
 /// Whether a ready-made search asks for the same as the quick one.
-pub fn same_as_quick(_item: &Item, _first: &[Row], _p: Preset, _pay: f64) -> bool {
-    false
+pub fn same_as_quick(item: &Item, first: &[Row], p: Preset, pay: f64) -> bool {
+    let ask = |p| {
+        let (rows, o) = apply(item, first, p, pay);
+        query(item, &rows, &o)
+    };
+    ask(p) == ask(Preset::Hizli)
 }
 
 /// The cheapest way to buy a number of pieces.
@@ -320,7 +332,6 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
         }
     }
     let mut o = options(item, &rows);
-    let chosen = rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
     match preset {
         Preset::Hizli => {}
         Preset::Birebir => {
@@ -329,7 +340,11 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
                 o.corrupted = "evet".into();
             }
         }
-        Preset::Genis => o.en_az = (chosen > 1).then(|| (chosen * 2).div_ceil(3)),
+        Preset::Genis => {
+            // Two thirds, and in any case fewer than the quick search wants.
+            let (chosen, quick) = (chosen(&rows), o.en_az.unwrap_or(chosen(&rows)));
+            o.en_az = (quick > 1).then(|| (chosen * 2).div_ceil(3).min(quick - 1));
+        }
         Preset::Taban => {
             (o.en_az, o.taban) = (None, true);
             if item.rarity != Rarity::Unique && kind_of(item).category.is_some() {
@@ -486,7 +501,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
 }
 
 pub fn options(item: &Item, rows: &[Row]) -> Options {
-    let chosen = rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
+    let chosen = chosen(rows);
     let equipment = kind_of(item).category.is_some();
     Options {
         durum: "securable".into(),
@@ -761,13 +776,18 @@ pub struct Memory(Vec<(bool, Check)>);
 impl Memory {
     const KEPT: u64 = 120;
 
-    /// Fills the check from an earlier answer to the same question. Asking again for what is already
-    /// on show means the player wants it fresh.
-    pub fn recall(&mut self, c: &mut Check, first: bool, now: u64) -> bool {
+    /// Fills the check from an earlier answer to the same question. What is on show already needs none;
+    /// whether the player wants it `fresh` only the button knows.
+    pub fn recall(&mut self, c: &mut Check, first: bool, fresh: bool, now: u64) -> bool {
         self.0.retain(|(_, k)| now.saturating_sub(k.seen) < Self::KEPT);
         let question = Some(c.question());
-        if c.shown == question {
+        if fresh {
             return false;
+        }
+        // After a search loosened itself the listings answer another question than the one asked.
+        if c.shown == question && !c.loosened {
+            c.error = None;
+            return true;
         }
         // A loosened answer changed its filters, which belong to that very item.
         let fits = |(f, k): &&(bool, Check)| k.shown == question && if k.loosened { first && k.item == c.item } else { *f || !first };
@@ -996,8 +1016,7 @@ impl Check {
         self.rest.clear();
         let mut found = net.search(league, &query(&self.item, &self.rows, &self.options))?;
         for step in 0..2 {
-            let chosen = self.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
-            let now = self.options.en_az.unwrap_or(chosen);
+            let now = self.options.en_az.unwrap_or(chosen(&self.rows));
             if !loosen || matches!(self.options.onayar, Preset::Birebir | Preset::Taban) || found.2 >= 3 || now < 2 || !self.item.priced_by_mods() {
                 break;
             }
@@ -1542,27 +1561,57 @@ mod tests {
         (c.shown, c.seen) = (Some(c.question()), 1000);
         let mut m = Memory::default();
         m.keep(&c, true);
-        // Asked again as it stands: the player wants it fresh.
-        assert!(!m.recall(&mut c.clone(), false, 1010));
+        // On show already: only the button for it asks again.
+        assert!(!m.recall(&mut c.clone(), false, true, 1010));
+        assert!(m.recall(&mut c.clone(), false, false, 1010));
         // Another question, and back.
         let mut other = c.clone();
         other.options.fiyat = "divine".into();
-        assert!(!m.recall(&mut other, false, 1010));
+        assert!(!m.recall(&mut other, false, false, 1010));
         other.shown = Some(other.question());
         other.listings.clear();
         other.options.fiyat.clear();
-        assert!(m.recall(&mut other, false, 1010));
+        assert!(m.recall(&mut other, false, false, 1010));
         assert_eq!((other.listings.len(), other.seen), (1, 1000));
         // The same item looked at anew.
-        assert!(m.recall(&mut fresh(), true, 1100));
-        assert!(!m.recall(&mut fresh(), true, 1120));
+        assert!(m.recall(&mut fresh(), true, false, 1100));
+        assert!(!m.recall(&mut fresh(), true, false, 1120));
         // Filters loosened for one item are not put on another.
         c.loosened = true;
         m.keep(&c, true);
-        assert!(m.recall(&mut fresh(), true, 1010));
+        assert!(m.recall(&mut fresh(), true, false, 1010));
         let mut twin = fresh();
         twin.item.item_level = 81;
-        assert!(!m.recall(&mut twin, true, 1010));
+        assert!(!m.recall(&mut twin, true, false, 1010));
+    }
+
+    #[test]
+    fn a_broad_search_asks_for_less_than_the_quick_one() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let row = |n: usize| Row { id: format!("explicit.{n}"), text: String::new(), kind: "explicit".into(), tier: None, roll: None, value: Some(30.0), min: Some(27.0), max: None, on: true, range: None, twins: vec![] };
+        let need = |n: usize, p| apply(&i, &(0..n).map(row).collect::<Vec<_>>(), p, 10.0).1.en_az;
+        assert_eq!([1, 2, 3, 4, 5, 6].map(|n| need(n, Preset::Genis)), [None, Some(1), Some(2), Some(3), Some(3), Some(4)]);
+        let same = |n: usize| same_as_quick(&i, &(0..n).map(row).collect::<Vec<_>>(), Preset::Genis, 10.0);
+        assert_eq!([same(1), same(2), same(5)], [true, false, false]);
+    }
+
+    #[test]
+    fn what_cannot_be_asked_is_put_right_or_named() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut r = rows(&i, &stats());
+        let mut o = Options { en_az: Some(99), ..options(&i, &r) };
+        tidy(&r, &mut o);
+        assert_eq!(o.en_az, Some(3));
+        assert_eq!(problem(&r), None);
+        let n = r.iter().position(|r| r.on).unwrap();
+        (r[n].min, r[n].max) = (Some(82.0), Some(10.0));
+        assert_eq!(problem(&r), Some(Problem::MinOverMax(n)));
+        // A line that is not searched for does no harm.
+        r[n].on = false;
+        assert_eq!(problem(&r), None);
+        r.iter_mut().for_each(|r| r.on = false);
+        tidy(&r, &mut o);
+        assert_eq!(o.en_az, None);
     }
 
     #[test]
