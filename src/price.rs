@@ -216,6 +216,12 @@ impl Market {
         Some(Price { divine, samples: 99, rough: false })
     }
 
+    /// Only what a few currencies are worth.
+    #[cfg(test)]
+    pub fn rates(list: &[(&str, f64)]) -> Market {
+        Market { by_id: list.iter().map(|(k, v)| (k.to_string(), *v)).collect(), ..Market::default() }
+    }
+
     pub fn to_divine(&self, amount: f64, currency: &str) -> Option<f64> {
         self.by_id.get(currency).map(|v| v * amount)
     }

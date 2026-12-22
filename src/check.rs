@@ -12,6 +12,7 @@ use crate::render::Rates;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashMap;
 
 /// One line of the search the user can switch on or off and give bounds.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -594,6 +595,89 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     })
 }
 
+/// The site's own names for what its exchange trades, by the name the game shows.
+#[derive(Default)]
+pub struct Bulk(HashMap<String, String>);
+
+impl Bulk {
+    /// From the site's "static" data.
+    pub fn from_json(v: &Value) -> Bulk {
+        let mut ids: HashMap<String, String> = HashMap::new();
+        for e in v["result"].as_array().into_iter().flatten().flat_map(|g| g["entries"].as_array().into_iter().flatten()) {
+            // "sep" is a heading within a group.
+            if let (Some(id), Some(name)) = (e["id"].as_str().filter(|i| *i != "sep"), e["text"].as_str().filter(|n| !n.is_empty())) {
+                ids.entry(name.to_lowercase()).or_insert_with(|| id.into());
+            }
+        }
+        Bulk(ids)
+    }
+
+    pub fn id(&self, item: &Item) -> Option<String> {
+        let plain = match item.rarity {
+            Rarity::Currency => true,
+            // A waystone with modifiers is not one of many equal ones.
+            Rarity::Normal => item.mods.is_empty() && !item.corrupted,
+            _ => false,
+        };
+        self.0.get(&item.base.to_lowercase()).filter(|_| plain).cloned()
+    }
+}
+
+/// The question to the exchange. Several currencies can be paid with in one request.
+fn bulk_query(want: &str, o: &Options) -> Value {
+    let have: Vec<&str> = PAY.into_iter().filter(|p| *p != want && (o.odeme.is_empty() || o.odeme == want || o.odeme == *p)).collect();
+    let status = if o.durum == "any" { "any" } else { "online" };
+    json!({ "engine": "new", "query": { "status": { "option": status }, "have": have, "want": [want] }, "sort": { "have": "asc" } })
+}
+
+/// The offers of one listing of the exchange.
+fn offers(l: &Value, market: &Market) -> Vec<Listing> {
+    let x = &l["listing"];
+    let one = |o: &Value| {
+        let (pay, get) = (&o["exchange"], &o["item"]);
+        let (amount, currency, lot) = (pay["amount"].as_f64()?, pay["currency"].as_str()?, get["amount"].as_f64()?);
+        if !(amount > 0.0 && lot >= 1.0) {
+            return None;
+        }
+        // "{0}" and "{1}" stand for what is bought and paid, each with a "{0}" for its number.
+        let part = |v: &Value, n: f64| v["whisper"].as_str().unwrap_or("").replace("{0}", &n.to_string());
+        let whisper = x["whisper"].as_str().unwrap_or("").replace("{0}", &part(get, lot)).replace("{1}", &part(pay, amount));
+        Some(Listing {
+            amount,
+            currency: currency.into(),
+            divine: market.to_divine(amount / lot, currency),
+            unit: amount / lot,
+            lot: lot as u32,
+            stock: get["stock"].as_u64().map(|v| v.min(u32::MAX as u64) as u32),
+            seller: x["account"]["name"].as_str().unwrap_or("").into(),
+            online: x["account"]["online"].is_object(),
+            instant: false,
+            age: x["indexed"].as_str().and_then(parse_time).map(|t| unix_now().saturating_sub(t)),
+            ilvl: 0,
+            corrupted: false,
+            props: vec![],
+            mods: vec![],
+            whisper,
+        })
+    };
+    x["offers"].as_array().into_iter().flatten().filter_map(one).collect()
+}
+
+/// Prices for one piece the estimate may rest on, from offers sorted cheapest first: one for each
+/// seller, and none from a stock too small to be more than bait beside what others have.
+fn fair(list: &[Listing]) -> Vec<f64> {
+    let mut sellers = std::collections::HashSet::new();
+    let real: Vec<(&Listing, f64)> = list
+        .iter()
+        .filter_map(|l| Some((l, l.divine?)))
+        .filter(|(l, _)| l.stock.is_none_or(|s| s >= l.lot) && (l.seller.is_empty() || sellers.insert(l.seller.as_str())))
+        .collect();
+    let mut stocks: Vec<u32> = real.iter().take(20).filter_map(|(l, _)| l.stock).collect();
+    stocks.sort_unstable();
+    let usual = stocks.get(stocks.len() / 2).copied().unwrap_or(0);
+    real.iter().filter(|(l, _)| l.stock.is_none_or(|s| s as u64 * 5 >= usual as u64)).map(|(_, d)| *d).take(10).collect()
+}
+
 /// Answers of the last minutes, so that going back to a filter costs no request.
 #[derive(Default)]
 pub struct Memory(Vec<(bool, Check)>);
@@ -798,11 +882,14 @@ impl Check {
 
     /// Whether listings on the trade site say more than the market snapshot.
     pub fn worth_searching(&self) -> bool {
-        self.market.is_none() || self.item.rarity == Rarity::Unique
+        self.market.is_none() || self.item.rarity == Rarity::Unique || self.bulk.is_some()
     }
 
     /// Runs the search. `loosen`: drop conditions until something is found.
     pub fn run(&mut self, net: &mut Net, market: &Market, league: &str, own: &str, loosen: bool) -> Result<()> {
+        if let Some(want) = self.bulk.clone() {
+            return self.run_bulk(&want, net, market, league, own, loosen);
+        }
         let question = self.question();
         (self.loosened, self.loading, self.shown) = (false, false, None);
         self.rest.clear();
@@ -836,6 +923,40 @@ impl Check {
         self.arrange();
         (self.shown, self.seen) = (Some(question), unix_now());
         Ok(())
+    }
+
+    fn run_bulk(&mut self, want: &str, net: &mut Net, market: &Market, league: &str, own: &str, first: bool) -> Result<()> {
+        let (question, q) = (self.question(), bulk_query(want, &self.options));
+        let (id, mut found, total) = net.exchange(league, &q)?;
+        // The site orders by the bare number whatever the currency, so of a cut list the usual one may
+        // be missing: then that one is asked for alone.
+        let main = if self.market.is_some_and(|m| m.divine >= 1.0) { "divine" } else { "exalted" };
+        if total > found.len() as u64 && self.options.odeme.is_empty() && main != want && net.exchange_delay().is_zero() {
+            let o = Options { odeme: main.into(), ..self.options.clone() };
+            found.extend(net.exchange(league, &bulk_query(want, &o))?.1);
+        }
+        self.link = (!id.is_empty()).then(|| format!("https://www.pathofexile.com/trade2/exchange/poe2/{}/{id}", crate::net::encode(league)));
+        (self.total, self.error) = (total, None);
+        self.take_offers(found.values(), own, market);
+        self.asked = q["query"].clone();
+        if first {
+            self.start = self.asked.clone();
+        }
+        (self.shown, self.seen) = (Some(question), unix_now());
+        Ok(())
+    }
+
+    fn take_offers<'a>(&mut self, found: impl Iterator<Item = &'a Value>, own: &str, market: &Market) {
+        (self.loosened, self.loading) = (false, false);
+        self.rest.clear();
+        self.listings = found.filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).flat_map(|l| offers(l, market)).collect();
+        // Each price is for one piece, in one unit.
+        self.listings.sort_by(|a, b| a.divine.unwrap_or(f64::INFINITY).total_cmp(&b.divine.unwrap_or(f64::INFINITY)));
+        self.prices = fair(&self.listings);
+        self.estimate = price::trimmed_mean(self.prices.clone());
+        if self.options.sira == Sort::Yeni {
+            self.listings.sort_by_key(|l| l.age.unwrap_or(u64::MAX));
+        }
     }
 
     /// Takes the estimate from the listings just found. Listings ordered by anything but the price are
@@ -887,13 +1008,21 @@ impl Check {
 
     /// Everything that decides what comes back.
     fn question(&self) -> Value {
-        json!([query(&self.item, &self.rows, &self.options), format!("{:?}", self.options.sira)])
+        let q = match &self.bulk {
+            Some(want) => bulk_query(want, &self.options),
+            None => query(&self.item, &self.rows, &self.options),
+        };
+        json!([q, format!("{:?}", self.options.sira)])
     }
 
     /// The price for the item itself, for its label in the stash: from listings, and from the search as
     /// it was first made, since one narrowed or widened by hand is about something else.
     pub fn verdict(&self) -> Option<Price> {
-        let own = self.asked == self.start && self.options.onayar != Preset::Taban;
+        let own = match &self.bulk {
+            // These are the units everything else is counted in.
+            Some(id) => self.asked == self.start && !PAY.contains(&id.as_str()),
+            None => self.asked == self.start && self.options.onayar != Preset::Taban,
+        };
         self.best().filter(|b| own && self.estimate == Some(*b))
     }
 
@@ -1185,6 +1314,102 @@ mod tests {
         c.judge(json!("first"));
         c.market = Some(Price { divine: 9.0, samples: 40, rough: true });
         assert!(c.verdict().is_none());
+    }
+
+    fn names() -> Bulk {
+        Bulk::from_json(&json!({"result":[{"id":"Currency","entries":[
+            {"id":"sep","text":"Orbs"},{"id":"regal","text":"Regal Orb"},{"id":"exalted","text":"Exalted Orb"},{"id":"sep","text":""}]},
+            {"id":"Waystones","entries":[{"id":"waystone-15","text":"Waystone (Tier 15)"}]},{"id":"Misc","entries":[]}]}))
+    }
+
+    fn regal(stack: u32) -> Check {
+        let i = parse_clipboard(&format!("Item Class: Stackable Currency\nRarity: Currency\nRegal Orb\n--------\nStack Size: {stack}/20\n")).unwrap();
+        let mut c = Check::scene(i, &json!({ "ilanlar": [] }));
+        c.bulk = names().id(&c.item);
+        c
+    }
+
+    fn offer(seller: &str, pay: f64, currency: &str, lot: u32, stock: u32) -> Value {
+        json!({"id": seller, "item": null, "listing": {"indexed": "2026-12-21T02:42:42+00:00",
+            "account": {"name": seller, "online": {"league": "L"}},
+            "offers": [{"exchange": {"currency": currency, "amount": pay, "whisper": "{0} Exalted Orb"},
+                "item": {"currency": "regal", "amount": lot, "stock": stock, "whisper": "{0} Regal Orb"}}],
+            "whisper": "@someone Hi, I'd like to buy your {0} for my {1} in L"}})
+    }
+
+    #[test]
+    fn only_the_sites_own_names_lead_to_the_exchange() {
+        let id = |text: &str| names().id(&parse_clipboard(text).unwrap());
+        assert_eq!(regal(3).bulk.as_deref(), Some("regal"));
+        assert_eq!(id("Item Class: Stackable Currency\nRarity: Currency\nOrbs\n"), None);
+        assert_eq!(id("Item Class: Waystones\nRarity: Normal\nWaystone (Tier 15)\n--------\nItem Level: 80\n").as_deref(), Some("waystone-15"));
+        assert_eq!(id("Item Class: Waystones\nRarity: Rare\nX Y\nWaystone (Tier 15)\n--------\nItem Level: 80\n"), None);
+        // Unknown there: the price list's word is enough, as before.
+        let mut c = regal(1);
+        c.market = Some(Price { divine: 1.0, samples: 99, rough: false });
+        assert!(c.worth_searching());
+        c.bulk = None;
+        assert!(!c.worth_searching());
+    }
+
+    #[test]
+    fn the_exchange_is_asked_for_the_chosen_currency() {
+        let o = regal(1).options;
+        let ask = |want, odeme: &str, durum: &str| bulk_query(want, &Options { odeme: odeme.into(), durum: durum.into(), ..o.clone() })["query"].take();
+        let q = ask("regal", "", "securable");
+        assert_eq!((&q["have"], &q["want"], &q["status"]["option"]), (&json!(PAY), &json!(["regal"]), &json!("online")));
+        let q = ask("regal", "divine", "any");
+        assert_eq!((&q["have"], &q["status"]["option"]), (&json!(["divine"]), &json!("any")));
+        // Nothing is paid with itself.
+        assert_eq!(ask("exalted", "", "online")["have"], json!(["divine", "chaos"]));
+        assert_eq!(ask("exalted", "exalted", "online")["have"], json!(["divine", "chaos"]));
+        // Another currency is another question, for the memory too.
+        let mut c = regal(1);
+        let before = c.question();
+        c.options.odeme = "chaos".into();
+        assert_ne!(c.question(), before);
+    }
+
+    #[test]
+    fn exchange_prices_are_for_one_piece() {
+        // 200 exalted or 30 chaos make a divine.
+        let market = Market::rates(&[("exalted", 0.005), ("chaos", 1.0 / 30.0), ("divine", 1.0)]);
+        let mut found = vec![
+            offer("lots", 499.0, "exalted", 100, 237),
+            offer("bait", 1.0, "exalted", 1, 1),
+            offer("empty", 100.0, "exalted", 100, 50),
+            offer("other", 1.0, "chaos", 2, 60),
+            offer("joke", 9999.0, "exalted", 1, 71),
+            offer("me", 1.0, "exalted", 1, 500),
+            offer("odd", 1.0, "shells", 1, 40),
+        ];
+        found.extend((0..5).map(|n| offer(&format!("s{n}"), 4.0, "exalted", 1, 40 + n)));
+        // The same seller again, dearer.
+        found.push(offer("s0", 5.0, "exalted", 1, 40));
+        let mut c = regal(10);
+        c.take_offers(found.iter(), "me", &market);
+        let l = c.listings.iter().find(|l| l.seller == "lots").unwrap();
+        assert_eq!((l.amount, l.unit, l.lot, l.stock, l.online), (499.0, 4.99, 100, Some(237), true));
+        assert_eq!(l.whisper, "@someone Hi, I'd like to buy your 100 Regal Orb for my 499 Exalted Orb in L");
+        assert_eq!((c.listings[0].seller.as_str(), c.listings.last().unwrap().seller.as_str()), ("bait", "odd"));
+        // Five at 4 ex, one at 3.33 and one at 4.99; not the bait, the empty stock, or the joke.
+        let e = c.estimate.unwrap();
+        assert_eq!((e.samples, (e.divine * 200.0 * 100.0).round()), (7, 405.0));
+        assert_eq!(c.prices.len(), 8);
+        // The panel and the stash go by it, for one piece; the price list stays to compare with.
+        c.market = Some(Price { divine: 0.03, samples: 99, rough: false });
+        assert_eq!((c.best(), c.verdict()), (Some(e), Some(e)));
+        c.bulk = Some("divine".into());
+        assert_eq!(c.verdict(), None);
+    }
+
+    #[test]
+    fn small_stocks_are_normal_for_dear_things() {
+        let market = Market::rates(&[("divine", 1.0)]);
+        let found: Vec<Value> = (0..5).map(|n| offer(&format!("s{n}"), 4.0, "divine", 1, 1 + n % 3)).collect();
+        let mut c = regal(1);
+        c.take_offers(found.iter(), "", &market);
+        assert_eq!(c.estimate.map(|e| (e.divine, e.samples)), Some((4.0, 5)));
     }
 
     #[test]

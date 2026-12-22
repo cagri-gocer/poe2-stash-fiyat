@@ -1033,6 +1033,7 @@ pub struct Worker<'a> {
     market: Arc<Market>,
     loaded: Instant,
     memory: crate::check::Memory,
+    bulk: crate::check::Bulk,
 }
 
 impl<'a> Worker<'a> {
@@ -1046,6 +1047,8 @@ impl<'a> Worker<'a> {
             app.cfg.lig.clone()
         };
         let stats = Stats::from_json(&net.trade_data("stats", &app.cfg.cache("modlar.json"))?);
+        // Without it stackables keep the price list's word, so a refusal is no reason to stop.
+        let bulk = net.trade_data("static", &app.cfg.cache("takas.json")).map(|v| crate::check::Bulk::from_json(&v)).unwrap_or_default();
         let market = Arc::new(Market::load(&net, &league)?);
         println!(
             "Lig: {league} · 1 divine = {:.0} exalted = {:.1} chaos",
@@ -1067,7 +1070,7 @@ impl<'a> Worker<'a> {
                 s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
             }
         });
-        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default() })
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default(), bulk })
     }
 
     /// Does one unit of work and returns how long to idle before the next.
@@ -1158,6 +1161,7 @@ impl<'a> Worker<'a> {
                     let known = self.market.entries.iter().find(|e| e.name == c.item.label());
                     c.item.icon = known.map(|e| e.image.clone()).unwrap_or_default();
                 }
+                c.bulk = self.bulk.id(&c.item);
                 c.busy = c.worth_searching();
                 s.job = c.busy.then_some(Job::Again);
                 self.remember(&mut s, &c);
@@ -1177,7 +1181,11 @@ impl<'a> Worker<'a> {
             self.finish(c);
             return Some(Duration::ZERO);
         }
-        let wait = self.net.ask_delay(if more.is_some() { 1 } else { 3 });
+        let wait = match (&more, &c.bulk) {
+            (Some(_), _) => self.net.ask_delay(1),
+            (None, Some(_)) => self.net.exchange_delay(),
+            _ => self.net.ask_delay(3),
+        };
         if !wait.is_zero() {
             self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site rate limit, price search in {}", clock(wait))));
             return Some(wait.min(Duration::from_millis(500)));
@@ -1577,7 +1585,7 @@ mod tests {
         let market: Arc<Market> = Arc::default();
         app.lock().market = Some(market.clone());
         app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
-        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default() };
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default(), bulk: Default::default() };
         let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
         (c.estimate, c.market) = (Some(listed), Some(list));
         worker.finish(c);
