@@ -259,6 +259,8 @@ pub struct Prefs {
     /// Shortcuts for the price check, the macros and the window; independent of `kisayollar`.
     pub oyun_tuslari: bool,
     pub tus_fiyat: String,
+    /// Alt+E looks at prices too, as in another overlay, while that one is not running.
+    pub alt_e: bool,
     pub tus_pencere: String,
     /// Opens the item under the cursor on poe2db.
     pub tus_wiki: String,
@@ -302,6 +304,7 @@ impl Prefs {
             duzen: BTreeMap::new(),
             oyun_tuslari: true,
             tus_fiyat: "Ctrl+D".into(),
+            alt_e: true,
             tus_pencere: "Ctrl+Shift+D".into(),
             tus_wiki: "Ctrl+Shift+W".into(),
             tus_bul: "Ctrl+Shift+F".into(),
@@ -367,7 +370,7 @@ mod tests {
         cfg.dir = d.clone();
         std::fs::write(cfg.cache("pencere.json"), r#"{"tus_fiyat":"Ctrl+E","kayit":{"boy":7},"olcek":1.3}"#).unwrap();
         let p = Prefs::load(&cfg);
-        assert_eq!((p.tus_fiyat.as_str(), p.olcek, p.kayit.once), ("Ctrl+E", 1.3, 20));
+        assert_eq!((p.tus_fiyat.as_str(), p.olcek, p.kayit.once, p.alt_e), ("Ctrl+E", 1.3, 20, true));
         std::fs::remove_dir_all(d).unwrap();
     }
 

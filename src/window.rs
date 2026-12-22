@@ -404,6 +404,28 @@ pub fn game() -> Option<(Screen, bool)> {
     }
 }
 
+/// Whether a program with this exe name is running.
+pub fn running(exe: &str) -> bool {
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
+    unsafe {
+        let all = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if all == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut p: PROCESSENTRY32W = std::mem::zeroed();
+        p.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        let mut more = Process32FirstW(all, &mut p) != 0;
+        let mut found = false;
+        while more && !found {
+            let n = p.szExeFile.iter().position(|c| *c == 0).unwrap_or(p.szExeFile.len());
+            found = String::from_utf16_lossy(&p.szExeFile[..n]).eq_ignore_ascii_case(exe);
+            more = Process32NextW(all, &mut p) != 0;
+        }
+        CloseHandle(all);
+        found
+    }
+}
+
 /// Whether a window is one of this program's panels.
 fn is_panel(h: HWND) -> bool {
     unsafe {
@@ -665,6 +687,13 @@ pub fn alert(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_programs_are_found() {
+        let me = std::env::current_exe().unwrap();
+        assert!(running(&me.file_name().unwrap().to_string_lossy().to_uppercase()));
+        assert!(!running("boyle-bir-program-yok.exe"));
+    }
 
     #[test]
     fn only_whole_shortcuts_are_kept_from_the_game() {

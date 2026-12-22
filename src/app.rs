@@ -94,6 +94,8 @@ pub struct State {
     pub card: Option<(i32, i32)>,
     /// The search panel over the game is open.
     pub lookup: bool,
+    /// The trade site has room for searches nobody pressed a button for.
+    roomy: bool,
     pub toast: Option<(Vec<String>, Instant)>,
     pub highlight: Option<Highlight>,
     pub worth: Vec<Worth>,
@@ -137,6 +139,8 @@ enum Job {
     New(Box<Item>, Option<FilterNote>),
     /// Search again with the lines the user edited.
     Again,
+    /// Fetch more listings of the search with this address.
+    More(String),
 }
 
 /// A place in a tab to frame over the game.
@@ -525,6 +529,7 @@ impl App {
                 ask: None,
                 card: None,
                 lookup: false,
+                roomy: false,
                 toast: None,
                 highlight: None,
                 worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
@@ -561,7 +566,7 @@ impl App {
             let (tab, n) = (p["tab"].as_u64().unwrap_or(0) as usize, p["n"].as_u64().unwrap_or(0) as usize);
             let Some(item) = s.pages.get(tab).and_then(|t| t.items.get(n)).map(|i| i.item.clone()) else { continue };
             let known = match p["unit"].as_f64() {
-                Some(divine) => Outcome::Priced(Price { divine, samples: p["samples"].as_u64().unwrap_or(1) as u32 }, u64::MAX),
+                Some(divine) => Outcome::Priced(Price { divine, samples: p["samples"].as_u64().unwrap_or(1) as u32, rough: false }, u64::MAX),
                 None => Outcome::NoListing(u64::MAX),
             };
             s.prices.insert(item.price_key(), known);
@@ -687,6 +692,7 @@ impl App {
         let mut s = self.lock();
         let Some(c) = &mut s.check else { return false };
         (c.rows, c.options, c.busy, c.error) = (rows, options, true, None);
+        c.loading = false;
         s.job = Some(Job::Again);
         s.version += 1;
         self.wake.notify_all();
@@ -695,12 +701,23 @@ impl App {
 
     /// Fetches the next listings of the search shown; `false` when there are none or it is busy.
     pub fn check_more(&self) -> bool {
-        false // departman: yazılım
+        let mut s = self.lock();
+        if s.job.is_some() {
+            return false;
+        }
+        let Some(c) = s.check.as_mut().filter(|c| !c.busy && !c.loading && !c.rest.is_empty()) else { return false };
+        let Some(link) = c.link.clone() else { return false };
+        c.loading = true;
+        s.job = Some(Job::More(link));
+        s.version += 1;
+        self.wake.notify_all();
+        true
     }
 
     /// Whether a search may start by itself after a filter was changed, or the site's limit is near.
     pub fn may_search_alone(&self) -> bool {
-        true // departman: yazılım
+        let s = self.lock();
+        s.roomy && s.job.is_none() && s.check.as_ref().is_none_or(|c| !c.busy)
     }
 
     /// Follows the game's log for as long as the program runs.
@@ -1015,6 +1032,7 @@ pub struct Worker<'a> {
     league: String,
     market: Arc<Market>,
     loaded: Instant,
+    memory: crate::check::Memory,
 }
 
 impl<'a> Worker<'a> {
@@ -1049,7 +1067,7 @@ impl<'a> Worker<'a> {
                 s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
             }
         });
-        Ok(Worker { app, net, stats, league, market, loaded: Instant::now() })
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default() })
     }
 
     /// Does one unit of work and returns how long to idle before the next.
@@ -1069,6 +1087,8 @@ impl<'a> Worker<'a> {
             }
             self.loaded = Instant::now(); // on failure keep the old data for another round
         }
+        let roomy = self.net.roomy();
+        self.app.lock().roomy = roomy;
         if let Some(wait) = self.check().or_else(|| self.search()) {
             return wait;
         }
@@ -1147,7 +1167,17 @@ impl<'a> Worker<'a> {
             s.job.as_ref()?;
             s.check.clone()?
         };
-        let wait = self.net.ask_delay(3);
+        let more = match &self.app.lock().job {
+            Some(Job::More(link)) => Some(link.clone()),
+            _ => None,
+        };
+        let first = c.link.is_none();
+        if more.is_none() && self.memory.recall(&mut c, first, unix_now()) {
+            self.app.lock().job = None;
+            self.finish(c);
+            return Some(Duration::ZERO);
+        }
+        let wait = self.net.ask_delay(if more.is_some() { 1 } else { 3 });
         if !wait.is_zero() {
             self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site rate limit, price search in {}", clock(wait))));
             return Some(wait.min(Duration::from_millis(500)));
@@ -1158,13 +1188,40 @@ impl<'a> Worker<'a> {
             s.account.clone()
         };
         self.set_activity(None);
-        let first = c.link.is_none();
+        if let Some(link) = more {
+            let res = c.more(&mut self.net, &self.market, &own);
+            if res.is_ok() {
+                self.memory.grow(&c);
+            }
+            self.app.update(|s| {
+                // Listings of another item or an older search are of no use.
+                if let Some(now) = s.check.as_mut().filter(|n| n.id == c.id && !n.busy && n.link.as_ref() == Some(&link)) {
+                    now.loading = false;
+                    match res {
+                        Ok(()) => (now.listings, now.rest) = (c.listings, c.rest),
+                        Err(e) => now.error = Some(format!("{e:#}")),
+                    }
+                }
+            });
+            return Some(Duration::ZERO);
+        }
         let res = c.run(&mut self.net, &self.market, &self.league, &own, first);
         c.error = res.err().map(|e| format!("{e:#}"));
         if c.error.is_none() {
             self.note_price(&c);
+            self.memory.keep(&c, first);
         }
+        self.finish(c);
+        Some(Duration::ZERO)
+    }
+
+    /// Shows the answer, and puts its price on the item in the stash.
+    fn finish(&self, mut c: Check) {
+        let known = c.verdict().filter(|_| c.error.is_none());
         self.app.update(|s| {
+            if let Some(p) = known {
+                s.prices.insert(c.item.price_key(), Outcome::Priced(p, c.seen + TRADE_TTL));
+            }
             // The user may have moved on to another item or edited the lines meanwhile.
             if s.job.is_none() && s.check.as_ref().is_some_and(|n| n.id == c.id) {
                 c.busy = false;
@@ -1172,7 +1229,9 @@ impl<'a> Worker<'a> {
                 s.check = Some(c);
             }
         });
-        Some(Duration::ZERO)
+        if known.is_some() {
+            self.save();
+        }
     }
 
     /// Earlier answers for the same item.
@@ -1472,6 +1531,58 @@ mod tests {
         let item = parse_clipboard("Item Class: Rings\nRarity: Normal\nIron Ring\n").unwrap();
         let items = vec![Placed { pos: Pos::Cell { x: 0, y: 0, w: 1, h: 1 }, item }];
         Page { name: name.into(), public: true, items, seen: Some(Instant::now()), ..Page::manual() }
+    }
+
+    #[test]
+    fn more_listings_are_asked_for_once() {
+        let app = test_app("daha");
+        assert!(!app.check_more());
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Normal\nIron Ring\n").unwrap();
+        let mut c = Check::scene(ring, &serde_json::json!({ "ilanlar": [{}] }));
+        (c.busy, c.link, c.rest) = (false, Some("https://site/abc".into()), vec!["1".into()]);
+        app.lock().check = Some(c);
+        assert!(app.check_more());
+        assert!(matches!(&app.lock().job, Some(Job::More(l)) if l == "https://site/abc"));
+        // Already on its way.
+        assert!(!app.check_more());
+        // A changed search takes its place.
+        let (rows, options) = {
+            let s = app.lock();
+            let c = s.check.as_ref().unwrap();
+            (c.rows.clone(), c.options.clone())
+        };
+        assert!(app.check_again(rows, options));
+        assert!(matches!(app.lock().job, Some(Job::Again)));
+        assert!(!app.check_more());
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn searches_start_by_themselves_only_with_room() {
+        let app = test_app("kendi");
+        assert!(!app.may_search_alone());
+        app.lock().roomy = true;
+        assert!(app.may_search_alone());
+        app.lock().job = Some(Job::Again);
+        assert!(!app.may_search_alone());
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn the_panel_and_the_stash_show_one_price() {
+        let app = test_app("tek-fiyat");
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let list = Price { divine: 9.0, samples: 40, rough: true };
+        let listed = Price { divine: 3.0, samples: 8, rough: false };
+        let market: Arc<Market> = Arc::default();
+        app.lock().market = Some(market.clone());
+        app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default() };
+        let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
+        (c.estimate, c.market) = (Some(listed), Some(list));
+        worker.finish(c);
+        assert!(matches!(app.lock().label(&ring), Label::Priced(p) if p == listed));
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 
     #[test]

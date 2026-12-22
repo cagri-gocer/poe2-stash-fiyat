@@ -604,7 +604,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     let curve = |a: f32, b: f32, r: f32| (0..=48).map(|i| at(a + (b - a) * i as f32 / 48.0, r)).collect::<Vec<_>>();
     let p = ui.painter().clone();
     let tone = super::art::accent(View::Check);
-    let span = check::span(v.iter().copied().take(10).collect(), c.loosened).filter(|_| arc);
+    let span = c.span().filter(|_| arc);
     if arc {
         halo(&p, o, 0.0, r * 0.95, fade(tone, 0.10));
         p.add(PathShape::line(curve(0.0, 1.0, r), Stroke::new(13.0_f32, DEEP)));
@@ -947,7 +947,7 @@ mod tests {
     fn listings_beat_the_market_only_when_many() {
         let item = crate::item::parse_clipboard("Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 1/10").unwrap();
         let mut c = Check::scene(item, &serde_json::json!({ "piyasa": 1.0 }));
-        let e = |samples| Some(Price { divine: 2.0, samples });
+        let e = |samples| Some(Price { divine: 2.0, samples, rough: false });
         assert_eq!(best(&c).map(|p| p.divine), Some(1.0));
         c.estimate = e(3);
         assert_eq!(best(&c).map(|p| p.divine), Some(1.0));

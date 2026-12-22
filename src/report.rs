@@ -43,6 +43,8 @@ pub struct Entry {
     pub unit: Option<f64>,
     pub total: Option<f64>,
     pub samples: u32,
+    /// Only a price list's word, see [`crate::price::Price::rough`].
+    pub rough: bool,
     pub known: Known,
     /// Column and row from 1, width and height.
     pub place: Option<[u32; 4]>,
@@ -99,11 +101,11 @@ pub fn collect(s: &State) -> Snapshot {
     for (tab, page) in s.pages.iter().enumerate() {
         for (n, p) in page.items.iter().enumerate() {
             let i = &p.item;
-            let (known, unit, samples) = match s.label(i) {
-                Label::Priced(x) => (Known::Priced, Some(x.divine), x.samples),
-                Label::NoListing => (Known::NoListing, None, 0),
-                Label::Failed => (Known::Failed, None, 0),
-                Label::Pending => (Known::Waiting, None, 0),
+            let (known, unit, samples, rough) = match s.label(i) {
+                Label::Priced(x) => (Known::Priced, Some(x.divine), x.samples, x.rough),
+                Label::NoListing => (Known::NoListing, None, 0, false),
+                Label::Failed => (Known::Failed, None, 0, false),
+                Label::Pending => (Known::Waiting, None, 0, false),
             };
             let place = match p.pos {
                 Pos::Cell { x, y, w, h } => Some([x + 1, y + 1, w, h]),
@@ -122,6 +124,7 @@ pub fn collect(s: &State) -> Snapshot {
                 unit,
                 total: unit.map(|u| u * i.stack as f64),
                 samples,
+                rough,
                 known,
                 place,
                 ilvl: i.item_level,

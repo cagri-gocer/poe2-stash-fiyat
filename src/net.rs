@@ -267,8 +267,18 @@ impl Net {
 
     /// Whether a repeated search may run: it leaves plenty for what the user does meanwhile.
     pub fn idle(&self) -> bool {
+        self.spare(9.0)
+    }
+
+    /// Whether a search nobody pressed a button for may run: after its three requests there is
+    /// still enough for three price checks by hand.
+    pub fn roomy(&self) -> bool {
+        self.spare(12.0)
+    }
+
+    fn spare(&self, least: f64) -> bool {
         let now = Instant::now();
-        self.stock(now) >= 9.0 && self.search.delay_sparing(now, 1, 4).max(self.site.delay_sparing(now, 3, 3)).is_zero()
+        self.stock(now) >= least && self.search.delay_sparing(now, 1, 4).max(self.site.delay_sparing(now, 3, 3)).is_zero()
     }
 
     /// Wait before the stash tabs can be read.
@@ -410,6 +420,19 @@ mod tests {
         net.recent = std::iter::repeat_n(then, 25).collect();
         assert!((net.stock(now) - 1.6).abs() < 0.01);
         assert!(net.ask_delay(2) > Duration::from_secs(10) && net.ask_delay(1).is_zero() && !net.idle());
+    }
+
+    #[test]
+    fn searches_of_their_own_leave_a_reserve() {
+        let mut net = Net::new();
+        assert!(net.roomy() && net.idle());
+        let Some(then) = Instant::now().checked_sub(Duration::from_secs(30)) else { return };
+        net.recent = std::iter::repeat_n(then, 15).collect();
+        // Too little for an automatic search, plenty for one by hand.
+        assert!(!net.roomy() && net.idle() && net.ask_delay(3).is_zero());
+        let mut net = Net::new();
+        net.site.block(Instant::now(), 60);
+        assert!(!net.roomy());
     }
 
     #[test]

@@ -294,6 +294,11 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
     if check(ui, &mut on, t("Oyun içi tuşlar açık", "In-game keys on")).changed() {
         u.set(|p| p.oyun_tuslari = on);
     }
+    let mut on = d.prefs.alt_e;
+    let what = t("Alt+E de fiyata bakar (PoE Overlay II açıkken ona bırakılır)", "Alt+E checks prices too (left to PoE Overlay II while that is running)");
+    if check(ui, &mut on, what).changed() {
+        u.set(|p| p.alt_e = on);
+    }
     type Slot = fn(&mut crate::config::Prefs) -> &mut String;
     let all: [(&str, &str, &String, Slot); 4] = [
         (t("Fiyat bakma tuşu", "Price check key"), t("İmlecin altındaki eşyanın fiyatına bak", "Check the price of the item under the cursor"), &d.prefs.tus_fiyat, |p| &mut p.tus_fiyat),

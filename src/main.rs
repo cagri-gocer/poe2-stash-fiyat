@@ -103,6 +103,9 @@ const WHEEL_KEYS: usize = 150;
 const REPLAY_KEY: usize = 104;
 /// Escape, ours only while the search panel is open: it closes the panel and leaves the stash.
 const CLOSE_KEY: usize = 105;
+/// Alt+E, the price key players know from PoE Overlay II.
+const SECOND_CHECK_KEY: usize = 106;
+const OTHER_OVERLAY: &str = "PoE Overlay II Standalone.exe";
 const MACRO_KEYS: usize = 200;
 /// One for each of `deals::Step::ALL`.
 const OFFER_KEYS: usize = 1000;
@@ -154,6 +157,7 @@ fn run(quiet: bool) -> Result<()> {
     let (mut leaving, mut held) = (ui::maps::Leaving::default(), false);
     let mut registered: Vec<(usize, window::Key)> = vec![];
     let mut refused: Vec<String> = vec![];
+    let (mut looked, mut other): (Option<std::time::Instant>, bool) = (None, true);
     let (mut ctrl_was_down, mut esc_was_down) = (false, false);
     let mut drawn = None;
     let mut image = None;
@@ -171,7 +175,11 @@ fn run(quiet: bool) -> Result<()> {
         let in_game = game.is_some_and(|(_, f)| f);
         let focused = game.is_some() && (in_game || in_window);
         // Hotkeys are claimed only while the game or our window has focus, so other programs keep theirs.
-        let mut wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game);
+        if in_game && looked.is_none_or(|t| t.elapsed() > std::time::Duration::from_secs(5)) {
+            // It catches the key without claiming it, so both programs would answer.
+            (looked, other) = (Some(std::time::Instant::now()), window::running(OTHER_OVERLAY));
+        }
+        let mut wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game, !other);
         // A field being typed into needs Escape itself.
         if in_game && !panels.typing() && app.lock().lookup {
             wanted.push((CLOSE_KEY, window::ESCAPE, "Esc".into()));
@@ -179,7 +187,7 @@ fn run(quiet: bool) -> Result<()> {
         let now: Vec<(usize, window::Key)> = wanted.iter().map(|(i, k, _)| (*i, *k)).collect();
         if now != registered {
             registered.iter().for_each(|(i, _)| overlay.unregister(*i));
-            let taken: Vec<String> = wanted.iter().filter(|(i, k, _)| !overlay.register(*i, *k)).map(|(_, _, n)| n.clone()).collect();
+            let taken: Vec<String> = wanted.iter().filter(|(i, k, _)| !overlay.register(*i, *k) && *i != SECOND_CHECK_KEY).map(|(_, _, n)| n.clone()).collect();
             registered = now;
             if !taken.is_empty() && taken != refused {
                 app.lock().say(tf!("Başka bir programın kullandığı tuşlar: {}", "Keys another program is using: {}", taken.join(", ")));
@@ -208,7 +216,7 @@ fn run(quiet: bool) -> Result<()> {
             Event::Hotkey(FRONT_KEY | WINDOW_KEY) => {
                 shell::front();
             }
-            Event::Hotkey(CHECK_KEY) => aside(&app, &busy, |app| read_for_check(app, window::cursor())),
+            Event::Hotkey(CHECK_KEY | SECOND_CHECK_KEY) => aside(&app, &busy, |app| read_for_check(app, window::cursor())),
             Event::Hotkey(CLOSE_KEY) => app.lock().lookup = false,
             Event::Hotkey(WIKI_KEY) => aside(&app, &busy, |app| {
                 if hovered(app).is_some_and(|i| !window::open(&i.wiki())) {
@@ -371,7 +379,7 @@ fn run(quiet: bool) -> Result<()> {
 }
 
 /// Every shortcut that should work right now: id, key and its name.
-fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool, in_game: bool) -> Vec<(usize, window::Key, String)> {
+fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool, in_game: bool, second: bool) -> Vec<(usize, window::Key, String)> {
     let mut out: Vec<(usize, window::Key, String)> = vec![];
     if in_game && p.oyun_tuslari {
         let chosen = [(CHECK_KEY, &p.tus_fiyat), (WINDOW_KEY, &p.tus_pencere), (WIKI_KEY, &p.tus_wiki), (FIND_KEY, &p.tus_bul)];
@@ -396,6 +404,12 @@ fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool
             if !out.iter().any(|(_, o, _)| o == k) {
                 out.push((i, *k, name.clone()));
             }
+        }
+    }
+    // Last, so that a key the player chose for something else keeps its work.
+    if let (true, Ok(k)) = (in_game && second && p.oyun_tuslari && p.alt_e, window::parse_key("Alt+E")) {
+        if !out.iter().any(|(_, o, _)| *o == k) {
+            out.push((SECOND_CHECK_KEY, k, "Alt+E".into()));
         }
     }
     out
@@ -621,4 +635,27 @@ fn preview(out: &str) -> Result<()> {
         .save_png(out)?;
     println!("{}", tf!("{out} yazıldı", "wrote {out}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alt_e_is_the_second_price_key() {
+        let cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
+        // No file there, so these are the first values.
+        let mut p = config::Prefs::load(&Config { dir: std::env::temp_dir().join("stash-fiyat-tus-yok"), ..cfg });
+        let id = |p: &config::Prefs, in_game, second| wanted_keys(p, &[], true, in_game, second).into_iter().find(|k| k.2 == "Alt+E").map(|k| k.0);
+        assert_eq!(id(&p, true, true), Some(SECOND_CHECK_KEY));
+        // The other overlay runs, or the game is not in front.
+        assert_eq!((id(&p, true, false), id(&p, false, true)), (None, None));
+        p.alt_e = false;
+        assert_eq!(id(&p, true, true), None);
+        // The player's own use of the key wins.
+        (p.alt_e, p.kayit.acik, p.kayit.tus) = (true, true, "Alt+E".into());
+        assert_eq!(id(&p, true, true), Some(REPLAY_KEY));
+        p.tus_fiyat = "Alt+E".into();
+        assert_eq!(id(&p, true, true), Some(CHECK_KEY));
+    }
 }

@@ -179,6 +179,17 @@ pub struct Check {
     pub loosened: bool,
     /// Results of this search whose listings were not fetched yet.
     pub rest: Vec<String>,
+    /// More listings of this search are on their way.
+    pub loading: bool,
+    /// Asking prices in divine the estimate rests on, cheapest first.
+    pub prices: Vec<f64>,
+    /// The search those prices came from, whatever it was ordered by.
+    asked: Value,
+    /// The first search for the item, before anything was changed by hand.
+    start: Value,
+    /// The question on show, and when the site was asked it.
+    shown: Option<Value>,
+    pub seen: u64,
 }
 
 fn round(v: f64) -> f64 {
@@ -246,7 +257,12 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
         Preset::Hizli => {}
         Preset::Birebir => (o.en_az, o.taban) = (None, true),
         Preset::Genis => o.en_az = (chosen > 1).then(|| (chosen * 2).div_ceil(3)),
-        Preset::Taban => (o.en_az, o.taban) = (None, true),
+        Preset::Taban => {
+            (o.en_az, o.taban) = (None, true);
+            if item.rarity != Rarity::Unique && kind_of(item).category.is_some() {
+                o.rarity = "nonunique".into();
+            }
+        }
     }
     o.onayar = preset;
     (rows, o)
@@ -270,8 +286,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     let k = kind_of(item);
     let modded = item.priced_by_mods();
     let mut out = Vec::new();
-    // The site compares equipment as if it had 20% quality.
-    let quality = 1.2 / (1.0 + item.number("Quality").unwrap_or(0.0).min(20.0) / 100.0);
+    let quality = quality(item);
 
     if k.weapon {
         if let Some([phys, ele, chaos]) = item.dps() {
@@ -328,21 +343,9 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     }
 
     // Sums the way players compare gear: one line for all resistances, one for life.
-    let (mut res, mut res_lines, mut life, mut life_lines) = (0.0, 0, 0.0, 0);
-    for m in item.mods.iter().filter(|m| m.kind != "rune") {
-        let (t, v) = data::template(&m.text);
-        let v = v.first().copied().unwrap_or(0.0);
-        match t.as_str() {
-            "#% to fire resistance" | "#% to cold resistance" | "#% to lightning resistance" => (res, res_lines) = (res + v, res_lines + 1),
-            "#% to all elemental resistances" => (res, res_lines) = (res + 3.0 * v, res_lines + 1),
-            "# to maximum life" => (life, life_lines) = (life + v, life_lines + 1),
-            _ if t.starts_with("#% to fire and ") || t.starts_with("#% to cold and ") || t.starts_with("#% to lightning and ") => {
-                let elements = ["fire", "cold", "lightning"].iter().filter(|e| t.contains(*e)).count() as f64;
-                (res, res_lines) = (res + elements * v, res_lines + 1);
-            }
-            _ => {}
-        }
-    }
+    let (res, life) = sums(item.mods.iter().filter(|m| m.kind != "rune").map(|m| m.text.as_str()));
+    let (has_res, has_life) = (res.is_some(), life.is_some());
+    let (res, life) = (res.unwrap_or(0.0), life.unwrap_or(0.0));
     let sum = |id: &str, text: &str, v: f64| Row {
         id: format!("pseudo.{id}"),
         text: text.into(),
@@ -367,8 +370,8 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             continue;
         }
         let low = m.text.to_lowercase();
-        let summed = (res_lines > 0 && low.contains("resistance") && !low.contains("chaos") && !low.contains("maximum") && !low.contains("minion") && !low.contains("penetrat"))
-            || (life_lines > 0 && data::template(&low).0 == "# to maximum life");
+        let summed = (has_res && low.contains("resistance") && !low.contains("chaos") && !low.contains("maximum") && !low.contains("minion") && !low.contains("penetrat"))
+            || (has_life && data::template(&low).0 == "# to maximum life");
         let weak_tier = m.tier.as_deref().and_then(|t| t[1..].parse::<u32>().ok()).is_some_and(|t| t > 5);
         let on = modded
             && !matches!(m.kind.as_str(), "rune" | "implicit" | "enchant" | "augmented")
@@ -456,23 +459,18 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
             None => json!([{ "type": "and", "filters": stats }]),
         };
     }
-    let rarity = match item.rarity {
-        _ if o.onayar == Preset::Taban && item.rarity != Rarity::Unique && kind_of(item).category.is_some() => Some("nonunique"),
-        Rarity::Unique => Some("unique"),
-        Rarity::Rare => Some("rare"),
-        Rarity::Magic => Some("magic"),
-        Rarity::Normal => Some("normal"),
-        _ => None,
-    };
-    if let Some(r) = rarity {
-        groups[0].1["rarity"] = json!({ "option": r });
+    if !o.rarity.is_empty() {
+        groups[0].1["rarity"] = json!({ "option": o.rarity });
     }
-    if item.rarity == Rarity::Unique && !item.name.is_empty() {
+    if named(item, o) {
         q["name"] = json!(item.name);
-        q["type"] = json!(item.base);
+        if o.taban {
+            q["type"] = json!(item.base);
+        }
     } else {
         match kind_of(item).category.filter(|_| !o.taban) {
             Some(c) => groups[0].1["category"] = json!({ "option": c }),
+            // Without a kind the site knows, the base is all there is to go by.
             None => q["type"] = json!(item.base),
         }
     }
@@ -485,13 +483,67 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
         _ => {}
     }
     let mut filters = json!({ "trade_filters": { "filters": { "collapse": { "option": "true" } } } });
+    for (name, v) in [("price", &o.fiyat), ("indexed", &o.sure)] {
+        if !v.is_empty() {
+            filters["trade_filters"]["filters"][name] = json!({ "option": v });
+        }
+    }
     for (name, g) in groups {
         if g.as_object().is_some_and(|o| !o.is_empty()) {
             filters[name] = json!({ "filters": g });
         }
     }
     q["filters"] = filters;
-    json!({ "query": q, "sort": { "price": "asc" } })
+    let sort = site_order(rows, o).map_or(json!({ "price": "asc" }), |key| json!({ key: "desc" }));
+    json!({ "query": q, "sort": sort })
+}
+
+/// The site's name for the wanted order; `None` for the price, and for lines it is not known to order
+/// by: those come cheapest first and are put in order here.
+fn site_order(rows: &[Row], o: &Options) -> Option<String> {
+    match &o.sira {
+        Sort::Fiyat => None,
+        Sort::Yeni => Some("indexed".into()),
+        Sort::Seviye => Some("ilvl".into()),
+        Sort::Mod(id) => {
+            rows.iter().find(|r| r.on && r.id == *id)?;
+            match id.strip_prefix("alan:").and_then(|p| p.split_once('/')) {
+                Some(("equipment_filters" | "type_filters", name)) => Some(name.into()),
+                Some(_) => None,
+                None => (!id.starts_with("pseudo.")).then(|| format!("stat.{id}")),
+            }
+        }
+    }
+}
+
+/// Whether the search asks for this very unique.
+fn named(item: &Item, o: &Options) -> bool {
+    o.isim && item.rarity == Rarity::Unique && !item.name.is_empty() && matches!(o.rarity.as_str(), "unique" | "")
+}
+
+/// Sums of elemental resistance and maximum life; `None` when no line gives any.
+fn sums<'a>(mods: impl Iterator<Item = &'a str>) -> (Option<f64>, Option<f64>) {
+    let (mut res, mut life) = (None, None);
+    let add = |to: &mut Option<f64>, v: f64| *to = Some(to.unwrap_or(0.0) + v);
+    for m in mods {
+        let (t, v) = data::template(m);
+        let v = v.first().copied().unwrap_or(0.0);
+        match t.as_str() {
+            "#% to fire resistance" | "#% to cold resistance" | "#% to lightning resistance" => add(&mut res, v),
+            "#% to all elemental resistances" => add(&mut res, 3.0 * v),
+            "# to maximum life" => add(&mut life, v),
+            _ if t.starts_with("#% to fire and ") || t.starts_with("#% to cold and ") || t.starts_with("#% to lightning and ") => {
+                add(&mut res, v * ["fire", "cold", "lightning"].iter().filter(|e| t.contains(*e)).count() as f64);
+            }
+            _ => {}
+        }
+    }
+    (res, life)
+}
+
+/// How the site sees the numbers of equipment: as if it had 20% quality.
+fn quality(item: &Item) -> f64 {
+    1.2 / (1.0 + item.number("Quality").unwrap_or(0.0).min(20.0) / 100.0)
 }
 
 /// "2026-12-21T18:35:36Z" as unix time.
@@ -521,10 +573,117 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     })
 }
 
+/// Answers of the last minutes, so that going back to a filter costs no request.
+#[derive(Default)]
+pub struct Memory(Vec<(bool, Check)>);
+
+impl Memory {
+    const KEPT: u64 = 120;
+
+    /// Fills the check from an earlier answer to the same question. Asking again for what is already
+    /// on show means the player wants it fresh.
+    pub fn recall(&mut self, c: &mut Check, first: bool, now: u64) -> bool {
+        self.0.retain(|(_, k)| now.saturating_sub(k.seen) < Self::KEPT);
+        let question = Some(c.question());
+        if c.shown == question {
+            return false;
+        }
+        // A loosened answer changed its filters, which belong to that very item.
+        let fits = |(f, k): &&(bool, Check)| k.shown == question && if k.loosened { first && k.item == c.item } else { *f || !first };
+        let Some((_, k)) = self.0.iter().rev().find(fits).cloned() else { return false };
+        if k.loosened {
+            (c.rows, c.options) = (k.rows, k.options);
+        }
+        if first {
+            c.start = k.asked.clone();
+        }
+        (c.listings, c.rest, c.total, c.link, c.loosened) = (k.listings, k.rest, k.total, k.link, k.loosened);
+        (c.estimate, c.prices, c.asked, c.shown, c.seen) = (k.estimate, k.prices, k.asked, k.shown, k.seen);
+        (c.error, c.loading) = (None, false);
+        true
+    }
+
+    pub fn keep(&mut self, c: &Check, first: bool) {
+        if c.shown.is_some() {
+            self.0.retain(|(_, k)| k.shown != c.shown);
+            let excess = (self.0.len() + 1).saturating_sub(12);
+            self.0.drain(..excess);
+            self.0.push((first, c.clone()));
+        }
+    }
+
+    /// Takes over the listings fetched later.
+    pub fn grow(&mut self, c: &Check) {
+        if let Some((_, k)) = self.0.iter_mut().find(|(_, k)| k.link == c.link) {
+            (k.listings, k.rest) = (c.listings.clone(), c.rest.clone());
+        }
+    }
+}
+
+/// The listings that are not the user's own.
+fn theirs(got: &[Value], own: &str, market: &Market) -> Vec<Listing> {
+    got.iter().filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).filter_map(|l| listing(l, market)).collect()
+}
+
 impl Listing {
     /// What this listing has for a line of the search, to show next to its price.
-    pub fn value_of(&self, _row: &Row) -> Option<f64> {
-        None // departman: yazılım
+    /// `None` when it does not have it or the text leaves it open.
+    pub fn value_of(&self, row: &Row) -> Option<f64> {
+        if let Some((_, name)) = row.id.strip_prefix("alan:").and_then(|p| p.split_once('/')) {
+            return self.field(name);
+        }
+        if row.id.starts_with("pseudo.") {
+            let (res, life) = sums(self.mods.iter().map(|m| m.0.as_str()));
+            return match row.id.trim_start_matches("pseudo.") {
+                "pseudo_total_elemental_resistance" => res,
+                "pseudo_total_life" => life,
+                _ => None,
+            };
+        }
+        let mean = |v: &[f64]| (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64);
+        let (own, shown) = data::template(&row.text);
+        let own = own.trim_end_matches(" (local)").to_string();
+        // The site counts "19% reduced" as -19 where it knows the line as "increased".
+        let sign = match (row.value, mean(&shown)) {
+            (Some(a), Some(b)) if a * b < 0.0 => -1.0,
+            _ => 1.0,
+        };
+        let turned = if own.contains("reduced") { own.replace("reduced", "increased") } else { own.replace("increased", "reduced") };
+        let mut found = self.mods.iter().filter_map(|m| {
+            let (t, v) = data::template(&m.0);
+            let side = if t == own { sign } else if t == turned { -sign } else { return None };
+            Some(mean(&v)? * side)
+        });
+        // The same line twice, once as an implicit: which one was meant is not known here.
+        found.next().filter(|_| found.next().is_none())
+    }
+
+    /// A filter of the site that is not a modifier, measured the way `rows` does.
+    fn field(&self, name: &str) -> Option<f64> {
+        let i = Item { name: String::new(), base: String::new(), rarity: Rarity::Rare, stack: 1, item_level: self.ilvl, gem_level: None, identified: true, corrupted: self.corrupted, mods: vec![], props: self.props.clone(), class: String::new(), icon: String::new() };
+        let q = quality(&i);
+        let hurts = |pick: fn([f64; 3], f64) -> f64| i.dps().map(|d| pick(d, q)).filter(|v| *v > 0.0);
+        let v = match name {
+            "ilvl" => (self.ilvl > 0).then_some(self.ilvl as f64),
+            "es" => i.number("Energy Shield").map(|v| v * q),
+            "ev" => i.number("Evasion Rating").map(|v| v * q),
+            "ar" => i.number("Armour").map(|v| v * q),
+            "ward" => i.number("Runic Ward").map(|v| v * q),
+            "block" => i.number("Block chance").or(i.number("Block Chance")),
+            "spirit" => i.number("Spirit"),
+            "crit" => i.number("Critical Hit Chance"),
+            "aps" => i.number("Attacks per Second"),
+            "dps" => hurts(|[p, e, c], q| p * q + e + c),
+            "pdps" => hurts(|[p, _, _], q| p * q),
+            "edps" => hurts(|[_, e, _], _| e),
+            "map_iir" => i.number("Item Rarity"),
+            "map_packsize" => i.number("Pack Size"),
+            "map_rare_monsters" => i.number("Monster Rarity"),
+            "map_bonus" => i.number("Waystone Drop Chance"),
+            "gem_level" => i.number("Level"),
+            _ => None,
+        };
+        v.map(round)
     }
 }
 
@@ -553,11 +712,17 @@ impl Check {
             error: None,
             loosened: false,
             rest: vec![],
+            loading: false,
+            prices: vec![],
+            asked: Value::Null,
+            start: Value::Null,
+            shown: None,
+            seen: 0,
         }
     }
 
     /// A finished check with made-up listings.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub fn scene(item: Item, v: &Value) -> Check {
         let rows: Vec<Row> = serde_json::from_value(v["satirlar"].clone()).unwrap_or_default();
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
@@ -575,6 +740,7 @@ impl Check {
             mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
             whisper: text(&l["whisper"]),
         };
+        let listings: Vec<Listing> = v["ilanlar"].as_array().into_iter().flatten().map(listing).collect();
         Check {
             id: 1,
             at: unix_now(),
@@ -582,9 +748,10 @@ impl Check {
             first: rows.clone(),
             rows,
             past: serde_json::from_value(v["gecmis"].clone()).unwrap_or_default(),
-            market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99 }),
-            estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8 }),
-            listings: v["ilanlar"].as_array().into_iter().flatten().map(listing).collect(),
+            market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99, rough: false }),
+            estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8, rough: false }),
+            prices: listings.iter().filter_map(|l| l.divine).take(10).collect(),
+            listings,
             total: v["toplam"].as_u64().unwrap_or(0),
             link: Some("https://www.pathofexile.com/trade2/search/poe2".into()),
             warnings: serde_json::from_value(v["uyari"].clone()).unwrap_or_default(),
@@ -594,6 +761,11 @@ impl Check {
             error: v["hata"].as_str().map(Into::into),
             loosened: v["gevsek"].as_bool().unwrap_or(false),
             rest: vec![],
+            loading: false,
+            asked: Value::Null,
+            start: Value::Null,
+            shown: None,
+            seen: unix_now(),
             item,
         }
     }
@@ -605,7 +777,9 @@ impl Check {
 
     /// Runs the search. `loosen`: drop conditions until something is found.
     pub fn run(&mut self, net: &mut Net, market: &Market, league: &str, own: &str, loosen: bool) -> Result<()> {
-        self.loosened = false;
+        let question = self.question();
+        (self.loosened, self.loading, self.shown) = (false, false, None);
+        self.rest.clear();
         let mut found = net.search(league, &query(&self.item, &self.rows, &self.options))?;
         for step in 0..2 {
             let chosen = self.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
@@ -623,12 +797,78 @@ impl Check {
         self.total = total;
         self.link = (!id.is_empty()).then(|| format!("https://www.pathofexile.com/trade2/search/poe2/{}/{id}", crate::net::encode(league)));
         self.listings.clear();
-        for chunk in ids[..ids.len().min(20)].chunks(10) {
-            let got = net.fetch(&id, chunk)?;
-            self.listings.extend(got.iter().filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).filter_map(|l| listing(l, market)));
+        let (now, later) = ids.split_at(ids.len().min(20));
+        for chunk in now.chunks(10) {
+            self.listings.extend(theirs(&net.fetch(&id, chunk)?, own, market));
         }
-        self.estimate = price::trimmed_mean(self.listings.iter().take(10).filter_map(|l| l.divine).collect());
+        self.rest = later.to_vec();
+        let asked = query(&self.item, &self.rows, &self.options)["query"].take();
+        if loosen {
+            self.start = asked.clone();
+        }
+        self.judge(asked);
+        self.arrange();
+        (self.shown, self.seen) = (Some(question), unix_now());
         Ok(())
+    }
+
+    /// Takes the estimate from the listings just found. Listings ordered by anything but the price are
+    /// no sample of what it goes for, so then an earlier answer to the same search stays.
+    fn judge(&mut self, asked: Value) {
+        let cheapest_first = site_order(&self.rows, &self.options).is_none();
+        if !cheapest_first && !self.rest.is_empty() {
+            if self.asked != asked {
+                (self.prices, self.estimate, self.asked) = (vec![], None, Value::Null);
+            }
+            return;
+        }
+        let mut all: Vec<f64> = self.listings.iter().filter_map(|l| l.divine).collect();
+        if !cheapest_first {
+            all.sort_by(f64::total_cmp);
+        }
+        all.truncate(10);
+        self.estimate = price::trimmed_mean(all.clone());
+        (self.prices, self.asked) = (all, asked);
+    }
+
+    /// The next listings of the search made before; the estimate stays as it is.
+    pub fn more(&mut self, net: &mut Net, market: &Market, own: &str) -> Result<()> {
+        let id = self.link.as_deref().and_then(|l| l.rsplit('/').next()).unwrap_or("").to_string();
+        let next: Vec<String> = self.rest.iter().take(10).cloned().collect();
+        let got = net.fetch(&id, &next)?;
+        self.rest.drain(..next.len());
+        self.listings.extend(theirs(&got, own, market));
+        self.arrange();
+        Ok(())
+    }
+
+    /// Puts the listings in the wanted order where the site could not.
+    fn arrange(&mut self) {
+        let Sort::Mod(id) = &self.options.sira else { return };
+        if site_order(&self.rows, &self.options).is_some() {
+            return;
+        }
+        if let Some(row) = self.rows.iter().find(|r| r.id == *id) {
+            let of = |l: &Listing| l.value_of(row).unwrap_or(f64::NEG_INFINITY);
+            self.listings.sort_by(|a, b| of(b).total_cmp(&of(a)));
+        }
+    }
+
+    /// Span and trust of the estimate.
+    pub fn span(&self) -> Option<Span> {
+        span(self.prices.clone(), self.loosened)
+    }
+
+    /// Everything that decides what comes back.
+    fn question(&self) -> Value {
+        json!([query(&self.item, &self.rows, &self.options), format!("{:?}", self.options.sira)])
+    }
+
+    /// The price for the item itself, for its label in the stash: from listings, and from the search as
+    /// it was first made, since one narrowed or widened by hand is about something else.
+    pub fn verdict(&self) -> Option<Price> {
+        let own = self.asked == self.start && self.options.onayar != Preset::Taban;
+        self.best().filter(|b| own && self.estimate == Some(*b))
     }
 
     pub fn best(&self) -> Option<Price> {
@@ -742,6 +982,183 @@ mod tests {
         let q = &query(&w, &r, &options(&w, &r))["query"];
         assert_eq!(q["type"], "Waystone (Tier 15)");
         assert!(r.iter().any(|r| r.id == "alan:map_filters/map_iir" && r.value == Some(12.0)));
+    }
+
+    const BOOTS: &str = "Item Class: Boots\nRarity: Rare\nX Y\nFeathered Sandals\n--------\nEnergy Shield: 120 (augmented)\n--------\nItem Level: 80\n--------\n30% increased Movement Speed\n+90 to maximum Life\n+40% to Fire Resistance\n+35% to Cold Resistance\n";
+
+    fn sale(divine: f64, props: &[(&str, &str)], mods: &[&str]) -> Listing {
+        let mut l = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [{}] })).listings.remove(0);
+        l.divine = Some(divine);
+        l.ilvl = 81;
+        l.props = props.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect();
+        l.mods = mods.iter().map(|m| (m.to_string(), None)).collect();
+        l
+    }
+
+    #[test]
+    fn a_unique_is_searched_by_name_base_or_kind() {
+        let u = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let r = rows(&u, &stats());
+        let ask = |isim, taban, rarity: &str| query(&u, &r, &Options { isim, taban, rarity: rarity.into(), ..options(&u, &r) })["query"].take();
+        let kind = |q: &Value| q["filters"]["type_filters"]["filters"]["category"]["option"].as_str().map(str::to_string);
+        let q = ask(true, false, "unique");
+        assert_eq!((&q["name"], &q["type"], kind(&q)), (&json!("Andvarius"), &Value::Null, None));
+        let q = ask(false, true, "unique");
+        assert_eq!((&q["name"], &q["type"], kind(&q)), (&Value::Null, &json!("Gold Ring"), None));
+        assert_eq!(q["filters"]["type_filters"]["filters"]["rarity"]["option"], "unique");
+        let q = ask(false, false, "unique");
+        assert_eq!((&q["name"], &q["type"], kind(&q)), (&Value::Null, &Value::Null, Some("accessory.ring".into())));
+        // No rare item carries the name of a unique.
+        assert_eq!(ask(true, true, "rare")["name"], Value::Null);
+        assert_eq!(ask(true, true, "")["filters"]["type_filters"]["filters"]["rarity"], Value::Null);
+    }
+
+    #[test]
+    fn an_item_of_no_known_kind_is_searched_by_base() {
+        let i = parse_clipboard("Item Class: Something New\nRarity: Rare\nX Y\nOdd Thing\n--------\nItem Level: 80\n").unwrap();
+        let o = Options { taban: false, isim: false, ..options(&i, &[]) };
+        assert_eq!(query(&i, &[], &o)["query"]["type"], "Odd Thing");
+    }
+
+    #[test]
+    fn currency_age_and_order_reach_the_site() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let r = rows(&i, &stats());
+        let o = options(&i, &r);
+        let v = query(&i, &r, &o);
+        assert_eq!((&v["sort"], v["query"]["filters"]["trade_filters"]["filters"].as_object().unwrap().len()), (&json!({"price":"asc"}), 1));
+        let v = query(&i, &r, &Options { fiyat: "divine".into(), sure: "3days".into(), ..o.clone() });
+        let f = &v["query"]["filters"]["trade_filters"]["filters"];
+        assert_eq!((&f["price"]["option"], &f["indexed"]["option"]), (&json!("divine"), &json!("3days")));
+        let by = |sira| query(&i, &r, &Options { sira, ..o.clone() })["sort"].take();
+        assert_eq!((by(Sort::Yeni), by(Sort::Seviye)), (json!({"indexed":"desc"}), json!({"ilvl":"desc"})));
+        assert_eq!(by(Sort::Mod("explicit.ms".into())), json!({"stat.explicit.ms":"desc"}));
+        assert_eq!(by(Sort::Mod("alan:equipment_filters/es".into())), json!({"es":"desc"}));
+        // Not known to work there, not searched for, not on the item.
+        for id in ["pseudo.pseudo_total_life", "explicit.fire", "explicit.none"] {
+            assert_eq!(by(Sort::Mod(id.into())), json!({"price":"asc"}), "{id}");
+        }
+    }
+
+    #[test]
+    fn a_listing_knows_its_own_values() {
+        let row = |id: &str, text: &str, value: f64| Row { id: id.into(), text: text.into(), kind: String::new(), tier: None, roll: None, value: Some(value), min: None, max: None, on: true };
+        let l = sale(1.0, &[("Energy Shield", "100 (augmented)"), ("Quality", "+20%")], &["+77 to maximum Life", "+10% to Fire Resistance", "+5% to all Elemental Resistances", "Adds 10 to 20 Fire Damage", "15% reduced Attribute Requirements"]);
+        assert_eq!(l.value_of(&row("explicit.life", "+90 to maximum Life", 90.0)), Some(77.0));
+        assert_eq!(l.value_of(&row("explicit.add", "Adds 1 to 3 Fire Damage", 2.0)), Some(15.0));
+        assert_eq!(l.value_of(&row("explicit.cold", "+35% to Cold Resistance", 35.0)), None);
+        // The site counts "reduced" as less than nothing of "increased".
+        assert_eq!(l.value_of(&row("explicit.req", "20% reduced Attribute Requirements", -20.0)), Some(-15.0));
+        assert_eq!(l.value_of(&row("explicit.req", "20% increased Attribute Requirements", 20.0)), Some(-15.0));
+        assert_eq!(l.value_of(&row("pseudo.pseudo_total_elemental_resistance", "", 75.0)), Some(25.0));
+        assert_eq!(l.value_of(&row("pseudo.pseudo_total_life", "", 90.0)), Some(77.0));
+        assert_eq!(l.value_of(&row("alan:equipment_filters/es", "Energy Shield", 129.0)), Some(100.0));
+        assert_eq!(l.value_of(&row("alan:equipment_filters/ar", "Armour", 129.0)), None);
+        assert_eq!(l.value_of(&row("alan:type_filters/ilvl", "", 80.0)), Some(81.0));
+        let w = sale(1.0, &[("Physical Damage", "100-300"), ("Attacks per Second", "1.50"), ("Quality", "+20%")], &[]);
+        assert_eq!((w.value_of(&row("alan:equipment_filters/pdps", "", 1.0)), w.value_of(&row("alan:equipment_filters/edps", "", 1.0))), (Some(300.0), None));
+        // The same line twice: unclear which one is meant.
+        let twice = sale(1.0, &[], &["+10 to maximum Life", "+20 to maximum Life"]);
+        assert_eq!(twice.value_of(&row("explicit.life", "+90 to maximum Life", 90.0)), None);
+    }
+
+    #[test]
+    fn only_the_cheapest_listings_make_the_estimate() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+        c.rows = rows(&i, &stats());
+        c.options = options(&i, &c.rows);
+        c.listings = (1..=20).map(|n| sale(n as f64, &[], &[])).collect();
+        c.rest = vec!["a".into()];
+        c.judge(json!("one"));
+        let first = c.estimate.unwrap();
+        assert_eq!(c.prices.len(), 10);
+        // Ordered by item level the page shows dear ones: the answer to the same search stays.
+        c.options.sira = Sort::Seviye;
+        c.listings = vec![sale(500.0, &[], &[]), sale(900.0, &[], &[])];
+        c.judge(json!("one"));
+        assert_eq!(c.estimate.unwrap().divine, first.divine);
+        // To another search it is no answer.
+        c.judge(json!("two"));
+        assert!(c.estimate.is_none() && c.prices.is_empty());
+        // With every listing at hand the order does not matter.
+        c.rest.clear();
+        c.judge(json!("two"));
+        assert_eq!(c.prices, [500.0, 900.0]);
+    }
+
+    #[test]
+    fn lines_the_site_cannot_order_by_are_ordered_here() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+        c.rows = rows(&i, &stats());
+        c.options = Options { sira: Sort::Mod("pseudo.pseudo_total_life".into()), ..options(&i, &c.rows) };
+        c.listings = vec![sale(1.0, &[], &["+10 to maximum Life"]), sale(2.0, &[], &[]), sale(3.0, &[], &["+99 to maximum Life"])];
+        c.rest = vec!["a".into()];
+        c.judge(json!("one"));
+        c.arrange();
+        assert_eq!(c.prices, [1.0, 2.0, 3.0]);
+        assert_eq!(c.listings.iter().map(|l| l.divine.unwrap()).collect::<Vec<_>>(), [3.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_question_asked_before_is_answered_from_memory() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let fresh = || {
+            let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+            c.rows = rows(&i, &stats());
+            c.options = options(&i, &c.rows);
+            c
+        };
+        let mut c = fresh();
+        c.listings = vec![sale(4.0, &[], &[])];
+        c.link = Some("a".into());
+        (c.shown, c.seen) = (Some(c.question()), 1000);
+        let mut m = Memory::default();
+        m.keep(&c, true);
+        // Asked again as it stands: the player wants it fresh.
+        assert!(!m.recall(&mut c.clone(), false, 1010));
+        // Another question, and back.
+        let mut other = c.clone();
+        other.options.fiyat = "divine".into();
+        assert!(!m.recall(&mut other, false, 1010));
+        other.shown = Some(other.question());
+        other.listings.clear();
+        other.options.fiyat.clear();
+        assert!(m.recall(&mut other, false, 1010));
+        assert_eq!((other.listings.len(), other.seen), (1, 1000));
+        // The same item looked at anew.
+        assert!(m.recall(&mut fresh(), true, 1100));
+        assert!(!m.recall(&mut fresh(), true, 1120));
+        // Filters loosened for one item are not put on another.
+        c.loosened = true;
+        m.keep(&c, true);
+        assert!(m.recall(&mut fresh(), true, 1010));
+        let mut twin = fresh();
+        twin.item.item_level = 81;
+        assert!(!m.recall(&mut twin, true, 1010));
+    }
+
+    #[test]
+    fn only_the_first_search_prices_the_item_itself() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+        c.listings = (1..=6).map(|n| sale(n as f64, &[], &[])).collect();
+        c.start = json!("first");
+        c.judge(json!("first"));
+        assert_eq!(c.verdict(), c.estimate);
+        assert!(c.verdict().is_some());
+        c.judge(json!("changed by hand"));
+        assert!(c.estimate.is_some() && c.verdict().is_none());
+        c.judge(json!("first"));
+        c.options.onayar = Preset::Taban;
+        assert!(c.verdict().is_none());
+        // Too few listings against a price list: the panel goes by the list, and so does the label.
+        c.options.onayar = Preset::default();
+        c.listings.truncate(2);
+        c.judge(json!("first"));
+        c.market = Some(Price { divine: 9.0, samples: 40, rough: true });
+        assert!(c.verdict().is_none());
     }
 
     #[test]

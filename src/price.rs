@@ -25,6 +25,16 @@ pub struct Price {
     pub divine: f64,
     /// Listings behind the number; under 3 is shown as approximate.
     pub samples: u32,
+    /// Only a price list's word for a unique, whose rolls and sellers it does not know.
+    #[serde(default)]
+    pub rough: bool,
+}
+
+impl Price {
+    /// Whether to show it as approximate.
+    pub fn approx(&self) -> bool {
+        self.rough || self.samples < 3
+    }
 }
 
 /// A line of the market list.
@@ -197,13 +207,13 @@ impl Market {
             let best = all
                 .iter()
                 .max_by_key(|u| (u.base == item.base, u.corrupted == item.corrupted, u.listings))?;
-            return Some(Price { divine: best.divine, samples: best.listings });
+            return Some(Price { divine: best.divine, samples: best.listings, rough: true });
         }
         if matches!(item.rarity, Rarity::Rare | Rarity::Magic) {
             return None;
         }
         let divine = *self.by_name.get(&item.base.to_lowercase())?;
-        Some(Price { divine, samples: 99 })
+        Some(Price { divine, samples: 99, rough: false })
     }
 
     pub fn to_divine(&self, amount: f64, currency: &str) -> Option<f64> {
@@ -227,9 +237,9 @@ pub fn trimmed_mean(mut v: Vec<f64>) -> Option<Price> {
     let median = if v.len() % 2 == 1 { v[mid] } else { (v[mid - 1] + v[mid]) / 2.0 };
     v.retain(|x| *x >= median * 0.4 && *x <= median * 2.5);
     if v.is_empty() {
-        return Some(Price { divine: median, samples: 1 });
+        return Some(Price { divine: median, samples: 1, rough: false });
     }
-    Some(Price { divine: v.iter().sum::<f64>() / v.len() as f64, samples: v.len() as u32 })
+    Some(Price { divine: v.iter().sum::<f64>() / v.len() as f64, samples: v.len() as u32, rough: false })
 }
 
 /// The item's own mods as trade filters, each allowing a 10% lower roll.
@@ -377,6 +387,8 @@ mod tests {
         let u = "Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n";
         let clean = parse_clipboard(u).unwrap();
         assert_eq!(m.instant(&clean, Source::Karma).unwrap().divine, 1.0);
+        // However many listings the list counted, it is still only a guide.
+        assert!(m.instant(&clean, Source::Karma).unwrap().approx() && !m.instant(&ex, Source::Karma).unwrap().approx());
         assert!(m.instant(&clean, Source::Trade).is_none());
         let cor = parse_clipboard(&format!("{u}--------\nCorrupted\n")).unwrap();
         assert_eq!(m.instant(&cor, Source::Karma).unwrap().divine, 3.0);
