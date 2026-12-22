@@ -709,6 +709,12 @@ impl App {
         let Some(c) = &mut s.check else { return false };
         let fresh = c.rows == rows && c.options == options;
         crate::check::tidy(&rows, &mut options);
+        let order = Options { sira: c.options.sira.clone(), ters: c.options.ters, ..options.clone() };
+        if !fresh && c.rows == rows && c.options == order && c.at_hand(&options.sira, options.ters) {
+            c.sort_here(options.sira, options.ters);
+            s.version += 1;
+            return true;
+        }
         (c.rows, c.options, c.busy, c.error) = (rows, options, true, None);
         c.loading = false;
         s.job = Some(Job::Again(fresh));
@@ -1588,6 +1594,20 @@ mod tests {
         assert!(matches!(app.lock().job, Some(Job::Again(false))));
         assert_eq!(app.lock().check.as_ref().unwrap().options.en_az, Some(1));
         assert!(!app.check_more());
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn another_order_of_what_is_at_hand_needs_no_search() {
+        let app = test_app("sira");
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Normal\nIron Ring\n").unwrap();
+        let c = Check::scene(ring, &serde_json::json!({ "ilanlar": [{}] }));
+        let (rows, o) = (c.rows.clone(), c.options.clone());
+        app.lock().check = Some(c);
+        assert!(app.check_again(rows.clone(), Options { sira: crate::check::Sort::Yeni, ..o.clone() }));
+        assert!(app.lock().job.is_none());
+        assert!(app.check_again(rows, Options { sira: crate::check::Sort::Yeni, fiyat: "divine".into(), ..o }));
+        assert!(app.lock().job.is_some());
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 

@@ -595,8 +595,17 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
         }
     }
     q["filters"] = filters;
-    let sort = site_order(rows, o).map_or(json!({ "price": "asc" }), |key| json!({ key: "desc" }));
+    let sort = match site_order(rows, o) {
+        Some(key) => json!({ key: if o.ters { "asc" } else { "desc" } }),
+        None if o.sira == Sort::Fiyat && o.ters => json!({ "price": "desc" }),
+        None => cheapest(),
+    };
     json!({ "query": q, "sort": sort })
+}
+
+/// The site's word for cheapest first.
+fn cheapest() -> Value {
+    json!({ "price": "asc" })
 }
 
 /// The site's name for the wanted order; `None` for the price, and for lines it is not known to order
@@ -1076,15 +1085,13 @@ impl Check {
         self.listings.sort_by(|a, b| a.divine.unwrap_or(f64::INFINITY).total_cmp(&b.divine.unwrap_or(f64::INFINITY)));
         self.prices = fair(&self.listings);
         self.estimate = price::trimmed_mean(self.prices.clone());
-        if self.options.sira == Sort::Yeni {
-            self.listings.sort_by_key(|l| l.age.unwrap_or(u64::MAX));
-        }
+        self.sort();
     }
 
     /// Takes the estimate from the listings just found. Listings ordered by anything but the price are
     /// no sample of what it goes for, so then an earlier answer to the same search stays.
     fn judge(&mut self, asked: Value) {
-        let cheapest_first = site_order(&self.rows, &self.options).is_none();
+        let cheapest_first = query(&self.item, &self.rows, &self.options)["sort"] == cheapest();
         if !cheapest_first && !self.rest.is_empty() {
             if self.asked != asked {
                 (self.prices, self.estimate, self.asked) = (vec![], None, Value::Null);
@@ -1113,14 +1120,37 @@ impl Check {
 
     /// Puts the listings in the wanted order where the site could not.
     fn arrange(&mut self) {
-        let Sort::Mod(id) = &self.options.sira else { return };
-        if site_order(&self.rows, &self.options).is_some() {
-            return;
+        if self.options.sira != Sort::Fiyat && site_order(&self.rows, &self.options).is_none() {
+            self.sort();
         }
-        if let Some(row) = self.rows.iter().find(|r| r.id == *id) {
-            let of = |l: &Listing| l.value_of(row).unwrap_or(f64::NEG_INFINITY);
-            self.listings.sort_by(|a, b| of(b).total_cmp(&of(a)));
-        }
+    }
+
+    /// Orders the listings at hand; those that do not say what is asked come last.
+    fn sort(&mut self) {
+        let o = &self.options;
+        let row = match &o.sira {
+            Sort::Mod(id) => self.rows.iter().find(|r| r.id == *id),
+            _ => None,
+        };
+        let of = |l: &Listing| match &o.sira {
+            Sort::Fiyat => l.divine,
+            Sort::Yeni => l.age.map(|v| v as f64),
+            Sort::Seviye => Some(l.ilvl as f64),
+            Sort::Mod(_) => row.and_then(|r| l.value_of(r)),
+            Sort::Stok => l.stock.map(|v| v as f64),
+            Sort::EnAz => Some(l.lot as f64),
+        };
+        // Cheapest, newest and least first; of everything else the most.
+        let up = matches!(o.sira, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != o.ters;
+        let price = |l: &Listing| l.divine.unwrap_or(f64::INFINITY);
+        self.listings.sort_by(|a, b| {
+            let by = match (of(a), of(b)) {
+                (Some(a), Some(b)) if up => a.total_cmp(&b),
+                (Some(a), Some(b)) => b.total_cmp(&a),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            };
+            by.then(price(a).total_cmp(&price(b)))
+        });
     }
 
     /// For every listing, in their order, whether the estimate rests on it.
@@ -1128,14 +1158,35 @@ impl Check {
         vec![true; self.listings.len()]
     }
 
-    /// Whether the listings can be put in this order without asking the site.
-    /// [`App::check_again`](crate::app::App::check_again) uses it by itself when only the order changed.
-    pub fn sorts_here(&self, _s: &Sort) -> bool {
-        false
+    /// Whether a press on this heading needs no request: the first one sorts, the next turns it round.
+    /// [`App::check_again`](crate::app::App::check_again) sees to it by itself when only the order changed.
+    pub fn sorts_here(&self, s: &Sort) -> bool {
+        self.at_hand(s, self.options.sira == *s && !self.options.ters)
+    }
+
+    /// Whether the listings loaded so far can stand in this order: all there are, or the very ones the
+    /// site would give for it.
+    pub fn at_hand(&self, s: &Sort, ters: bool) -> bool {
+        let Some(shown) = self.shown.as_ref().filter(|_| !self.busy && self.error.is_none()) else { return false };
+        if self.rest.is_empty() || matches!(s, Sort::Stok | Sort::EnAz) {
+            return true;
+        }
+        let o = Options { sira: s.clone(), ters, ..self.options.clone() };
+        shown[0]["sort"] == cheapest() && query(&self.item, &self.rows, &o)["sort"] == cheapest()
     }
 
     pub fn sort_here(&mut self, s: Sort, ters: bool) {
         (self.options.sira, self.options.ters) = (s, ters);
+        self.sort();
+        // The answer on show is one to the new order now. What the site was asked stays, unless nothing
+        // is left to fetch: then every order is the same to it.
+        let now = self.question();
+        if let Some(shown) = &mut self.shown {
+            shown[1] = now[1].clone();
+            if self.rest.is_empty() && self.bulk.is_none() {
+                shown[0]["sort"] = now[0]["sort"].clone();
+            }
+        }
     }
 
     /// The note for a quick sale; none when it would be the same as [`Check::note`].
@@ -1160,7 +1211,7 @@ impl Check {
             Some(want) => bulk_query(want, &self.options),
             None => query(&self.item, &self.rows, &self.options),
         };
-        json!([q, format!("{:?}", self.options.sira)])
+        json!([q, format!("{:?} {}", self.options.sira, self.options.ters)])
     }
 
     /// The price for the item itself, for its label in the stash: from listings, and from the search as
@@ -1479,6 +1530,8 @@ mod tests {
         assert_eq!((by(Sort::Yeni), by(Sort::Seviye)), (json!({"indexed":"desc"}), json!({"ilvl":"desc"})));
         assert_eq!(by(Sort::Mod("explicit.ms".into())), json!({"stat.explicit.ms":"desc"}));
         assert_eq!(by(Sort::Mod("alan:equipment_filters/es".into())), json!({"es":"desc"}));
+        let turned = |sira| query(&i, &r, &Options { sira, ters: true, ..o.clone() })["sort"].take();
+        assert_eq!((turned(Sort::Yeni), turned(Sort::Fiyat), turned(Sort::Stok)), (json!({"indexed":"asc"}), json!({"price":"desc"}), json!({"price":"asc"})));
         // Not known to work there, not searched for, not on the item.
         for id in ["pseudo.pseudo_total_life", "explicit.fire", "explicit.none"] {
             assert_eq!(by(Sort::Mod(id.into())), json!({"price":"asc"}), "{id}");
@@ -1544,6 +1597,47 @@ mod tests {
         c.arrange();
         assert_eq!(c.prices, [1.0, 2.0, 3.0]);
         assert_eq!(c.listings.iter().map(|l| l.divine.unwrap()).collect::<Vec<_>>(), [3.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn listings_at_hand_are_sorted_without_the_site() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+        c.rows = rows(&i, &stats());
+        c.options = options(&i, &c.rows);
+        c.listings = vec![sale(1.0, &[], &["10% increased Movement Speed"]), sale(2.0, &[], &[]), sale(3.0, &[], &["30% increased Movement Speed"])];
+        for (n, l) in c.listings.iter_mut().enumerate() {
+            (l.ilvl, l.age, l.stock, l.lot) = ([70, 82, 75][n], Some([50, 90, 10][n]), Some([5, 1, 9][n]), [2, 1, 3][n]);
+        }
+        let speed = Sort::Mod("explicit.ms".into());
+        // Nothing was asked yet.
+        c.shown = None;
+        assert!(!c.sorts_here(&Sort::Yeni));
+        c.shown = Some(c.question());
+        let mut order = |s: &Sort, ters| {
+            assert!(c.at_hand(s, ters));
+            c.sort_here(s.clone(), ters);
+            assert_eq!(c.shown, Some(c.question()));
+            c.listings.iter().map(|l| l.divine.unwrap() as u32).collect::<Vec<_>>()
+        };
+        assert_eq!((order(&Sort::Yeni, false), order(&Sort::Yeni, true)), (vec![3, 1, 2], vec![2, 1, 3]));
+        assert_eq!((order(&Sort::Seviye, false), order(&Sort::Seviye, true)), (vec![2, 3, 1], vec![1, 3, 2]));
+        // One without the modifier is last either way.
+        assert_eq!((order(&speed, false), order(&speed, true)), (vec![3, 1, 2], vec![1, 3, 2]));
+        assert_eq!((order(&Sort::Stok, false), order(&Sort::EnAz, false)), (vec![3, 1, 2], vec![2, 1, 3]));
+        assert_eq!((order(&Sort::Fiyat, false), order(&Sort::Fiyat, true)), (vec![1, 2, 3], vec![3, 2, 1]));
+
+        // With more on the site only what it cannot order itself is sorted here.
+        c.options = options(&i, &c.rows);
+        c.rest = vec!["a".into()];
+        c.shown = Some(c.question());
+        assert_eq!([Sort::Yeni, Sort::Seviye, speed, Sort::Fiyat].map(|s| c.sorts_here(&s)), [false; 4]);
+        assert!(c.sorts_here(&Sort::Stok) && c.sorts_here(&Sort::EnAz) && c.at_hand(&Sort::Fiyat, false));
+        // The newest ones by stock are still not the cheapest.
+        c.options.sira = Sort::Yeni;
+        c.shown = Some(c.question());
+        c.sort_here(Sort::Stok, false);
+        assert!(!c.sorts_here(&Sort::Fiyat));
     }
 
     #[test]
