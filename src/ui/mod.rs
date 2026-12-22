@@ -657,7 +657,9 @@ impl Ui {
     }
 
     fn keys(&mut self, ctx: &Context) {
-        if self.find.open || self.settings.catching {
+        // What is typed during the introduction is meant for it.
+        let intro = self.view == View::Tree && intro::light(self) < 1.0;
+        if self.find.open || self.settings.catching || intro {
             return;
         }
         if ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::K)) {

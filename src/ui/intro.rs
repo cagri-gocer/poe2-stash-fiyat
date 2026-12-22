@@ -10,6 +10,8 @@ use egui::*;
 pub struct Intro {
     step: usize,
     account: String,
+    /// The account field has been given the keyboard once.
+    ready: bool,
 }
 
 const STEPS: usize = 4;
@@ -123,6 +125,9 @@ fn first(u: &mut Ui, ui: &mut egui::Ui) -> bool {
 fn second(u: &mut Ui, ui: &mut egui::Ui) -> bool {
     say(ui, t("Path of Exile hesabının adını yaz. Sonundaki # ile dört rakam da gerekli.", "Enter the name of your Path of Exile account, with the # and the four digits at its end."));
     let r = field(ui, &mut u.intro.account, t("Isim#1234", "Name#1234"), ui.available_width());
+    if !std::mem::replace(&mut u.intro.ready, true) {
+        r.request_focus();
+    }
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     if let Some(e) = &u.error {
         text(ui, e.clone(), SMALL, BAD);
