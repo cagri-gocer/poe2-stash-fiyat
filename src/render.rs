@@ -275,8 +275,8 @@ pub fn map_strip(map: Option<(&str, i64)>, (maps, secs): (usize, i64), exalted: 
 }
 
 /// The short answer to a price check.
-pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
-    let i = &c.item;
+/// What the item itself tells, before anyone was asked for a price.
+fn item_lines(i: &crate::item::Item) -> Vec<Line> {
     let mut out = vec![Line::new(i.label(), rarity_colour(i.rarity), 21.0)];
     if i.label() != i.base {
         out.push(Line::new(i.base.clone(), GREY, 15.0));
@@ -301,6 +301,20 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
         }
         out.push(l);
     }
+    out
+}
+
+/// The card from the key press until the price search takes over; `doing` is what the program is busy with.
+pub fn waiting_card(i: &crate::item::Item, doing: Option<&str>) -> Vec<Line> {
+    let mut out = item_lines(i);
+    out.push(Line::new(t("Fiyatına bakılacak…", "Price coming up…"), GREY, 18.0).ruled());
+    out.extend(doing.map(|d| Line::new(d, GREY, 15.0)));
+    out
+}
+
+pub fn check_card(c: &crate::check::Check, r: Rates, key: &str, doing: Option<&str>) -> Vec<Line> {
+    let i = &c.item;
+    let mut out = item_lines(i);
     // The warning is what decides whether to open a map, so it stands right under the name.
     let at = out.iter().position(|l| !l.left[0].0.is_empty() && l.size < 21.0).unwrap_or(out.len()).min(1 + usize::from(i.label() != i.base));
     if !c.warnings.is_empty() {
@@ -322,7 +336,10 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str) -> Vec<Line> {
                 out.push(Line::new(tf!("{} adet, tanesi {} ex", "{} pieces, {} ex each", i.stack, amount(p.divine * r.exalted)), GREY, 15.0));
             }
         }
-        None if c.busy => out.push(Line::new(t("Benzer ilanlar aranıyor…", "Looking for similar listings…"), GREY, 18.0).ruled()),
+        None if c.busy => {
+            out.push(Line::new(t("Benzer ilanlar aranıyor…", "Looking for similar listings…"), GREY, 18.0).ruled());
+            out.extend(doing.map(|d| Line::new(d, GREY, 15.0)));
+        }
         None => out.push(Line::new(c.error.clone().unwrap_or(t("Benzer ilan bulunamadı", "Nothing similar for sale").into()), RED, 16.0).ruled()),
     }
     let known: Vec<f64> = c.listings.iter().take(10).filter_map(|l| l.divine).collect();

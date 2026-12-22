@@ -68,7 +68,7 @@ pub struct State {
     /// Transient message; replaced by the tab summary once it expires.
     message: Option<(String, Instant)>,
     /// What the worker is doing, if anything notable.
-    activity: Option<String>,
+    pub activity: Option<String>,
     prices: HashMap<String, Outcome>,
     market: Option<Arc<Market>>,
     pub account: String,
@@ -236,6 +236,14 @@ impl State {
     pub fn tell(&mut self, msg: &str) {
         self.say(msg);
         self.toast = Some((vec![msg.into()], Instant::now() + Duration::from_secs(3)));
+    }
+
+    /// The item whose price check has not begun: the worker is still busy with something else.
+    pub fn waiting_item(&self) -> Option<&Item> {
+        match &self.job {
+            Some(Job::New(i, _)) => Some(i),
+            _ => None,
+        }
     }
 
     /// News that must not be missed: in the window and over the game.

@@ -274,18 +274,20 @@ fn run(quiet: bool) -> Result<()> {
         s.toast.take_if(|t| t.1 <= std::time::Instant::now());
         s.highlight.take_if(|h| h.until <= std::time::Instant::now());
         let content = match (&s.card, &s.toast, &s.check) {
-            (Some(at), _, Some(c)) if in_game => Some((Some(*at), c.id, c.busy, None)),
-            (_, Some((_, until)), _) if in_game => Some((None, 0, false, Some(*until))),
+            (Some(at), _, Some(c)) if in_game => Some((Some(*at), c.id, c.busy, None, s.activity.clone().filter(|_| c.busy))),
+            (Some(at), _, None) if in_game && s.waiting_item().is_some() => Some((Some(*at), 0, true, None, s.activity.clone())),
+            (_, Some((_, until)), _) if in_game => Some((None, 0, false, Some(*until), None)),
             _ => None,
         };
         if content != carded {
             let lines = match (&content, &s.check, &s.toast) {
-                (Some((Some(_), ..)), Some(c), _) => render::check_card(c, s.rates(), &s.prefs.tus_pencere),
+                (Some((Some(_), ..)), Some(c), _) => render::check_card(c, s.rates(), &s.prefs.tus_pencere, content.as_ref().and_then(|c| c.4.as_deref())),
+                (Some((Some(_), ..)), None, _) => s.waiting_item().map(|i| render::waiting_card(i, s.activity.as_deref())).unwrap_or_default(),
                 (Some((None, ..)), _, Some((t, _))) => toast_card(t),
                 _ => vec![],
             };
             match renderer.card(&lines, k).filter(|_| !lines.is_empty()) {
-                Some(pm) => card.show(&pm, place_card(&screen, &pm, content.and_then(|c| c.0), k), 1.0),
+                Some(pm) => card.show(&pm, place_card(&screen, &pm, content.as_ref().and_then(|c| c.0), k), 1.0),
                 None => card.hide(),
             }
             carded = content;
@@ -588,7 +590,7 @@ fn preview_card(file: &str, out: &str) -> Result<()> {
         println!("{} {:<8} {:>9} {:?} {}", if r.on { "x" } else { " " }, r.kind, r.min.unwrap_or(0.0), r.tier, r.text);
     }
     println!("{}", tf!("{} ilan, hata: {:?}, gevşetildi: {}", "{} listings, error: {:?}, loosened: {}", c.total, c.error, c.loosened));
-    Renderer::new()?.card(&render::check_card(c, s.rates(), "Ctrl+Shift+D"), 1.0).context(lang::t("çizilemedi", "could not be drawn"))?.save_png(out)?;
+    Renderer::new()?.card(&render::check_card(c, s.rates(), "Ctrl+Shift+D", None), 1.0).context(lang::t("çizilemedi", "could not be drawn"))?.save_png(out)?;
     Ok(())
 }
 
