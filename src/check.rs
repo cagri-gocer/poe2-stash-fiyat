@@ -313,6 +313,8 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
         r.min = least(r, if preset == Preset::Birebir { 0.0 } else { percent.clamp(0.0, 90.0) });
         match preset {
             Preset::Birebir if modded => r.on = !field && r.kind != "toplam" && !matches!(r.kind.as_str(), "rune" | "augmented"),
+            // What sets one copy of a unique apart from another is how its own modifiers rolled.
+            Preset::Birebir if item.rarity == Rarity::Unique => r.on = r.kind == "explicit" && r.value.is_some(),
             Preset::Taban => r.on = level,
             _ => {}
         }
@@ -321,7 +323,12 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
     let chosen = rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
     match preset {
         Preset::Hizli => {}
-        Preset::Birebir => (o.en_az, o.taban) = (None, true),
+        Preset::Birebir => {
+            (o.en_az, o.taban) = (None, true);
+            if item.corrupted {
+                o.corrupted = "evet".into();
+            }
+        }
         Preset::Genis => o.en_az = (chosen > 1).then(|| (chosen * 2).div_ceil(3)),
         Preset::Taban => {
             (o.en_az, o.taban) = (None, true);
@@ -1416,6 +1423,20 @@ mod tests {
         // No rare item carries the name of a unique.
         assert_eq!(ask(true, true, "rare")["name"], Value::Null);
         assert_eq!(ask(true, true, "")["filters"]["type_filters"]["filters"]["rarity"], Value::Null);
+    }
+
+    #[test]
+    fn an_exact_search_asks_for_the_rolls_of_a_unique() {
+        let text = "Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n--------\n+92 to maximum Life\nYou are Blessed\n--------\nCorrupted\n";
+        let u = parse_clipboard(text).unwrap();
+        let first = rows(&u, &stats());
+        let (r, o) = apply(&u, &first, Preset::Birebir, 10.0);
+        let on: Vec<_> = r.iter().filter(|r| r.on).map(|r| (r.id.as_str(), r.min)).collect();
+        assert_eq!(on, [("explicit.life", Some(92.0))]);
+        assert_eq!(query(&u, &r, &o)["query"]["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "true");
+        let (r, o) = apply(&u, &first, Preset::Hizli, 10.0);
+        assert!(r.iter().all(|r| !r.on) && o.corrupted.is_empty());
+        assert_eq!(query(&u, &r, &o)["query"]["stats"][0]["filters"], json!([]));
     }
 
     #[test]
