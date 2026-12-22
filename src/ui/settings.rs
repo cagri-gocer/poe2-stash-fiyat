@@ -306,7 +306,11 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
 
 /// Shortcuts chosen in more than one place; only one of them can work.
 fn doubles(p: &crate::config::Prefs) -> Vec<String> {
-    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki].into_iter().chain(p.makrolar.iter().map(|m| &m.tus)).chain(p.carklar.iter().map(|w| &w.tus));
+    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki, &p.kayit.tus]
+        .into_iter()
+        .chain(p.makrolar.iter().map(|m| &m.tus))
+        .chain(p.carklar.iter().map(|w| &w.tus))
+        .chain(p.ticaret.tuslar.values());
     let all: Vec<&String> = all.filter(|k| !k.is_empty()).collect();
     let mut out: Vec<String> = vec![];
     for (i, k) in all.iter().enumerate() {

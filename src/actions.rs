@@ -26,7 +26,7 @@ pub fn set_prefs(app: &App, change: impl FnOnce(&mut Prefs)) -> Done {
     let mut s = app.lock();
     let mut p = s.prefs.clone();
     change(&mut p);
-    let keys = [&p.tus_fiyat, &p.tus_pencere, &p.tus_wiki, &p.tus_bul].into_iter().chain(p.makrolar.iter().map(|m| &m.tus)).chain(p.carklar.iter().map(|c| &c.tus));
+    let keys = [&p.tus_fiyat, &p.tus_pencere, &p.tus_wiki, &p.tus_bul, &p.kayit.tus].into_iter().chain(p.makrolar.iter().map(|m| &m.tus)).chain(p.carklar.iter().map(|c| &c.tus));
     for k in keys.filter(|k| !k.is_empty()) {
         crate::window::parse_key(k).map_err(|e| format!("{e}. Örnek: F5, Ctrl+D, Shift+F2"))?;
     }

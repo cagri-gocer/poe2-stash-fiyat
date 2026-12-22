@@ -164,6 +164,12 @@ impl Trial {
                 std::thread::spawn(move || app.worker());
                 self.ui.app.list_tabs();
             }
+            // The recorder: without a game it waits, and shows the clips in its folder.
+            "kayit" => {
+                let app = self.ui.app.clone();
+                std::thread::spawn(move || crate::replay::run(&app));
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
             "gunluk" => {
                 let app = self.ui.app.clone();
                 std::thread::spawn(move || app.watch_log());

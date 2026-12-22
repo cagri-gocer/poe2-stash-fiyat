@@ -22,6 +22,7 @@ mod net;
 mod prepare;
 mod price;
 mod render;
+mod replay;
 mod report;
 mod sound;
 mod search;
@@ -58,6 +59,10 @@ fn main() {
         ["veri", folder] => prepare::run(folder, "data/oyun.json"),
         #[cfg(debug_assertions)]
         ["dene", script] => Config::load().and_then(|c| ui::trial::run(Arc::new(App::new(c)), script)),
+        #[cfg(debug_assertions)]
+        ["kayitdene", secs] => Config::load().and_then(|c| replay::probe::run(Arc::new(App::new(c)), secs.parse()?)),
+        #[cfg(debug_assertions)]
+        ["kayitbak", file, at, out] => replay::probe::look(file, at, out),
         ["kart", file, out] => preview_card(file, out),
         _ => {
             println!(
@@ -95,6 +100,7 @@ const WIKI_KEY: usize = 102;
 const FIND_KEY: usize = 103;
 /// The wheels, in the order of the settings; fewer than fifty.
 const WHEEL_KEYS: usize = 150;
+const REPLAY_KEY: usize = 104;
 const MACRO_KEYS: usize = 200;
 /// One for each of `deals::Step::ALL`.
 const OFFER_KEYS: usize = 1000;
@@ -219,6 +225,11 @@ fn run(quiet: bool) -> Result<()> {
                 if let (Some(w), Some((_, key)), false) = (wheel, registered.iter().find(|r| r.0 == id), wheel_open) {
                     wheels.open(&app, &w, *key, &screen);
                     overlay.pace(TICK_FAST);
+                }
+            }
+            Event::Hotkey(REPLAY_KEY) => {
+                if let Err(e) = app.keep_clip(replay::Why::Tus) {
+                    app.lock().tell(&e);
                 }
             }
             Event::Hotkey(id) if id >= MACRO_KEYS => {
@@ -364,6 +375,11 @@ fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool
             }
         }
     }
+    if let (true, Ok(k)) = (in_game && p.kayit.acik, window::parse_key(&p.kayit.tus)) {
+        if !out.iter().any(|(_, o, _)| *o == k) {
+            out.push((REPLAY_KEY, k, p.kayit.tus.clone()));
+        }
+    }
     if focused && p.kisayollar {
         for (i, (name, k)) in fixed.iter().enumerate() {
             if !out.iter().any(|(_, o, _)| o == k) {
@@ -448,6 +464,8 @@ fn start(cfg: Config) -> Arc<App> {
     std::thread::spawn(move || worker.worker());
     let watcher = app.clone();
     std::thread::spawn(move || watcher.watch_log());
+    let recorder = app.clone();
+    std::thread::spawn(move || replay::run(&recorder));
     app.first_look();
     if app.lock().prefs.guncelleme {
         update::look();

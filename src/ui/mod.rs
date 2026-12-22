@@ -194,6 +194,7 @@ pub struct Ui {
     last_check: Option<u64>,
     /// Version of the notes last shown.
     pins: u64,
+    replay_seen: u64,
     pub home: home::Page,
     pub find: find::Find,
     pub stash: stash::Page,
@@ -234,6 +235,7 @@ impl Ui {
             market,
             pins: 0,
             last_check: d.check.as_ref().map(|c| c.id),
+            replay_seen: 0,
             d,
             app,
             kept,
@@ -380,6 +382,12 @@ impl Ui {
         let market = self.app.lock().market();
         if market.as_ref().map(Arc::as_ptr) != self.market.as_ref().map(Arc::as_ptr) {
             (self.market, self.audit_asked) = (market, None);
+            changed = true;
+        }
+        // The recorder counts every second; only these pages show it.
+        let v = self.app.replay.version();
+        if v != self.replay_seen && matches!(self.view, View::Tree | View::Clips) {
+            self.replay_seen = v;
             changed = true;
         }
         let old = self.audit_asked.is_none_or(|t| t.elapsed() > AUDIT_EVERY);

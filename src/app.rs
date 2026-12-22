@@ -12,6 +12,7 @@ use crate::net::Net;
 use crate::price::{self, Market, Price};
 use crate::render::{amount, Label, Rates};
 use crate::search::{self, Ask, Desk, Found, Hit, Search};
+use crate::replay::{self, Recorder};
 use crate::stash;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -161,6 +162,7 @@ pub struct App {
     state: Mutex<State>,
     pub log: Mutex<Tracker>,
     pub ledger: Mutex<Ledger>,
+    pub replay: Recorder,
     wake: Condvar,
 }
 
@@ -514,6 +516,7 @@ impl App {
             }),
             log: Mutex::new(Tracker::default()),
             ledger: Mutex::new(Ledger::load(cfg.cache("defter.json"))),
+            replay: Recorder::default(),
             wake: Condvar::new(),
             cfg,
         };
@@ -697,11 +700,18 @@ impl App {
             }
             if let Some(t) = &mut tail {
                 let mut log = self.log();
-                match t.read(&mut log) {
+                let died = log.died;
+                let news = t.read(&mut log);
+                let died = log.died > died;
+                match news {
                     Ok(new) => {
                         let offer = log.trades.last().filter(|_| new).cloned();
                         let (came, made) = (std::mem::take(&mut log.arrived), std::mem::take(&mut log.accepted));
                         drop(log);
+                        if died && self.lock().prefs.kayit.olum {
+                            // Not possible while recording is off, and nobody asked for it then.
+                            let _ = self.keep_clip(replay::Why::Olum);
+                        }
                         for m in made {
                             crate::actions::book(self, &m);
                         }
@@ -717,6 +727,12 @@ impl App {
             }
             std::thread::sleep(Duration::from_millis(if tail.is_some() { 400 } else { 5000 }));
         }
+    }
+
+    /// Keeps the last seconds of the game as a clip.
+    pub fn keep_clip(&self, why: replay::Why) -> std::result::Result<(), String> {
+        let map = self.log().zone.as_ref().map_or(String::new(), |z| z.name.clone());
+        self.replay.keep(why, map, crate::window::local_time())
     }
 
     /// A new offer: sound, card over the game and the player's own Discord.

@@ -279,6 +279,8 @@ pub struct Prefs {
     pub oturum_afk: bool,
     /// A summary of the session once the game is closed.
     pub oturum_ozet: bool,
+    /// The replay recorder.
+    pub kayit: crate::replay::Settings,
     /// Last known place of the game's log.
     pub gunluk: Option<String>,
 }
@@ -313,6 +315,7 @@ impl Prefs {
             carklar: wheels(),
             oturum_afk: true,
             oturum_ozet: true,
+            kayit: Default::default(),
             gunluk: None,
         };
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());

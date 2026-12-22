@@ -322,7 +322,7 @@ pub fn game_open() -> bool {
     game_window().is_some()
 }
 
-fn game_window() -> Option<HWND> {
+pub fn game_window() -> Option<HWND> {
     let h = unsafe { FindWindowW(w!("POEWindowClass"), title()) };
     (!h.is_null()).then_some(h)
 }

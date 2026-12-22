@@ -93,6 +93,8 @@ pub struct Tracker {
     /// Whispers that are not trade offers, newest last: time, player, text.
     pub whispers: VecDeque<(i64, String, String)>,
     pub now: i64,
+    /// Deaths of our own characters since the start, wherever they happened.
+    pub died: u64,
     current: Option<usize>,
     entered: i64,
     /// The map left standing while the player is away.
@@ -279,6 +281,7 @@ impl Tracker {
         let mut changed = true;
         if let Some(p) = text.strip_suffix(" has been slain.") {
             let own = self.characters.is_empty() || self.characters.contains_key(p);
+            self.died += u64::from(own && !self.others.contains(p));
             if let Some(r) = self.current.filter(|_| own).and_then(|i| self.runs.get_mut(i)) {
                 r.deaths += 1;
             }
@@ -529,5 +532,16 @@ mod tests {
         let t = |id: u64, at: i64, done: bool| Trade { id, at, done, ..parse_offer("Hi, I would like to buy your X in Standard").unwrap() };
         let all = [t(1, 10, false), t(2, 40, true), t(3, 30, false), t(4, 30, false)];
         assert_eq!(order(&all).iter().map(|t| t.id).collect::<Vec<_>>(), [4, 3, 1, 2]);
+    }
+
+    #[test]
+    fn own_deaths_count_anywhere() {
+        let mut t = Tracker::default();
+        feed(&mut t, "10:00:00", ": Ben (Duelist) is now level 80");
+        feed(&mut t, "10:00:01", ": Dost has joined the area.");
+        feed(&mut t, "10:00:02", ": Dost has been slain.");
+        assert_eq!(t.died, 0);
+        feed(&mut t, "10:00:03", ": Ben has been slain.");
+        assert_eq!((t.died, t.runs.len()), (1, 0));
     }
 }
