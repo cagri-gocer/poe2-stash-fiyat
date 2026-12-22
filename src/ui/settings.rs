@@ -230,7 +230,7 @@ fn window(u: &mut Ui, ui: &mut egui::Ui) {
     row(ui, |ui| {
         say(ui, t("Hesap", "Account"));
         let mut name = u.settings.account.clone().unwrap_or(d.account.clone());
-        let f = field(ui, &mut name, "Isim#1234", 200.0);
+        let f = field(ui, &mut name, t("Isim#1234", "Name#1234"), 200.0);
         let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if f.changed() {
             u.settings.account = Some(name.clone());

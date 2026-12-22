@@ -1,4 +1,4 @@
-# Programı derler ve dağıtılacak zip'i yapar. / Builds the program and the zip to hand out.
+﻿# Programı derler ve dağıtılacak zip'i yapar. / Builds the program and the zip to hand out.
 $ErrorActionPreference = 'Stop'
 Set-Location $PSScriptRoot
 cargo build --release --locked
@@ -10,7 +10,10 @@ New-Item -ItemType Directory $folder | Out-Null
 try {
     # Yalnızca bu dosyalar girer: ayarların ve önbelleğin asla. / Never your settings or cache.
     Copy-Item (Join-Path $target 'release/stash-fiyat.exe'), 'paket/BENI-OKU.txt', 'paket/READ-ME.txt', 'paket/LISANSLAR.txt' $folder
-    Compress-Archive $folder 'StashFiyat.zip' -Force
+    # Windows'un kendi tar'ı: eski PowerShell'in zip'inde klasör ayracı yanlış. / Old PowerShell writes wrong separators.
+    if (Test-Path 'StashFiyat.zip') { Remove-Item 'StashFiyat.zip' }
+    & "$env:SystemRoot\System32\tar.exe" -a -cf 'StashFiyat.zip' -C $room 'StashFiyat'
+    if ($LASTEXITCODE -ne 0) { throw 'Zip yapılamadı / Zip failed' }
 } finally {
     Remove-Item $room -Recurse
 }

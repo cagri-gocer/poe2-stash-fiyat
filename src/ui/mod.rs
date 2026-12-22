@@ -585,7 +585,7 @@ impl Ui {
                     to_find = search(ui, w);
                 });
             });
-            muted(ui, meta);
+            muted(ui, meta.clone()).on_hover_text(meta);
         } else {
             let full = ui.available_rect_before_wrap();
             ui.horizontal(|ui| {
@@ -598,7 +598,7 @@ impl Ui {
                 let mut right = ui.new_child(UiBuilder::new().max_rect(right).layout(Layout::right_to_left(Align::Center)));
                 right.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
                 to_settings = settings(&mut right);
-                muted(&mut right, meta);
+                muted(&mut right, meta.clone()).on_hover_text(meta);
             });
         }
         if to_home {

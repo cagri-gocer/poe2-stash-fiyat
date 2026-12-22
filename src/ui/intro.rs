@@ -122,7 +122,7 @@ fn first(u: &mut Ui, ui: &mut egui::Ui) -> bool {
 
 fn second(u: &mut Ui, ui: &mut egui::Ui) -> bool {
     say(ui, t("Path of Exile hesabının adını yaz. Sonundaki # ile dört rakam da gerekli.", "Enter the name of your Path of Exile account, with the # and the four digits at its end."));
-    let r = field(ui, &mut u.intro.account, "Isim#1234", ui.available_width());
+    let r = field(ui, &mut u.intro.account, t("Isim#1234", "Name#1234"), ui.available_width());
     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     if let Some(e) = &u.error {
         text(ui, e.clone(), SMALL, BAD);
@@ -152,7 +152,7 @@ fn third(u: &mut Ui, ui: &mut egui::Ui) {
     ui.add_space(2.0);
     muted(ui, t("Oyunun üstünde duracak paneller:", "Panels to keep over the game:"));
     chips(ui, |ui| {
-        for q in hud::all() {
+        for q in hud::all().into_iter().filter(|q| !q.after()) {
             let mut on = hud::place(&*q).on;
             if check(ui, &mut on, &q.title()).changed() {
                 hud::change(&*q, |x| x.on = on);
