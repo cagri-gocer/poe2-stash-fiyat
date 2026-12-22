@@ -75,15 +75,15 @@ pub fn trust(c: &Check) -> (&'static str, Color32) {
         return (t("poe.ninja kuru", "poe.ninja rate"), INK2);
     }
     match c.span().map(|s| s.trust) {
-        Some(Trust::High) => (t("tahmin: güvenilir", "estimate: reliable"), GOOD),
-        Some(Trust::Some) => (t("tahmin: orta", "estimate: fair"), MOLTEN),
-        Some(Trust::Low) => (t("tahmin: zayıf", "estimate: weak"), AMBER),
+        Some(Trust::High) => (t("güven: yüksek", "confidence: high"), GOOD),
+        Some(Trust::Some) => (t("güven: orta", "confidence: medium"), MOLTEN),
+        Some(Trust::Low) => (t("güven: düşük", "confidence: low"), AMBER),
         None if c.market.is_some() => (t("piyasa fiyatı", "market price"), INK2),
         None => ("", INK2),
     }
 }
 
-/// "Çoğu 30–61 ex · çabuk satmak için 24 ex"
+/// "Çoğu 30–61 ex · çabuk satış 24 ex"; for what is sold by the piece who asks it, and that it is for one.
 pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let s = c.span()?;
     let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
@@ -91,15 +91,14 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let about = |v: f64| if v >= 10.0 { whole(v) } else { num(v) };
     let between = |a: String, b: String| if a == b { a } else { format!("{a}–{b}") };
     let (low, high) = (s.low * k, s.high * k);
-    let most = if low >= 1.0 || !stackable(c) {
+    let most = if !stackable(c) && c.item.stack <= 1 {
         tf!("Çoğu {} {unit}", "Most {} {unit}", between(about(low), about(high)))
+    } else if low >= 1.0 {
+        tf!("Satıcıların çoğu {} {unit} istiyor (tanesi)", "Most sellers ask {} {unit} each", between(about(low), about(high)))
     } else {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
-        tf!("Çoğunda 1 {unit}'e {} tane", "Most give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
+        tf!("Satıcıların çoğu 1 {unit}'e {} tane veriyor", "Most sellers give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
     };
-    if c.by_market() {
-        return Some(if low >= 1.0 { tf!("Satıcılar {} {unit} istiyor", "Sellers ask {} {unit}", between(about(low), about(high))) } else { tf!("Satıcılarda: {most}", "Sellers: {most}") });
-    }
     Some(match c.quick() {
         Some((v, _)) => {
             let (d, ex) = (v >= 1.0 || exalted <= 0.0, v * exalted);
@@ -127,10 +126,27 @@ pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: crate::render::Rates, fresh
     tip(r, &[n.text.clone(), t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note").into()]);
 }
 
+/// How many listings there are, how many came and how many of them the estimate rests on.
+pub fn basis(c: &Check) -> String {
+    let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
+    let n = c.listings.len();
+    let came = if n as u64 >= c.total { tf!("{n} ilan", "{n} listings") } else { tf!("{total} ilandan {n} tanesi geldi", "{n} of {total} listings") };
+    if !estimated(c) {
+        return came;
+    }
+    tf!("{came}, tahmin {} ilana dayanıyor", "{came}, estimate based on {}", c.counted().iter().filter(|x| **x).count())
+}
+
+/// Whether the price shown was worked out from the listings.
+pub fn estimated(c: &Check) -> bool {
+    c.estimate.is_some() && c.best() == c.estimate && !c.by_market()
+}
+
 /// What was found, in one paragraph.
 fn found(c: &Check, d: &Live) -> String {
     let mut out = vec![];
-    if let Some(m) = c.market {
+    // Where it is the price itself, the dial says so.
+    if let Some(m) = c.market.filter(|_| !c.by_market()) {
         out.push(tf!("Piyasa (poe.ninja): {}", "Market (poe.ninja): {}", single(c, m.divine, d.exalted)));
     }
     if c.listings.is_empty() {
@@ -138,9 +154,7 @@ fn found(c: &Check, d: &Live) -> String {
             out.push(t("Benzer ilan bulunamadı. Geniş aramayı dene ya da aşağıdan bazı satırları kapat.", "Nothing similar for sale. Try the broad search or switch off some lines below.").into());
         }
     } else {
-        let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
-        let n = c.listings.len();
-        out.push(if c.by_market() { tf!("{total} ilan", "{total} listings") } else { tf!("{total} ilanın en ucuz {n} tanesine göre", "From the cheapest {n} of {total} listings") });
+        out.push(basis(c));
     }
     if c.loosened {
         out.push(t("Birebir benzeri az olduğu için daha gevşek arandı", "Few exact matches, so it searched more loosely").into());
@@ -1048,11 +1062,11 @@ mod tests {
         };
         let l = |v: f64| serde_json::json!({ "amount": 1, "currency": "exalted", "divine": v });
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.1), l(0.1), l(0.12), l(0.13)], "toplam": 4, "tahmin": 0.11 }));
-        assert!(range(&c, 300.0).unwrap().starts_with("Çoğu 30–"), "{:?}", range(&c, 300.0));
+        assert!(range(&c, 300.0).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0));
         // Below one the pieces are counted, never the coin split.
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.001), l(0.001), l(0.0011), l(0.0012)], "toplam": 4, "tahmin": 0.001 }));
         let line = range(&c, 300.0).unwrap();
-        assert!(line.starts_with("Çoğunda 1 ex'e ") && !line.contains("0,"), "{line}");
+        assert!(line.starts_with("Satıcıların çoğu 1 ex'e ") && !line.contains("0,"), "{line}");
         assert!(range(&bakis(serde_json::json!({})), 300.0).is_none());
         assert_eq!((single(&c, 0.001, 300.0).as_str(), apiece_line(0.01, 300.0).as_str()), ("10 tanesi 3 ex", "tanesi 3 ex"));
     }

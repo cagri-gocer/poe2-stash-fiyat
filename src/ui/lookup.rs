@@ -24,6 +24,8 @@ pub struct Lookup {
     open: Option<usize>,
     /// How many listings there were when more were last asked for.
     more: usize,
+    /// Whether the listings the estimate does not rest on are dimmed.
+    why: bool,
 }
 
 type Search = (Vec<Row>, Options);
@@ -185,7 +187,9 @@ impl hud::Panel for Lookup {
         "arama"
     }
     fn title(&self) -> String {
-        t("Fiyat ve ilanlar", "Price and listings").into()
+        let league = self.app.as_ref().map_or(String::new(), |a| a.lock().league.clone());
+        let title = t("Fiyat ve ilanlar", "Price and listings");
+        if league.is_empty() { title.into() } else { format!("{title} · {league}") }
     }
     fn first(&self) -> hud::Place {
         // Between the stash and the inventory, covering neither.
@@ -222,7 +226,7 @@ impl hud::Panel for Lookup {
         };
         if self.draft.as_ref().is_none_or(|x| x.id != c.id) {
             self.adding.clear();
-            (self.open, self.more, self.draft) = (None, 0, Some(Draft::new(&c)));
+            (self.open, self.more, self.why, self.draft) = (None, 0, false, Some(Draft::new(&c)));
         }
         let Some(x) = &mut self.draft else { return };
         if x.from.0 != c.rows || x.from.1 != c.options {
@@ -232,7 +236,7 @@ impl hud::Panel for Lookup {
         let fresh = c.answers(&x.rows, &x.options);
         head(ui, &c, x, rates, fresh);
         if small {
-            state(ui, &c, doing);
+            state(ui, &c, doing, None);
             return;
         }
         let mut search = presets(ui, w, &c, x);
@@ -249,7 +253,7 @@ impl hud::Panel for Lookup {
                 x.take_back();
                 search = true;
             }
-            ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, &c, doing));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, &c, doing, Some(&mut self.why)));
         }
         if let Some(x) = &mut self.draft {
             search |= columns_head(ui, &c, x);
@@ -364,7 +368,7 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
         title(ui, pos2(left, at.top() + 5.0), first, i.label(), ink);
         // What one piece costs, here and on the market.
         let own = match c.best() {
-            Some(b) if i.stack > 1 => tf!("{} tane, {}", "{} pieces, {}", i.stack, page::apiece_line(b.divine, r.exalted)),
+            Some(b) if i.stack > 1 => page::apiece_line(b.divine, r.exalted),
             _ if named => i.base.clone(),
             _ => String::new(),
         };
@@ -492,9 +496,17 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let edge = at.right() - 14.0;
     let top = at.top() + if at.height() > 70.0 { 5.0 } else { 1.0 };
     let big = p.layout_no_wrap(big, display(26.0), dim(MOLTEN));
-    let one = edge - big.size().x;
+    let mut one = edge - big.size().x;
     p.galley(pos2(one, top), big, dim(MOLTEN));
-    let (word, ink) = if fresh { page::trust(c) } else { (t("önceki arama", "previous search"), AMBER) };
+    if stack > 1 && sum.is_some() {
+        // The number is for all of them.
+        one = p.text(pos2(one - 8.0, top + 12.0), Align2::RIGHT_TOP, tf!("{} tanesi", "{} for", whole(stack as f64)), body(13.5), dim(INK2)).left();
+    }
+    let (word, ink) = match (fresh, best) {
+        (true, _) => page::trust(c),
+        (_, Some(_)) => (t("önceki arama", "previous search"), AMBER),
+        _ => ("", INK2),
+    };
     let word = p.text(pos2(edge, top + 30.0), Align2::RIGHT_TOP, word, body(12.5), ink);
     // The same sum in the next smaller coin.
     let other = sum.and_then(|v| sums(v, r.exalted, r.chaos).into_iter().nth(1)).unwrap_or_default();
@@ -692,6 +704,7 @@ impl Lookup {
         }
         let picked = picked(&c.rows);
         let cols = Columns::new(all.left(), all.width(), picked.len(), c.bulk.is_some());
+        let counted = if self.why { c.counted() } else { vec![] };
         let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -700,7 +713,13 @@ impl Lookup {
                 ui.set_opacity(0.45);
             }
             for (n, l) in c.listings.iter().enumerate() {
-                if listing(ui, n, l, r, self.open == Some(n), &cols, &picked) {
+                let pressed = ui.scope(|ui| {
+                    if counted.get(n) == Some(&false) {
+                        ui.multiply_opacity(0.4);
+                    }
+                    listing(ui, n, l, r, self.open == Some(n), &cols, &picked)
+                });
+                if pressed.inner {
                     self.open = if self.open == Some(n) { None } else { Some(n) };
                 }
                 if self.open == Some(n) {
@@ -930,20 +949,24 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
     enter
 }
 
-/// What the site answered, in one line.
-fn state(ui: &mut Ui, c: &Check, doing: Option<String>) {
+/// What the site answered, in one line. Pressing it dims what the estimate leaves out and says why.
+fn state(ui: &mut Ui, c: &Check, doing: Option<String>, why: Option<&mut bool>) {
     if c.busy {
         text(ui, doing.unwrap_or(t("İlanlar aranıyor…", "Searching the listings…").into()), 13.0, MOLTEN);
     } else if let Some(e) = &c.error {
         ui.add(Label::new(RichText::new(e).font(body(13.0)).color(BAD)).truncate()).on_hover_text(e);
     } else if !c.listings.is_empty() {
-        let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
         let more = if c.loosened { t(" · birebiri az, daha gevşek arandı", " · few exact ones, searched more loosely") } else { "" };
         // An answer from memory says so.
         let age = crate::app::unix_now().saturating_sub(c.seen);
         let age = if age >= 60 { format!(" · {}", old(Some(age))) } else { String::new() };
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
-        muted(ui, tf!("{total} ilandan {} tanesi{age}{more}", "{} of {total} listings{age}{more}", c.listings.len()));
+        let line = format!("{}{age}{more}", page::basis(c));
+        let Some(why) = why.filter(|_| page::estimated(c) && c.counted().contains(&false)) else { return drop(muted(ui, line)) };
+        let line = if *why { t("Soluklar sayılmadı: yalnız en ucuzlara bakılır, çok aykırı fiyatlar atılır", "Dimmed ones do not count: only the cheapest do, without prices far off").into() } else { line };
+        if link(ui, &line).on_hover_text(t("Tahmin hangi ilanlardan çıktı", "Which listings the estimate comes from")).clicked() {
+            *why = !*why;
+        }
     } else if c.link.is_some() {
         muted(ui, t("0 ilan", "0 listings"));
     }
