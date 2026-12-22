@@ -22,6 +22,8 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 | ![Trade](docs/img/ticaret.png) | ![Maps](docs/img/harita.png) |
 | ![Market](docs/img/piyasa.png) | ![Loot filter](docs/img/filtre.png) |
 
+<p align="center"><img src="docs/img/panel.png" alt="The price and listings panel over the game" width="900"></p>
+
 <p align="center"><img src="docs/img/teklif.png" alt="Offers over the game" height="330"> &nbsp; <img src="docs/img/cark.png" alt="Command wheel" height="330"></p>
 
 ## Installation

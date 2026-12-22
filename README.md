@@ -22,6 +22,8 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 | ![Ticaret](docs/resim/ticaret.png) | ![Haritalar](docs/resim/harita.png) |
 | ![Piyasa](docs/resim/piyasa.png) | ![Loot filtresi](docs/resim/filtre.png) |
 
+<p align="center"><img src="docs/resim/panel.png" alt="Oyunun üstünde açılan fiyat ve ilan paneli" width="900"></p>
+
 <p align="center"><img src="docs/resim/teklif.png" alt="Oyundaki teklif paneli" height="330"> &nbsp; <img src="docs/resim/cark.png" alt="Komut çarkı" height="330"></p>
 
 ## Kurulum
