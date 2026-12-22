@@ -1253,6 +1253,7 @@ impl Check {
 
     /// Whether a press on this heading needs no request: the first one sorts, the next turns it round.
     /// [`App::check_again`](crate::app::App::check_again) sees to it by itself when only the order changed.
+    #[cfg(test)]
     pub fn sorts_here(&self, s: &Sort) -> bool {
         self.at_hand(s, self.options.sira == *s && !self.options.ters)
     }

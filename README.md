@@ -11,10 +11,10 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 ## Ne işine yarar?
 
-- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Modları seçip en az/en çok değerlerini değiştirerek oradan yeniden ararsın.
+- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Modları seçip en az/en çok değerlerini değiştirerek oradan yeniden ararsın. Currency alırken kaç tane istediğini yaz, en ucuz satıcıları işaretlesin.
 - **Stash'in kaç divine, öğren:** public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar.
 - **Satışları kolaylaştır:** gelen teklif oyunun üstünde bir kart olur; davet et, trade aç, teşekkür et.
-- **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler.
+- **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler, stash'inin saatte kaç divine arttığı.
 
 | | |
 |---|---|
@@ -60,9 +60,13 @@ Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya
 | `F2` / `F3` / `F4` / `Ctrl+F2` basılı | Komut, stash araması, not ve sayfa çarkları |
 | `Ctrl+K` (pencerede) | Her şeyde ara; `2 div + 300 ex` gibi hesap da yapar |
 
+Son üç dakikada baktığın eşyalar panelin altında pahalıdan ucuza sıralanır.
+
 Hepsi **Ayarlar**'dan değişir ya da kapatılır. Yalnızca oyun öndeyken çalışırlar.
 
 ## Sayfalar
+
+İlk açılışta menüde yalnızca sık kullanılanlar görünür; Hikâye, Loot filtresi, Modlar, Kayıtlar ve Notlar **Daha fazla**'nın altındadır.
 
 | Sayfa | İçinde ne var |
 |---|---|
@@ -79,6 +83,8 @@ Hepsi **Ayarlar**'dan değişir ya da kapatılır. Yalnızca oyun öndeyken çal
 | **Modlar** | Bir eşyaya gelebilen modlar ve tier'ları |
 | **Hikâye** | Perde perde yol, kalıcı ödüller, perde sürelerin |
 | **Notlar** | Notlar ve resimler; oyunun üstüne iğnelenir |
+
+Fiyatlar en yeni ligden gelir; başka ligde oynuyorsan **Ayarlar › Lig ve fiyat araması**'ndan seç.
 
 Program Türkçe ve İngilizce'dir; Windows'un dilini kendisi seçer, **Ayarlar › Dil ve boyut**'tan değişir.
 

@@ -107,12 +107,12 @@ impl Market {
     }
 
     fn add_exchange(&mut self, v: &Value, cat: &'static str) {
-        let rates = &v["core"]["rates"];
-        // Rates are per one unit of the primary currency.
-        if v["core"]["primary"] == "divine" {
-            self.exalted_per_divine = rates["exalted"].as_f64().unwrap_or(self.exalted_per_divine);
-            self.chaos_per_divine = rates["chaos"].as_f64().unwrap_or(self.chaos_per_divine);
-        }
+        let Some(unit) = unit(v) else { return };
+        // How many of a currency one divine buys; rates are per one unit of the primary one.
+        let core = &v["core"];
+        let per = |id: &str| if core["primary"] == id { Some(1.0 / unit) } else { core["rates"][id].as_f64().map(|r| r / unit) };
+        self.exalted_per_divine = per("exalted").unwrap_or(self.exalted_per_divine);
+        self.chaos_per_divine = per("chaos").unwrap_or(self.chaos_per_divine);
         let images: HashMap<&str, &str> =
             v["items"].as_array().into_iter().flatten().filter_map(|i| Some((i["id"].as_str()?, i["image"].as_str()?))).collect();
         let names: HashMap<&str, &str> = v["items"]
@@ -122,7 +122,7 @@ impl Market {
             .filter_map(|i| Some((i["id"].as_str()?, i["name"].as_str()?)))
             .collect();
         for l in v["lines"].as_array().into_iter().flatten() {
-            let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64()) else { continue };
+            let (Some(id), Some(val)) = (l["id"].as_str(), l["primaryValue"].as_f64().map(|v| v * unit)) else { continue };
             self.by_id.insert(id.into(), val);
             if let Some(n) = names.get(id) {
                 self.by_name.insert(n.to_lowercase(), val);
@@ -134,7 +134,7 @@ impl Market {
                     divine: val,
                     change: l["sparkline"]["totalChange"].as_f64(),
                     spark: spark(l),
-                    volume: l["volumePrimaryValue"].as_f64().unwrap_or(0.0),
+                    volume: l["volumePrimaryValue"].as_f64().unwrap_or(0.0) * unit,
                     base: None,
                 });
             }
@@ -142,8 +142,9 @@ impl Market {
     }
 
     fn add_uniques(&mut self, v: &Value, cat: &'static str) {
+        let Some(unit) = unit(v) else { return };
         for l in v["lines"].as_array().into_iter().flatten() {
-            let (Some(name), Some(val)) = (l["name"].as_str(), l["primaryValue"].as_f64()) else { continue };
+            let (Some(name), Some(val)) = (l["name"].as_str(), l["primaryValue"].as_f64().map(|v| v * unit)) else { continue };
             self.entries.push(Entry {
                 id: l["id"].as_i64().map_or_else(|| l["detailsId"].as_str().unwrap_or(name).into(), |i| i.to_string()),
                 name: if l["corrupted"] == true { format!("{name} (corrupted)") } else { name.into() },
@@ -224,6 +225,15 @@ impl Market {
 
     pub fn to_divine(&self, amount: f64, currency: &str) -> Option<f64> {
         self.by_id.get(currency).map(|v| v * amount)
+    }
+}
+
+/// What the currency a list counts in is worth in divine: a league with few divines, such as Standard
+/// or one just begun, is counted in exalted. `None` when the list does not say.
+fn unit(list: &Value) -> Option<f64> {
+    match list["core"]["primary"].as_str() {
+        None | Some("divine") => Some(1.0),
+        Some(_) => list["core"]["rates"]["divine"].as_f64().filter(|r| *r > 0.0),
     }
 }
 
@@ -397,6 +407,24 @@ mod tests {
             {"name":"Andvarius","baseType":"Gold Ring","primaryValue":1.0,"listingCount":50,"corrupted":false},
             {"name":"Andvarius","baseType":"Gold Ring","primaryValue":3.0,"listingCount":4,"corrupted":true}]}), "UniqueAccessories");
         m
+    }
+
+    #[test]
+    fn a_league_counted_in_exalted() {
+        let mut m = Market::default();
+        m.add_exchange(&json!({"core":{"primary":"exalted","rates":{"divine":0.04,"chaos":0.4}},
+            "items":[{"id":"exalted","name":"Exalted Orb"},{"id":"divine","name":"Divine Orb"}],
+            "lines":[{"id":"exalted","primaryValue":1.0},{"id":"divine","primaryValue":25.0,"volumePrimaryValue":50.0}]}), "Currency");
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+        near(m.exalted_per_divine, 25.0);
+        near(m.chaos_per_divine, 10.0);
+        near(m.to_divine(1.0, "divine").unwrap(), 1.0);
+        near(m.to_divine(50.0, "exalted").unwrap(), 2.0);
+        near(m.entries[1].volume, 2.0);
+        // Nothing traded yet: no rate, and no made-up prices.
+        let mut m = Market::default();
+        m.add_exchange(&json!({"core":{"primary":"exalted","rates":{}},"lines":[{"id":"exalted","primaryValue":1.0}]}), "Currency");
+        assert!(m.exalted_per_divine == 0.0 && m.to_divine(1.0, "exalted").is_none());
     }
 
     #[test]

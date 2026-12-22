@@ -1075,7 +1075,10 @@ impl App {
                 Err(e) => {
                     eprintln!("Başlatılamadı, 30 sn sonra yeniden denenecek: {e:#}");
                     self.update(|s| s.activity = Some(tf!("henüz başlayamadı, kendisi yeniden deniyor: {e}", "could not start yet, trying again by itself: {e}")));
-                    std::thread::sleep(Duration::from_secs(30));
+                    // Another league may well have prices, so its choice ends the wait.
+                    let guard = self.lock();
+                    let lig = guard.prefs.lig.clone();
+                    drop(self.wake.wait_timeout_while(guard, Duration::from_secs(30), |s| s.prefs.lig == lig));
                 }
             }
         };
@@ -1121,8 +1124,8 @@ pub struct Worker<'a> {
     loaded: Instant,
     memory: crate::check::Memory,
     bulk: crate::check::Bulk,
-    /// The market of another league could not be read; when to try again.
-    again: Option<Instant>,
+    /// A league whose market could not be read, and when to try again.
+    again: Option<(String, Instant)>,
 }
 
 impl<'a> Worker<'a> {
@@ -1133,6 +1136,8 @@ impl<'a> Worker<'a> {
             Ok(v) => v["result"].as_array().into_iter().flatten().filter(|l| l["realm"] == "poe2").filter_map(|l| Some(l["id"].as_str()?.to_string())).collect(),
             Err(_) => vec![],
         };
+        // Shown even if the market of the chosen one cannot be read, so that another can be chosen.
+        app.update(|s| s.leagues = leagues.clone());
         let chosen = app.lock().prefs.lig.clone();
         let league = match (league_of(&chosen, &app.cfg.lig, &leagues), list) {
             (Some(l), _) => l,
@@ -1160,7 +1165,6 @@ impl<'a> Worker<'a> {
             std::fs::write(file, serde_json::to_vec(&past)?)?;
         }
         app.update(|s| {
-            s.leagues = leagues;
             // The program was closed in another one, or that one is over.
             if !disk.league.is_empty() && disk.league != league {
                 app.leave(s, league.clone());
@@ -1200,7 +1204,7 @@ impl<'a> Worker<'a> {
             }
             (s.league != self.league || s.market.is_none()).then(|| s.league.clone())?
         };
-        if let Some(left) = self.again.map(|t| t.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {
+        if let Some(left) = self.again.as_ref().filter(|a| a.0 == next).map(|a| a.1.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {
             return Some(left);
         }
         match Market::load(&self.net, &next) {
@@ -1210,7 +1214,7 @@ impl<'a> Worker<'a> {
             }
             Err(e) => {
                 eprintln!("{next}: {e:#}");
-                self.again = Some(Instant::now() + Duration::from_secs(30));
+                self.again = Some((next.clone(), Instant::now() + Duration::from_secs(30)));
                 self.set_activity(Some(tf!("{next} fiyatları okunamadı, 30 sn sonra yeniden denenecek: {e}", "prices of {next} could not be read, trying again in 30 s: {e}")));
                 Some(Duration::from_secs(1))
             }

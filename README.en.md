@@ -11,10 +11,10 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 ## What does it do for you?
 
-- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Pick modifiers, change their min/max and search again right there.
+- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Pick modifiers, change their min/max and search again right there. When buying currency, type how many you want and it marks the cheapest sellers.
 - **See how many divines your stash is worth:** it counts your public tabs and writes the prices over the items in the game.
 - **Sell with less typing:** an incoming offer becomes a card over the game; invite, open trade, say thanks.
-- **Keep track of your maps:** maps per hour, average time, deaths.
+- **Keep track of your maps:** maps per hour, average time, deaths, and how many divines an hour your stash grew.
 
 | | |
 |---|---|
@@ -60,9 +60,13 @@ Two game settings are needed: the game language must be **English**, and the dis
 | Hold `F2` / `F3` / `F4` / `Ctrl+F2` | Wheels for commands, stash searches, notes and pages |
 | `Ctrl+K` (in the window) | Search everything; also does sums such as `2 div + 300 ex` |
 
+Items you looked at in the last three minutes are listed at the bottom of the panel, dearest first.
+
 All of them can be changed or turned off in **Settings**. They work only while the game is in front.
 
 ## Pages
+
+At first the menu shows only the pages used often; Campaign, Loot filter, Mods, Replays and Notes are under **More**.
 
 | Page | What is in it |
 |---|---|
@@ -79,6 +83,8 @@ All of them can be changed or turned off in **Settings**. They work only while t
 | **Mods** | The mods an item can have, with their tiers |
 | **Campaign** | The way act by act, permanent rewards, your act times |
 | **Notes** | Notes and pictures that can be pinned over the game |
+
+Prices come from the newest league; if you play in another one, choose it under **Settings › League and price search**.
 
 The program speaks Turkish and English. It follows Windows at first; change it under **Settings › Language and size**.
 
