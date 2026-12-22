@@ -56,7 +56,13 @@ pub struct Options {
     pub sure: String,
     #[serde(default)]
     pub sira: Sort,
+    /// Currency to pay stackables with, one of [`PAY`]; "" is any of them.
+    #[serde(default)]
+    pub odeme: String,
 }
+
+/// What stackables are paid with, as the trade site names them.
+pub const PAY: [&str; 3] = ["exalted", "divine", "chaos"];
 
 fn yes() -> bool {
     true
@@ -133,9 +139,17 @@ pub struct FilterNote {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listing {
+    /// Asked for one trade: for [`Listing::lot`] pieces.
     pub amount: f64,
     pub currency: String,
+    /// For one piece, in divine.
     pub divine: Option<f64>,
+    /// For one piece, in `currency`.
+    pub unit: f64,
+    /// Pieces of one trade, the least that can be bought; 1 for anything that does not stack.
+    pub lot: u32,
+    /// Pieces the seller has; only known for stackables.
+    pub stock: Option<u32>,
     pub seller: String,
     pub online: bool,
     /// Instant buyout, no whisper needed.
@@ -157,6 +171,9 @@ pub struct Check {
     pub rows: Vec<Row>,
     /// The rows as first chosen, which the presets start from.
     pub first: Vec<Row>,
+    /// The site's name for a stackable: its listings come from the exchange, where only
+    /// `odeme`, `durum` and `sira` matter.
+    pub bulk: Option<String>,
     pub options: Options,
     /// Earlier answers for the same item: unix time and divine.
     pub past: Vec<(u64, f64)>,
@@ -415,6 +432,7 @@ pub fn options(item: &Item, rows: &[Row]) -> Options {
         fiyat: String::new(),
         sure: String::new(),
         sira: Sort::Fiyat,
+        odeme: String::new(),
     }
 }
 
@@ -559,6 +577,9 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     let it = item::parse_api(&l["item"]);
     Some(Listing {
         amount,
+        unit: amount,
+        lot: 1,
+        stock: None,
         currency: currency.into(),
         divine: market.to_divine(amount, currency),
         seller: x["account"]["name"].as_str().unwrap_or("").into(),
@@ -698,6 +719,7 @@ impl Check {
             item,
             rows,
             first,
+            bulk: None,
             options,
             past: vec![],
             market,
@@ -728,6 +750,9 @@ impl Check {
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let listing = |l: &Value| Listing {
             amount: l["amount"].as_f64().unwrap_or(1.0),
+            unit: l["amount"].as_f64().unwrap_or(1.0) / l["lot"].as_f64().unwrap_or(1.0),
+            lot: l["lot"].as_u64().unwrap_or(1) as u32,
+            stock: l["stock"].as_u64().map(|v| v as u32),
             currency: text(&l["currency"]),
             divine: l["divine"].as_f64(),
             seller: text(&l["seller"]),
@@ -765,6 +790,7 @@ impl Check {
             asked: Value::Null,
             start: Value::Null,
             shown: None,
+            bulk: v["takas"].as_str().map(str::to_string),
             seen: unix_now(),
             item,
         }
