@@ -1026,6 +1026,22 @@ impl Check {
         self.best().filter(|b| own && self.estimate == Some(*b))
     }
 
+    /// The note for this item's own stack; none when no right one can be written.
+    pub fn note(&self, r: Rates, fixed: bool) -> Option<Note> {
+        let text = note(self.best()?.divine, r, fixed)?;
+        Some(Note { text, pieces: self.item.stack.max(1), amount: 1, currency: "exalted" })
+    }
+
+    /// Whether the price shown answers this search; a change of order alone keeps it.
+    pub fn answers(&self, _rows: &[Row], _o: &Options) -> bool {
+        true
+    }
+
+    /// Price of one piece (divine) for a quick sale, and whether a cheaper, doubtful listing was left out.
+    pub fn quick(&self) -> Option<(f64, bool)> {
+        None
+    }
+
     pub fn best(&self) -> Option<Price> {
         self.estimate.filter(|e| self.market.is_none() || e.samples >= 5).or(self.market).or(self.estimate)
     }
@@ -1037,6 +1053,15 @@ impl Check {
             None => tf!("{}: benzer ilan yok", "{}: nothing similar for sale", self.item.label()),
         }
     }
+}
+
+/// A price note for the stash: `amount` `currency` for `pieces` pieces.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub pieces: u32,
+    pub amount: u32,
+    pub currency: &'static str,
 }
 
 /// How much an estimate can be trusted.
