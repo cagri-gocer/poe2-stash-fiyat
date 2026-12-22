@@ -33,7 +33,7 @@ pub fn look() {
         return;
     }
     std::thread::spawn(|| {
-        let agent = ureq::AgentBuilder::new().user_agent("stash-fiyat").timeout(Duration::from_secs(15)).build();
+        let agent = crate::net::builder().user_agent("stash-fiyat").timeout(Duration::from_secs(15)).build();
         let answer = agent.get(LATEST).call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok());
         let tag = answer.as_ref().and_then(|v| v["tag_name"].as_str()).unwrap_or("");
         let sane = tag.len() < 20 && tag.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));

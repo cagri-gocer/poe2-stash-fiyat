@@ -148,7 +148,7 @@ fn load(key: &str, cache: &std::path::Path, online: bool) -> Option<RgbaImage> {
         if !online {
             return None;
         }
-        let r = ureq::get(key).timeout(std::time::Duration::from_secs(20)).call().ok()?;
+        let r = crate::net::builder().build().get(key).timeout(std::time::Duration::from_secs(20)).call().ok()?;
         let mut b = vec![];
         r.into_reader().take(4 << 20).read_to_end(&mut b).ok()?;
         image::guess_format(&b).ok()?;

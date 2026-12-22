@@ -24,6 +24,7 @@ mod price;
 mod render;
 mod report;
 mod sound;
+mod search;
 mod stash;
 mod ui;
 mod update;

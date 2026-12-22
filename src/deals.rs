@@ -248,7 +248,7 @@ pub fn post(address: &str, text: &str) -> Result<(), String> {
         println!("discord: {text}");
         return Ok(());
     }
-    let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).redirects(0).build();
+    let agent = crate::net::builder().timeout(std::time::Duration::from_secs(10)).redirects(0).build();
     // Nobody can be called by name through an offer's text.
     let body = serde_json::json!({ "content": text, "allowed_mentions": { "parse": [] } });
     // The address is a secret, so it never shows up in a message.

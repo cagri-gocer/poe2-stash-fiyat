@@ -1,5 +1,6 @@
 //! HTTP + trade sitesinin X-Rate-Limit başlıklarına uyan sınırlayıcı.
 
+use crate::lang::t;
 use anyhow::{anyhow, bail, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -23,6 +24,11 @@ const BURST: (usize, u64) = (8, 10);
 const QUIET: (usize, u64) = (12, 10 * 60);
 /// Requests of a burst that pricing leaves to price checks and to reading the stash.
 const BURST_SPARE: usize = 5;
+/// The store of requests measured above, a little on the safe side, and its refill per second.
+const STORE: f64 = 25.0;
+const REFILL: f64 = 1.6 / 60.0;
+/// An empty store is full again after this many seconds.
+const MEMORY: u64 = (STORE / REFILL) as u64 + 1;
 
 struct Rule {
     max: usize,
@@ -120,6 +126,24 @@ impl Policy {
     }
 }
 
+static PROXY: std::sync::OnceLock<ureq::Proxy> = std::sync::OnceLock::new();
+
+/// Sends everything through the user's proxy; set once at the start.
+pub fn use_proxy(address: &str) {
+    if let Some(p) = (!address.is_empty()).then(|| ureq::Proxy::new(address).ok()).flatten() {
+        let _ = PROXY.set(p);
+    }
+}
+
+/// Every connection of the program starts here.
+pub fn builder() -> ureq::AgentBuilder {
+    let b = ureq::AgentBuilder::new();
+    match PROXY.get() {
+        Some(p) => b.proxy(p.clone()),
+        None => b,
+    }
+}
+
 pub struct Net {
     agent: ureq::Agent,
     search: Policy,
@@ -128,7 +152,7 @@ pub struct Net {
     site: Policy,
     /// Where `site` is kept, since closing the program does not make the site forget.
     memory: Option<PathBuf>,
-    /// Times of the requests within the last `QUIET` period.
+    /// Times of the requests within the last `MEMORY` seconds.
     recent: VecDeque<Instant>,
 }
 
@@ -148,7 +172,7 @@ struct Memory {
 impl Net {
     pub fn new() -> Net {
         Net {
-            agent: ureq::AgentBuilder::new().user_agent(UA).timeout(Duration::from_secs(30)).build(),
+            agent: builder().user_agent(UA).timeout(Duration::from_secs(30)).build(),
             search: Policy::new(5, 10),
             fetch: Policy::new(12, 4),
             site: Policy::new(BURST.0, BURST.1),
@@ -187,7 +211,7 @@ impl Net {
         let now = Instant::now();
         self.recent.push_back(now);
         let since = |t: &Instant| now.saturating_duration_since(*t).as_secs();
-        while self.recent.front().is_some_and(|t| since(t) >= QUIET.1) {
+        while self.recent.front().is_some_and(|t| since(t) >= MEMORY) {
             self.recent.pop_front();
         }
         if let Some(file) = &self.memory {
@@ -221,6 +245,32 @@ impl Net {
         self.search.delay_sparing(now, 1, 4).max(self.site.delay_sparing(now, BURST_SPARE, BURST_SPARE)).max(self.rest(now))
     }
 
+    /// Requests the site should still take right now.
+    fn stock(&self, now: Instant) -> f64 {
+        let mut have = STORE;
+        let mut last = None;
+        for t in self.recent.iter().filter(|t| now.saturating_duration_since(**t).as_secs() < MEMORY) {
+            if let Some(l) = last {
+                have = (have + t.saturating_duration_since(l).as_secs_f64() * REFILL).min(STORE);
+            }
+            have = (have - 1.0).max(0.0);
+            last = Some(*t);
+        }
+        last.map_or(have, |l| (have + now.saturating_duration_since(l).as_secs_f64() * REFILL).min(STORE))
+    }
+
+    /// Wait before something the user asked for that takes up to `n` requests.
+    pub fn ask_delay(&self, n: usize) -> Duration {
+        let missing = n as f64 - self.stock(Instant::now());
+        self.tabs_delay().max(Duration::from_secs_f64((missing / REFILL).max(0.0)))
+    }
+
+    /// Whether a repeated search may run: it leaves plenty for what the user does meanwhile.
+    pub fn idle(&self) -> bool {
+        let now = Instant::now();
+        self.stock(now) >= 9.0 && self.search.delay_sparing(now, 1, 4).max(self.site.delay_sparing(now, 3, 3)).is_zero()
+    }
+
     /// Wait before the stash tabs can be read.
     pub fn tabs_delay(&self) -> Duration {
         // A full burst passes within seconds and is waited for on the way; it is no refusal.
@@ -249,7 +299,7 @@ impl Net {
         let closed = self.site.closed(Instant::now());
         if !closed.is_zero() {
             // Waiting here would keep the whole program from starting.
-            return saved().ok_or_else(|| anyhow!("trade sitesi hız sınırı, {} sn beklemek gerekiyor", closed.as_secs() + 1));
+            return saved().ok_or_else(|| anyhow!(tf!("trade sitesi hız sınırı, {} sn beklemek gerekiyor", "trade site limit, {} s to wait", closed.as_secs() + 1)));
         }
         let req = self.agent.get(&format!("{TRADE}/data/{name}"));
         match self.limited(Kind::Data, || req.call()) {
@@ -272,13 +322,19 @@ impl Net {
         Ok((v["id"].as_str().unwrap_or("").into(), ids, v["total"].as_u64().unwrap_or(0)))
     }
 
+    /// The query behind the id of a search made on the site.
+    pub fn searched(&mut self, league: &str, id: &str) -> Result<Value> {
+        let req = self.agent.get(&format!("{TRADE}/search/poe2/{}/{id}", encode(league)));
+        self.limited(Kind::Search, || req.call())
+    }
+
     /// Fetches up to ten listings.
     pub fn fetch(&mut self, query_id: &str, ids: &[String]) -> Result<Vec<Value>> {
         let req = self.agent.get(&format!("{TRADE}/fetch/{}", ids.join(","))).query("query", query_id);
         let mut v = self.limited(Kind::Fetch, || req.call())?;
         match v["result"].take() {
             Value::Array(a) => Ok(a.into_iter().filter(|x| x["item"].is_object()).collect()),
-            _ => bail!("beklenmeyen fetch yanıtı"),
+            _ => bail!(t("beklenmeyen fetch yanıtı", "unexpected answer from the trade site")),
         }
     }
 }
@@ -325,8 +381,8 @@ fn limited(p: &mut Policy, site: &mut Policy, send: impl FnOnce() -> Result<ureq
 fn describe(e: ureq::Error) -> anyhow::Error {
     match e {
         ureq::Error::Status(429, r) => match r.header("retry-after") {
-            Some(s) => anyhow!("trade sitesi hız sınırı, {s} sn beklemek gerekiyor"),
-            None => anyhow!("trade sitesi hız sınırı"),
+            Some(s) => anyhow!(tf!("trade sitesi hız sınırı, {s} sn beklemek gerekiyor", "trade site limit, {s} s to wait")),
+            None => anyhow!(t("trade sitesi hız sınırı", "trade site limit")),
         },
         ureq::Error::Status(code, r) => {
             let body = r.into_string().unwrap_or_default();
@@ -343,6 +399,18 @@ fn describe(e: ureq::Error) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_store_empties_and_refills() {
+        let mut net = Net::new();
+        let now = Instant::now();
+        let ago = |s: u64| now.checked_sub(Duration::from_secs(s));
+        assert_eq!(net.stock(now), STORE);
+        let Some(then) = ago(60) else { return }; // started a moment ago
+        net.recent = std::iter::repeat_n(then, 25).collect();
+        assert!((net.stock(now) - 1.6).abs() < 0.01);
+        assert!(net.ask_delay(2) > Duration::from_secs(10) && net.ask_delay(1).is_zero() && !net.idle());
+    }
 
     #[test]
     fn saved_site_data_needs_no_request() {
