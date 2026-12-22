@@ -128,6 +128,65 @@ pub struct Macro {
     pub metin: String,
 }
 
+/// What a slice of a wheel does.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum Act {
+    /// One line into the chat; `{son}` as in macros.
+    Sohbet(String),
+    /// A text into the search box of the open stash or shop.
+    Arama(String),
+    /// Shows or hides the pinned note with this number.
+    Not(u64),
+    /// Opens this page of the window.
+    Sayfa(String),
+    /// Shows or hides an in-game panel.
+    Panel(String),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Slice {
+    pub ad: String,
+    pub is: Act,
+}
+
+/// A ring of choices that opens at the cursor while its key is held.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Wheel {
+    /// "komut", "arama", "not" or "sayfa"; without slices of their own searches and notes list all there are.
+    pub tur: String,
+    pub tus: String,
+    #[serde(default)]
+    pub dilim: Vec<Slice>,
+}
+
+/// The wheels as they are before the user changes them.
+pub fn wheels() -> Vec<Wheel> {
+    let s = |ad: &str, is: Act| Slice { ad: ad.into(), is };
+    let say = |line: &str| s("", Act::Sohbet(line.into()));
+    let page = |v: &str| s("", Act::Sayfa(v.into()));
+    let wheel = |tur: &str, tus: &str, dilim| Wheel { tur: tur.into(), tus: tus.into(), dilim };
+    vec![
+        wheel(
+            "komut",
+            "F2",
+            vec![
+                say("/hideout"),
+                say("/invite {son}"),
+                say("/tradewith {son}"),
+                say("@{son} thanks, have fun!"),
+                say("@{son} one moment please"),
+                say("/kick {son}"),
+                say("/dnd"),
+                say("/exit"),
+            ],
+        ),
+        wheel("arama", "F3", vec![]),
+        wheel("not", "F4", vec![]),
+        wheel("sayfa", "Ctrl+F2", ["stash", "fiyat", "ara", "piyasa", "ticaret", "harita", "rehber", "notlar"].map(page).to_vec()),
+    ]
+}
+
 /// Tells the user once a market price passes a limit.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Alarm {
@@ -190,6 +249,11 @@ pub struct Prefs {
     pub ticaret_uyari: bool,
     pub alarmlar: Vec<Alarm>,
     pub serit: Strip,
+    pub carklar: Vec<Wheel>,
+    /// The session panel opens by itself while the player is away.
+    pub oturum_afk: bool,
+    /// A summary of the session once the game is closed.
+    pub oturum_ozet: bool,
     /// Last known place of the game's log.
     pub gunluk: Option<String>,
 }
@@ -214,6 +278,9 @@ impl Prefs {
             ticaret_uyari: true,
             alarmlar: vec![],
             serit: Strip::Kapali,
+            carklar: wheels(),
+            oturum_afk: true,
+            oturum_ozet: true,
             gunluk: None,
         };
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());

@@ -70,7 +70,7 @@ pub fn change(p: &dyn Panel, f: impl FnOnce(&mut Place)) {
     all.all.insert(p.id().into(), at);
     if let (Some(file), Ok(b)) = (&all.file, serde_json::to_vec_pretty(&all.all)) {
         if let Err(e) = std::fs::write(file, b) {
-            eprintln!("Panel yerleri kaydedilemedi: {e}");
+            eprintln!("{}", tf!("Panel yerleri kaydedilemedi: {e}", "The places of the panels could not be saved: {e}"));
         }
     }
 }
@@ -117,6 +117,18 @@ pub trait Panel {
     }
     /// Width in points at 1440p.
     fn width(&self, small: bool) -> f32;
+    /// Shows the panel although it is switched off, for as long as this is `true`.
+    fn forced(&mut self, _: &World) -> bool {
+        false
+    }
+    /// Closing a panel that opened by itself; `true` if that was all there was to do.
+    fn dismissed(&mut self) -> bool {
+        false
+    }
+    /// Belongs on the screen after the game was closed, not into the game.
+    fn after(&self) -> bool {
+        false
+    }
     /// `None` while there is nothing to show; else a number that changes whenever the picture has to.
     fn key(&mut self, w: &World) -> Option<u64>;
     fn draw(&mut self, ui: &mut egui::Ui, w: &World, small: bool);
@@ -130,9 +142,9 @@ pub fn hash(v: impl std::hash::Hash) -> u64 {
     h.finish()
 }
 
-/// Every panel there is, in the order the settings list them.
+/// The panels the program brings, in the order the settings list them. Pinned notes come on top (`pins`).
 pub fn all() -> Vec<Box<dyn Panel>> {
-    vec![Box::new(super::maps::Recap::default())]
+    vec![Box::new(super::maps::Recap::default()), Box::new(super::guide::Road::default()), Box::new(super::maps::Farewell::default())]
 }
 
 const TALLEST: f32 = 1000.0;
@@ -257,7 +269,7 @@ impl Shown {
         // Asking what there is to show costs more than looking at the mouse.
         if self.asked.is_none_or(|t| t.elapsed() > LOOK) || at.on != self.on {
             (self.asked, self.on) = (Some(Instant::now()), at.on);
-            self.key = if at.on { self.panel.key(world) } else { None };
+            self.key = if at.on || self.panel.forced(world) { self.panel.key(world) } else { None };
         }
         let key = self.key;
         let Some(key) = key else { return self.hide() };
@@ -311,7 +323,7 @@ impl Shown {
             change(&*self.panel, |p| p.pin = !p.pin);
         } else if head.small {
             change(&*self.panel, |p| p.small = !p.small);
-        } else if head.close {
+        } else if head.close && !self.panel.dismissed() {
             change(&*self.panel, |p| p.on = false);
         }
         if head.drag && self.drag.is_none() {
@@ -398,17 +410,43 @@ fn top(ui: &mut egui::Ui, title: &str, at: &Place, inside: bool) -> (Head, Rect)
 pub struct Panels {
     all: Vec<Shown>,
     world: World,
+    /// Version of the notes the pinned ones were made from.
+    pins: u64,
 }
 
 impl Panels {
     pub fn new(world: World) -> Panels {
-        Panels { all: all().into_iter().map(Shown::new).collect(), world }
+        Panels { all: all().into_iter().map(Shown::new).collect(), world, pins: 0 }
+    }
+
+    /// Notes come and go; the panels of the others stay as they are.
+    fn sync(&mut self) {
+        let v = super::pins::version();
+        if v == std::mem::replace(&mut self.pins, v) {
+            return;
+        }
+        let fixed = all().len();
+        let mut old: Vec<Shown> = self.all.split_off(fixed);
+        for p in super::pins::panels() {
+            let same = old.iter().position(|s| s.panel.id() == p.id());
+            self.all.push(same.map_or_else(|| Shown::new(p), |i| old.swap_remove(i)));
+        }
+        // What is left belonged to a deleted note; its window goes with it.
     }
 
     pub fn tick(&mut self, screen: &Screen, k: f32) {
+        self.sync();
         for s in &mut self.all {
-            s.tick(&self.world, screen, k);
+            if s.panel.after() { s.hide() } else { s.tick(&self.world, screen, k) }
         }
+    }
+
+    /// The game is closed: only what sums it up is left, on the screen itself. `true` while the mouse is on it.
+    pub fn farewell(&mut self, screen: &Screen) -> bool {
+        for s in &mut self.all {
+            if s.panel.after() { s.tick(&self.world, screen, (screen.h as f32 / 1440.0).max(0.75)) } else { s.hide() }
+        }
+        self.all.iter().any(|s| s.inside)
     }
 
     pub fn hide(&mut self) {
@@ -416,22 +454,40 @@ impl Panels {
     }
 }
 
+/// Size, visibility and the like of one panel that is on.
+pub fn looks(ui: &mut egui::Ui, at: &mut Place) {
+    let pct = |v: f32| tf!("%{:.0}", "{:.0}%", v * 100.0);
+    let list = |all: &[f32], now: f32| -> Vec<(f32, String)> {
+        let mut v: Vec<f32> = all.to_vec();
+        if !v.contains(&now) {
+            v.push(now);
+        }
+        v.into_iter().map(|x| (x, pct(x))).collect()
+    };
+    ui.spacing_mut().item_spacing.x = 8.0;
+    for (label, id, all, v) in [
+        (t("boyut", "size"), "boyut", &[0.8, 1.0, 1.2, 1.5, 2.0][..], &mut at.scale),
+        (t("görünürlük", "opacity"), "opak", &[0.35, 0.5, 0.7, 0.85, 1.0][..], &mut at.opacity),
+    ] {
+        muted(ui, label);
+        let l = list(all, *v);
+        let l: Vec<(f32, &str)> = l.iter().map(|(v, s)| (*v, s.as_str())).collect();
+        combo(ui, id, &l, v);
+    }
+    check(ui, &mut at.small, t("küçük", "compact"));
+    check(ui, &mut at.pin, t("kilitli", "locked")).on_hover_text(t("Tıklamalar oyuna geçer; açmak için paneldeki kilide bas", "Clicks go through to the game; press the lock on the panel to free it"));
+}
+
 /// Settings of the panels: which are on, their size and how see-through they are.
 pub fn settings(ui: &mut egui::Ui) {
-    for p in all() {
+    for p in all().into_iter().filter(|p| !p.after()) {
         let mut at = place(&*p);
         let old = at.clone();
         ui.push_id(p.id(), |ui| {
             chips(ui, |ui| {
                 check(ui, &mut at.on, &p.title());
                 if at.on {
-                    let sizes = [(0.8, "%80"), (1.0, "%100"), (1.2, "%120"), (1.5, "%150")];
-                    muted(ui, t("boyut", "size"));
-                    combo(ui, "boyut", &sizes, &mut at.scale);
-                    muted(ui, t("görünürlük", "opacity"));
-                    combo(ui, "opak", &[(0.5, "%50"), (0.7, "%70"), (0.85, "%85"), (1.0, "%100")], &mut at.opacity);
-                    check(ui, &mut at.small, t("küçük", "compact"));
-                    check(ui, &mut at.pin, t("iğneli", "locked"));
+                    looks(ui, &mut at);
                     if link(ui, t("Yerini sıfırla", "Reset place")).clicked() {
                         (at.x, at.y) = (p.first().x, p.first().y);
                     }
@@ -449,7 +505,7 @@ pub fn settings(ui: &mut egui::Ui) {
 pub fn picture(app: &Arc<App>, id: &str, press: Option<&str>) -> anyhow::Result<Canvas> {
     use anyhow::Context as _;
     let world = World::new(app.clone(), Default::default());
-    let mut s = Shown::new(all().into_iter().find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
+    let mut s = Shown::new(all().into_iter().chain(super::pins::panels()).find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
     let at = Place { small: place(&*s.panel).small, ..s.panel.first() };
     s.panel.key(&world).context("panelde gösterilecek bir şey yok")?;
     s.inside = press.is_some();

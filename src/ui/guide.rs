@@ -1,42 +1,73 @@
 //! Hikâye: perdelerin bölgeleri sırayla, kalıcı ödüller ve işaretleri.
 
 use super::kit::*;
-use super::Ui;
+use super::{art, hud, Ui, View};
 use crate::data;
+use crate::lang::t;
+use crate::visits::{self, Acts};
 use egui::epaint::{Mesh, Vertex, WHITE_UV};
 use egui::text::{LayoutJob, TextFormat};
 use egui::*;
+use std::sync::{Mutex, MutexGuard};
 
 /// Area, what it gives and how: PoB's data for acts 1 to 4, theclick.gg's list for 1.0 for 5 and 6.
-pub const REWARDS: [(&str, &str, &str); 19] = [
-    ("G1_2", "+%10 Cold Resistance", "Beira'yı öldür, düşen kafayı kullan"),
-    ("G1_11", "+2 Weapon Set Passive", "The Crowbell"),
-    ("G1_12", "+30 Spirit", "The King in the Mists"),
-    ("G1_13_1", "+2 Weapon Set Passive", "Una'nın lavtasını bul ve geri götür"),
-    ("G1_15", "+20 Maximum Life", "Candlemass' Essence"),
-    ("G2_4_1", "+2 Weapon Set Passive", "Kabala, Constrictor Queen"),
-    ("G2_8", "+2 Weapon Set Passive", "Final Letter'ı bul, Shambrin'e götür"),
-    ("G2_9_2", "+%10 Lightning Resistance", "Sisters of Garukhan sunağı"),
-    ("G3_3", "+2 Weapon Set Passive", "Mighty Silverfist"),
-    ("G3_7", "+30 Spirit", "Gemrot Skull"),
-    ("G3_6_1", "+%10 Fire Resistance", "The Flame Core"),
-    ("G3_16", "+2 Weapon Set Passive", "Sacrificial Heart'ı sunakta kullan"),
-    ("G4_2_2", "+2 Weapon Set Passive", "Dark Mists görevini bitir, Tujen'le konuş"),
-    ("G4_4_1", "%5 Maximum Mana", "Navali"),
-    ("G4_4_2", "+2 Weapon Set Passive", "Yama the White, Tattoo of Hinekora ödülü"),
-    ("G5_6", "+2 Weapon Set Passive", "Thrax, Dear Veronica görevi"),
-    ("G5_4", "+2 Weapon Set Passive", "Armando, Pleasure and Pain görevi"),
-    ("G6_5", "+2 Weapon Set Passive", "Oriana, the Fractured"),
-    ("G6_6_1", "+2 Weapon Set Passive", "The Beast'ten sonra Doryani ile konuş"),
+const REWARDS: [(&str, [&str; 2], [&str; 2]); 19] = [
+    ("G1_2", ["+%10 Cold Resistance", "+10% Cold Resistance"], ["Beira'yı öldür, düşen kafayı kullan", "Kill Beira, use the head she drops"]),
+    ("G1_11", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["The Crowbell", "The Crowbell"]),
+    ("G1_12", ["+30 Spirit", "+30 Spirit"], ["The King in the Mists", "The King in the Mists"]),
+    ("G1_13_1", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Una'nın lavtasını bul ve geri götür", "Find Una's lute and take it back"]),
+    ("G1_15", ["+20 Maximum Life", "+20 Maximum Life"], ["Candlemass' Essence", "Candlemass' Essence"]),
+    ("G2_4_1", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Kabala, Constrictor Queen", "Kabala, Constrictor Queen"]),
+    ("G2_8", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Final Letter'ı bul, Shambrin'e götür", "Find the Final Letter, take it to Shambrin"]),
+    ("G2_9_2", ["+%10 Lightning Resistance", "+10% Lightning Resistance"], ["Sisters of Garukhan sunağı", "Shrine of the Sisters of Garukhan"]),
+    ("G3_3", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Mighty Silverfist", "Mighty Silverfist"]),
+    ("G3_7", ["+30 Spirit", "+30 Spirit"], ["Gemrot Skull", "Gemrot Skull"]),
+    ("G3_6_1", ["+%10 Fire Resistance", "+10% Fire Resistance"], ["The Flame Core", "The Flame Core"]),
+    ("G3_16", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Sacrificial Heart'ı sunakta kullan", "Use the Sacrificial Heart on the altar"]),
+    ("G4_2_2", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Dark Mists görevini bitir, Tujen'le konuş", "Finish the Dark Mists quest, talk to Tujen"]),
+    ("G4_4_1", ["%5 Maximum Mana", "5% Maximum Mana"], ["Navali", "Navali"]),
+    ("G4_4_2", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Yama the White, Tattoo of Hinekora ödülü", "Yama the White, reward of Tattoo of Hinekora"]),
+    ("G5_6", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Thrax, Dear Veronica görevi", "Thrax, quest Dear Veronica"]),
+    ("G5_4", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Armando, Pleasure and Pain görevi", "Armando, quest Pleasure and Pain"]),
+    ("G6_5", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["Oriana, the Fractured", "Oriana, the Fractured"]),
+    ("G6_6_1", ["+2 Weapon Set Passive", "+2 Weapon Set Passive"], ["The Beast'ten sonra Doryani ile konuş", "Talk to Doryani after The Beast"]),
 ];
+
+/// Area, what it gives and how, in the chosen language.
+type Reward = (&'static str, &'static str, &'static str);
+
+pub fn rewards() -> impl ExactSizeIterator<Item = Reward> + Clone {
+    REWARDS.iter().map(|(area, what, how)| (*area, t(what[0], what[1]), t(how[0], how[1])))
+}
+
+/// The areas whose reward was taken, shared by the window and the panel over the game.
+static TAKEN: Mutex<Vec<String>> = Mutex::new(vec![]);
+
+fn taken() -> MutexGuard<'static, Vec<String>> {
+    TAKEN.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Hands the saved marks to the panel, once at the start and whenever the page changed them.
+pub fn publish(marks: &[String]) {
+    *taken() = marks.to_vec();
+}
+
+/// Takes over and saves what was ticked over the game; `true` if anything was.
+pub fn sync(u: &mut Ui) -> bool {
+    let now = taken().clone();
+    if now == u.kept.rewards {
+        return false;
+    }
+    u.kept.rewards = now;
+    u.save();
+    true
+}
 
 #[derive(Default)]
 pub struct Page {
     /// Chosen act; `None` follows the character.
     pub act: Option<u32>,
 }
-
-type Reward = (&'static str, &'static str, &'static str);
 
 /// Text pieces and numbers in turn, so "G1_2" comes before "G1_13".
 fn natural(id: &str) -> Vec<(u8, u64, String)> {
@@ -74,6 +105,57 @@ fn gift(ui: &mut egui::Ui, r: &Reward, taken: bool) -> bool {
     check_job(ui, &mut on, &format!("ödül {} {}", r.0, r.1), job).changed()
 }
 
+/// Names of the areas next to one.
+fn ways(code: &str) -> Vec<&'static str> {
+    let all = data::tables();
+    let mut next: Vec<&str> = vec![];
+    for n in all.links.get(code).into_iter().flatten().filter_map(|c| all.areas.get(c)) {
+        if !next.contains(&n.0.as_str()) {
+            next.push(&n.0);
+        }
+    }
+    next
+}
+
+fn penalty(act: u32) -> String {
+    if act > 1 {
+        tf!("Bu perdede tüm elemental resistance'ların %{} düşük, hikâye bitince ceza %60 olur.", "In this act all your elemental resistances are {}% lower; after the campaign the penalty is 60%.", (act - 1) * 10)
+    } else {
+        t("Elemental resistance cezası her perdede %10 artar, hikâye bitince %60 olur.", "The elemental resistance penalty grows by 10% every act and ends at 60%.").into()
+    }
+}
+
+/// The six acts as milestones on one road: this character's time and the best one.
+fn clocks(ui: &mut egui::Ui, a: &Acts, act: u32) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+    let p = ui.painter();
+    let step = r.width() / 6.0;
+    let y = r.top() + 17.0;
+    let at = |i: usize| pos2(r.left() + step * (i as f32 + 0.5), y);
+    let tone = art::accent(View::Guide);
+    p.line_segment([at(0), at(5)], Stroke::new(2.0_f32, LINE));
+    for i in 0..6 {
+        let (c, now) = (at(i), i as u32 + 1 == act);
+        if a.done[i] && i < 5 {
+            p.line_segment([c, at(i + 1)], Stroke::new(2.0_f32, tone));
+        }
+        if now {
+            halo(p, c, 12.0, 26.0, fade(tone, 0.5));
+        }
+        p.circle(c, 13.0, if a.done[i] { tone } else { VOID }, Stroke::new(1.6_f32, if now || a.done[i] { tone } else { AXIS }));
+        p.text(c, Align2::CENTER_CENTER, i + 1, display(15.0), if a.done[i] { COAL } else if now { tone } else { INK2 });
+        let time = if a.now[i] > 0 { clock(a.now[i]) } else { "–".into() };
+        p.text(c + vec2(0.0, 20.0), Align2::CENTER_TOP, time, body(13.5), if a.now[i] > 0 { INK } else { INK2 });
+        if let Some(b) = a.best[i] {
+            let words = if step > 92.0 { tf!("en iyi {}", "best {}", clock(b)) } else { clock(b) };
+            p.text(c + vec2(0.0, 38.0), Align2::CENTER_TOP, words, body(11.5), if a.done[i] && a.now[i] == b { GOOD } else { INK2 });
+        }
+    }
+    if a.now.iter().all(|s| *s == 0) {
+        muted(ui, t("Yeni bir karakterle ilk bölgeye girdiğinde perde sürelerin sayılmaya başlar.", "Your act times start counting when a new character enters the first area."));
+    }
+}
+
 pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let d = u.d.clone();
     let zone = d.zone.as_ref();
@@ -83,7 +165,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     section(ui, |ui| {
         between(ui, 660.0, |ui, side| {
             if side == 0 {
-                h2(ui, "Hikâye rehberi");
+                h2(ui, t("Yolun", "Your road"));
                 return;
             }
             let mut acts = [1, 2, 3, 4, 5, 6];
@@ -92,27 +174,22 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             }
             ui.spacing_mut().item_spacing.x = 6.0;
             for a in acts {
-                if pill(ui, &format!("Perde {a}"), a == act).clicked() {
+                if pill(ui, &tf!("Perde {a}", "Act {a}"), a == act).clicked() {
                     u.guide.act = Some(a);
                 }
             }
         });
         let place = match here {
-            None => "Hikâyede ilerlerken bulunduğun bölge burada işaretlenir.".to_string(),
+            None => t("Hikâyede ilerlerken bulunduğun bölge burada işaretlenir.", "While you play the campaign, the area you are in is marked here.").to_string(),
             Some(z) => {
-                let all = data::tables();
-                let mut next: Vec<&str> = vec![];
-                for n in all.links.get(&z.code).into_iter().flatten().filter_map(|c| all.areas.get(c)) {
-                    if !next.contains(&n.0.as_str()) {
-                        next.push(&n.0);
-                    }
-                }
-                let on = if next.is_empty() { String::new() } else { format!(" Buradan: {}.", next.join(", ")) };
-                format!("Şu an {} bölgesindesin.{on}", z.name)
+                let next = ways(&z.code);
+                let on = if next.is_empty() { String::new() } else { tf!(" Buradan: {}.", " From here: {}.", next.join(", ")) };
+                tf!("Şu an {} bölgesindesin.{on}", "You are in {}.{on}", z.name)
             }
         };
-        let less = if act > 1 { format!("%{} düşük.", (act - 1) * 10) } else { "normal.".into() };
-        muted(ui, format!("{place} Bu perdede tüm elemental resistance'ların {less} Hikâye bitince ceza %60 olur."));
+        muted(ui, format!("{place} {}", penalty(act)));
+        ui.add_space(6.0);
+        clocks(ui, &visits::acts(&u.maps.visits), act);
     });
     let taken = u.kept.rewards.clone();
     let has = |id: &str| taken.iter().any(|t| t == id);
@@ -120,16 +197,16 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     columns(ui, &[1.0, 1.0], 660.0, |ui, i| {
         section(ui, |ui| {
             if i == 0 {
-                h2(ui, "Bölgeler");
+                h2(ui, t("Bölgeler", "Areas"));
                 ui.add_space(4.0);
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let all = stops(act);
                 for (n, (id, area, level)) in all.iter().enumerate() {
-                    let own: Vec<&Reward> = REWARDS.iter().filter(|r| r.0 == *id).collect();
+                    let own: Vec<Reward> = rewards().filter(|r| r.0 == *id).collect();
                     let now = zone.is_some_and(|z| z.name == *area);
                     stop(ui, (n == 0, n + 1 == all.len()), now, (!own.is_empty()).then(|| has(id)), *level, |ui| {
                         say(ui, *area);
-                        for r in own {
+                        for r in &own {
                             if gift(ui, r, has(r.0)) {
                                 pressed = Some(r.0);
                             }
@@ -140,15 +217,15 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             }
             between(ui, 200.0, |ui, side| {
                 if side == 0 {
-                    h2(ui, "Kalıcı ödüller");
+                    h2(ui, t("Kalıcı ödüller", "Permanent rewards"));
                 } else {
                     muted(ui, format!("{} / {}", taken.len(), REWARDS.len()));
                 }
             });
-            muted(ui, "Karakterine kalıcı güç veren görevler. Aldıklarını işaretle; yeni karakterde sıfırla.");
-            let mut left = REWARDS.iter().filter(|r| !has(r.0)).peekable();
+            muted(ui, t("Karakterine kalıcı güç veren görevler. Aldıklarını işaretle; yeni karakterde sıfırla.", "Quests that make your character stronger for good. Tick what you took; reset for a new character."));
+            let mut left = rewards().filter(|r| !has(r.0)).peekable();
             if left.peek().is_none() {
-                say(ui, "Hepsini aldın.");
+                say(ui, t("Hepsini aldın.", "You have them all."));
             }
             for r in left {
                 let y = ui.cursor().top();
@@ -156,14 +233,14 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
                 ui.add_space(5.0);
                 ui.spacing_mut().item_spacing.y = 5.0;
                 let area = data::tables().areas.get(r.0).map_or("", |a| &a.0);
-                text(ui, format!("{area} (perde {})", &r.0[1..2]), SMALL, INK);
-                if gift(ui, r, false) {
+                text(ui, tf!("{area} (perde {})", "{area} (act {})", &r.0[1..2]), SMALL, INK);
+                if gift(ui, &r, false) {
                     pressed = Some(r.0);
                 }
             }
             ui.add_space(4.0);
-            muted(ui, "Listede olmayan iki ödül daha var: Gemcrust Skull (+40 Spirit) ve Mysterious Vial (%5 Maximum Life). Hangi bölgede oldukları kesin değil.");
-            if !taken.is_empty() && btn(ui, "Sıfırla").clicked() {
+            muted(ui, t("Listede olmayan iki ödül daha var: Gemcrust Skull (+40 Spirit) ve Mysterious Vial (%5 Maximum Life). Hangi bölgede oldukları kesin değil.", "Two more are not on the list: Gemcrust Skull (+40 Spirit) and Mysterious Vial (5% Maximum Life). Their areas are not certain."));
+            if !taken.is_empty() && btn(ui, t("Sıfırla", "Reset")).clicked() {
                 clear = true;
             }
         });
@@ -179,6 +256,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         u.kept.rewards.clear();
     }
     if clear || pressed.is_some() {
+        publish(&u.kept.rewards);
         u.save();
         ui.ctx().request_repaint();
     }
@@ -189,7 +267,7 @@ fn stop(ui: &mut egui::Ui, ends: (bool, bool), now: bool, gift: Option<bool>, le
     let under = ui.painter().add(Shape::Noop);
     let path = ui.painter().add(Shape::Noop);
     let full = ui.available_rect_before_wrap();
-    let level = ui.painter().layout_no_wrap(format!("sv {level}"), body(SMALL), INK2);
+    let level = ui.painter().layout_no_wrap(tf!("sv {level}", "lvl {level}"), body(SMALL), INK2);
     let inner = Rect::from_min_max(full.min + vec2(30.0, 5.0), pos2(full.right() - level.size().x - 14.0, f32::INFINITY));
     let mut child = ui.new_child(UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Min)));
     child.set_width(inner.width());
@@ -219,6 +297,89 @@ fn stop(ui: &mut egui::Ui, ends: (bool, bool), now: bool, gift: Option<bool>, le
     p.circle(c, size - 0.75, fill, Stroke::new(1.5_f32, if now || gift.is_some() { MOLTEN } else { AXIS }));
 }
 
+/// The way through the act, small over the game.
+#[derive(Default)]
+pub struct Road {
+    zone: Option<crate::log::Zone>,
+    acts: Acts,
+}
+
+impl hud::Panel for Road {
+    fn id(&self) -> &'static str {
+        "rehber"
+    }
+    fn title(&self) -> String {
+        let act = self.zone.as_ref().and_then(|z| act_of(&z.code));
+        act.map_or(t("Hikâye", "Campaign").into(), |a| tf!("Perde {a}", "Act {a}"))
+    }
+    fn first(&self) -> hud::Place {
+        hud::Place { on: false, x: 1.0, y: 0.32, ..Default::default() }
+    }
+    fn width(&self, small: bool) -> f32 {
+        if small { 230.0 } else { 300.0 }
+    }
+    fn key(&mut self, w: &hud::World) -> Option<u64> {
+        let l = w.app.log();
+        self.zone = l.zone.clone().filter(|z| z.kind == "c" || z.kind == "t");
+        let act = act_of(&self.zone.as_ref()?.code)?;
+        self.acts = visits::acts(&l.visits.until(l.now + if crate::window::game_open() { l.quiet() } else { 0 }));
+        drop(l);
+        Some(hud::hash((act, self.zone.as_ref().map(|z| z.code.clone()), self.acts, &*taken())))
+    }
+    fn draw(&mut self, ui: &mut egui::Ui, _: &hud::World, small: bool) {
+        let Some(z) = self.zone.clone() else { return };
+        let act = act_of(&z.code).unwrap_or(1);
+        let marks = taken().clone();
+        let has = |id: &str| marks.iter().any(|m| m == id);
+        let i = act as usize - 1;
+        sides(ui, Vec2::ZERO, |ui, side| {
+            if side == 0 {
+                say(ui, &z.name);
+            } else if self.acts.now[i] > 0 {
+                // Green while the best time can still be beaten.
+                let good = self.acts.best[i].is_none_or(|b| self.acts.now[i] <= b);
+                text(ui, clock(self.acts.now[i]), BODY, if good { GOOD } else { AMBER });
+            }
+        });
+        if let Some(b) = self.acts.best[i].filter(|_| !small && self.acts.now[i] > 0) {
+            muted(ui, tf!("bu perdede en iyin {}", "your best for this act {}", clock(b)));
+        }
+        let mut hit = None;
+        let here: Vec<Reward> = rewards().filter(|r| r.0 == z.code).collect();
+        for r in &here {
+            if gift(ui, r, has(r.0)) {
+                hit = Some(r.0);
+            }
+        }
+        // The nearest reward that is still to be had, in the order the areas come.
+        let order = stops(act);
+        let place = |id: &str| order.iter().position(|s| s.0 == id).unwrap_or(0);
+        let mut left: Vec<Reward> = rewards().filter(|r| act_of(r.0) == Some(act) && r.0 != z.code && !has(r.0)).collect();
+        left.sort_by_key(|r| place(r.0));
+        if left.is_empty() && here.iter().all(|r| has(r.0)) {
+            text(ui, t("Bu perdenin kalıcı ödülleri tamam", "All permanent rewards of this act are yours"), SMALL, GOOD);
+        }
+        for (n, r) in left.iter().take(if small { 1 } else { 3 }).enumerate() {
+            if n == 0 {
+                muted(ui, t("Sıradaki ödüller", "Next rewards"));
+            }
+            let area = data::tables().areas.get(r.0).map_or("", |a| &a.0);
+            mixed(ui, &[(area, 13.0, INK), ("  ", 13.0, INK), (r.1, 12.5, GOOD)]);
+            if !small {
+                text(ui, r.2, 12.0, INK2);
+            }
+        }
+        let next = ways(&z.code);
+        if !small && !next.is_empty() {
+            muted(ui, tf!("Buradan: {}", "From here: {}", next.join(", ")));
+        }
+        if let Some(id) = hit {
+            let mut all = taken();
+            if has(id) { all.retain(|m| m != id) } else { all.push(id.into()) }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,6 +395,7 @@ mod tests {
 
     #[test]
     fn every_reward_has_its_area() {
+        assert!(rewards().all(|r| !r.1.is_empty() && !r.2.is_empty()));
         for (id, ..) in REWARDS {
             let a = data::tables().areas.get(id).unwrap_or_else(|| panic!("{id}"));
             assert_eq!(Some(a.1), act_of(id), "{id}");

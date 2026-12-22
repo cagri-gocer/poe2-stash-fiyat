@@ -85,7 +85,7 @@ impl Renderer {
         let font = ["seguisb.ttf", "segoeui.ttf", "arial.ttf"]
             .iter()
             .find_map(|f| std::fs::read(format!("{windir}\\Fonts\\{f}")).ok())
-            .context("Segoe UI / Arial yazı tipi bulunamadı")?;
+            .context(crate::lang::t("Segoe UI / Arial yazı tipi bulunamadı", "The Segoe UI / Arial font was not found"))?;
         Ok(Renderer { font: FontVec::try_from_vec(font)? })
     }
 
@@ -166,8 +166,8 @@ impl Renderer {
         let price = match label {
             Label::Priced(p) => p,
             Label::Pending => return self.strip(pm, r, k, row, &[("…".into(), GREY)], false),
-            Label::NoListing => return self.strip(pm, r, k, row, &[("ilan yok".into(), GREY)], false),
-            Label::Failed => return self.strip(pm, r, k, row, &[("hata".into(), RED)], false),
+            Label::NoListing => return self.strip(pm, r, k, row, &[(crate::lang::t("ilan yok", "no offers").into(), GREY)], false),
+            Label::Failed => return self.strip(pm, r, k, row, &[(crate::lang::t("hata", "error").into(), RED)], false),
         };
         let total = price.divine * stack as f64;
         let approx = if price.samples < 3 { "~" } else { "" };
@@ -258,13 +258,13 @@ pub fn rarity_colour(r: Rarity) -> [u8; 3] {
 pub fn map_strip(map: Option<(&str, i64)>, (maps, secs): (usize, i64), exalted: f64) -> Vec<Span> {
     let mut out = match map {
         Some((name, s)) => vec![(format!("{name}  "), WHITE), (format!("{}:{:02}", s / 60, s % 60), GOLD)],
-        None => vec![("haritada değilsin".into(), GREY)],
+        None => vec![(crate::lang::t("haritada değilsin", "not in a map").into(), GREY)],
     };
     if maps > 0 {
-        out.push((format!("    {maps} harita"), WHITE));
+        out.push((tf!("    {maps} harita", "    {maps} maps"), WHITE));
         // The pace means little before a few minutes have passed.
         if secs > 300 {
-            out.push((format!("  {:.0}/saat", maps as f64 * 3600.0 / secs as f64), GREY));
+            out.push((tf!("  {:.0}/saat", "  {:.0}/hour", maps as f64 * 3600.0 / secs as f64), GREY));
         }
     }
     if exalted > 0.0 {

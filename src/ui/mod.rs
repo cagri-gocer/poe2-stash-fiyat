@@ -15,6 +15,7 @@ pub mod maps;
 pub mod market;
 pub mod mods;
 pub mod notes;
+pub mod pins;
 pub mod raster;
 pub mod regex;
 pub mod search;
@@ -24,6 +25,7 @@ pub mod stash;
 pub mod trades;
 #[cfg(debug_assertions)]
 pub mod trial;
+pub mod wheel;
 mod wic;
 
 use crate::actions::{self, Audit, Done, Maps};
@@ -187,6 +189,8 @@ pub struct Ui {
     moved: bool,
     news: (Sender<News>, Receiver<News>),
     last_check: Option<u64>,
+    /// Version of the notes last shown.
+    pins: u64,
     pub home: home::Page,
     pub find: find::Find,
     pub stash: stash::Page,
@@ -214,11 +218,14 @@ impl Ui {
         images::Images::install(&ctx, app.cfg.cache("simge"), true);
         let d = Arc::new(Live::of(&app));
         let kept = Kept::load(&app.cfg.cache("sayfa.json"));
+        pins::load(&app.cfg.cache(""));
+        guide::publish(&kept.rewards);
         let market = app.lock().market();
         Ui {
             ctx,
             maps: Arc::new(actions::maps(&app)),
             market,
+            pins: 0,
             last_check: d.check.as_ref().map(|c| c.id),
             d,
             app,
@@ -341,13 +348,19 @@ impl Ui {
     /// Takes over the program's state; `true` if the picture has to change.
     pub fn refresh(&mut self) -> bool {
         self.app.lock().expire_message();
-        let mut changed = false;
+        // What was ticked, chosen or changed over the game.
+        let mut changed = guide::sync(self);
+        changed |= std::mem::replace(&mut self.pins, pins::version()) != pins::version();
+        if let Some(v) = wheel::asked_page() {
+            self.go(v);
+            changed = true;
+        }
         let now = Live::of(&self.app);
         if now != *self.d {
             self.d = Arc::new(now);
             changed = true;
         }
-        if matches!(self.view, View::Tree | View::Maps) {
+        if matches!(self.view, View::Tree | View::Maps | View::Guide) {
             let m = actions::maps(&self.app);
             if m != *self.maps {
                 self.maps = Arc::new(m);
