@@ -1,0 +1,27 @@
+name: Hata bildir / Report a problem
+description: Bir şey çalışmadı ya da yanlış göründü / Something did not work or looked wrong
+labels: [hata]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **TR:** Ekran görüntüsünde hesap adın ya da başka oyuncuların adı görünüyorsa önce kapat.
+        **EN:** Please hide your account name and other players' names in screenshots first.
+  - type: textarea
+    id: ne
+    attributes:
+      label: Ne oldu? / What happened?
+      description: Ne yaptın, ne bekliyordun, ne oldu? / What did you do, what did you expect, what happened instead?
+    validations:
+      required: true
+  - type: textarea
+    id: rapor
+    attributes:
+      label: Hata raporu / Problem report
+      description: "Programda / In the program: Ayarlar › Hata raporunu kopyala · Settings › Copy problem report"
+      render: text
+  - type: textarea
+    id: resim
+    attributes:
+      label: Ekran görüntüsü / Screenshot
+      description: Varsa buraya sürükle / Drag it here if you have one

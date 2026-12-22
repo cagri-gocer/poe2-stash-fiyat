@@ -1,0 +1,30 @@
+name: Derle / Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - run: cargo test --locked
+      - run: ./paketle.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StashFiyat
+          path: |
+            StashFiyat.zip
+            StashFiyat.zip.sha256
