@@ -49,8 +49,9 @@ Two game settings are needed: the game language must be **English**, and the dis
 | Key | What it does |
 |---|---|
 | `Ctrl+D` | Price, listings and filters for the item under the cursor (`Esc` closes) |
+| `Alt+E` | Same as `Ctrl+D`. Left to PoE Overlay II while that is running; can be turned off in Settings |
 | `Ctrl+Shift+D` | Brings the window to the front |
-| `Ctrl+Shift+W` | Opens the item's wiki page |
+| `Ctrl+Shift+W` | Opens the item's poe2db page |
 | `Ctrl+Shift+F` | Looks for the item in your stash |
 | `F5` | Go to your hideout |
 | `Ctrl+Shift+R` | Saves the last seconds as a video (while recording is on) |
@@ -84,9 +85,39 @@ The program speaks Turkish and English. It follows Windows at first; change it u
 - It does not read the game's memory, change game files or move your mouse.
 - One press sends at most one command to the game. It never sends a message by itself.
 - If you change your loot filter with it, it makes a backup first and writes only its own section.
-- It asks for no password and no site cookie. Your account name goes only to `pathofexile.com`.
-- Other places it connects to: `poe.ninja` for prices, the game's picture server for item pictures, `github.com` for new versions (can be turned off), and Discord if you turn that on.
+- It asks for no password and no site cookie.
 - GGG does not approve third-party tools; you use it at your own risk.
+
+### What it reads
+
+- **The clipboard:** when you press the key it has the game copy the item, reads the text and puts back what was there.
+- **The game's log** (`Client.txt`): for maps, deaths and trade messages.
+- **Your loot filter,** and which one is chosen.
+- **The game's window and the names of running programs:** to find where the game is, and to leave `Alt+E` to PoE Overlay II while that is running.
+- **The keyboard:** while the game is in front it catches only its own shortcuts; it does not record what you press.
+- **The game's picture and sound:** only if you turn recording on. The videos stay on your computer.
+
+### What it sends, and where
+
+| Place | What goes there |
+|---|---|
+| `pathofexile.com` | Searches: the item's name, base, mods and the league. Your account name, to read your stash |
+| `poe.ninja` | The name of the league; the price list comes back |
+| The game's picture server | The addresses of item pictures |
+| `github.com` | The question for a new version (can be turned off) |
+| Discord | Only if you turn it on, to your own channel: the buyer's name, the item, the price and their note |
+
+Your account name goes only to `pathofexile.com`. No usage statistics are collected.
+
+### Check your download
+
+The program is not signed, so Windows and sometimes antivirus programs may warn about it. To see that your file is the one that was published, run this in PowerShell in the folder it is in:
+
+```powershell
+Get-FileHash StashFiyat.zip
+```
+
+The SHA-256 it prints has to match the one on the release page (capital letters make no difference). This shows that the file was not damaged or changed; it does not replace a digital signature.
 
 ## Common questions
 

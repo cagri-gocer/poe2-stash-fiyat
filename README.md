@@ -49,8 +49,9 @@ Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya
 | Tuş | Ne yapar |
 |---|---|
 | `Ctrl+D` | İmlecin altındaki eşyanın fiyatı, ilanları ve filtreleri (`Esc` kapatır) |
+| `Alt+E` | `Ctrl+D` ile aynı. PoE Overlay II açıkken ona bırakılır; Ayarlar'dan kapatılabilir |
 | `Ctrl+Shift+D` | Pencereyi öne getirir |
-| `Ctrl+Shift+W` | Eşyanın wiki sayfasını açar |
+| `Ctrl+Shift+W` | Eşyanın poe2db sayfasını açar |
 | `Ctrl+Shift+F` | Eşyayı stash'inde arar |
 | `F5` | Hideout'a dön |
 | `Ctrl+Shift+R` | Son saniyeleri video olarak saklar (kayıt açıkken) |
@@ -84,9 +85,39 @@ Program Türkçe ve İngilizce'dir; Windows'un dilini kendisi seçer, **Ayarlar 
 - Oyunun belleğini okumaz, oyun dosyalarını değiştirmez, fareyi oynatmaz.
 - Bir basış, oyuna en çok bir komut gönderir. Kendi kendine mesaj atmaz.
 - Loot filtrende değişiklik yaparsan önce yedeğini alır ve yalnızca kendi bölümünü yazar.
-- Şifre ya da site çerezi istemez. Hesap adın yalnızca `pathofexile.com`'a gönderilir.
-- Bağlandığı diğer yerler: fiyatlar için `poe.ninja`, eşya resimleri için oyunun resim sunucusu, yeni sürüm için `github.com` (kapatılabilir), sen açarsan Discord.
+- Şifre ya da site çerezi istemez.
 - GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.
+
+### Neyi okur
+
+- **Panoyu:** tuşa basınca oyuna eşyayı kopyalatır, metni okur ve panondaki eski yazıyı geri koyar.
+- **Oyunun günlüğünü** (`Client.txt`): haritalar, ölümler ve ticaret mesajları için.
+- **Loot filtreni** ve hangi filtrenin seçili olduğunu.
+- **Oyunun penceresini ve açık programların adlarını:** oyunun yerini bulmak ve PoE Overlay II açıksa `Alt+E`'yi ona bırakmak için.
+- **Klavyeyi:** oyun öndeyken yalnızca kendi kısayollarını yakalar; bastığın tuşları kaydetmez.
+- **Oyunun görüntüsünü ve sesini:** yalnızca kaydı açarsan. Videolar bilgisayarında kalır.
+
+### Ne gönderir, nereye
+
+| Yer | Giden |
+|---|---|
+| `pathofexile.com` | Aramalar: eşyanın adı, tabanı, modları, lig. Stash'ini okumak için hesap adın |
+| `poe.ninja` | Lig adı; fiyat listesi gelir |
+| Oyunun resim sunucusu | Eşya resimlerinin adresleri |
+| `github.com` | Yeni sürüm sorusu (kapatılabilir) |
+| Discord | Yalnızca sen açarsan, kendi kanalına: alıcının adı, eşya, fiyat ve notu |
+
+Hesap adın yalnızca `pathofexile.com`'a gider. Kullanım istatistiği toplanmaz.
+
+### İndirdiğini denetle
+
+Program imzasızdır; bu yüzden Windows, bazen de antivirüsler uyarı verebilir. İndirdiğin dosyanın yayımlananla aynı olduğunu görmek için, dosyanın bulunduğu klasörde PowerShell'de:
+
+```powershell
+Get-FileHash StashFiyat.zip
+```
+
+Çıkan SHA-256 değeri sürüm sayfasındakiyle aynı olmalı (büyük küçük harf fark etmez). Bu, dosyanın bozulmadığını ve değişmediğini gösterir; dijital imzanın yerini tutmaz.
 
 ## Sık sorulanlar
 

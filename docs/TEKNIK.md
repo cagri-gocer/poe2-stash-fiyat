@@ -20,7 +20,7 @@ cargo test
 
 **Okuma.** Oyun belleği okunmaz, görüntü tanıma yapılmaz. Public sekmeler resmi trade sitesinden sekme adı, konum ve boyutla gelir. Tek eşya, oyunun kendi `Ctrl+C` özelliğiyle okunur.
 
-**Fiyat.** Currency, rune, essence, omen, gem ve unique için poe.ninja (30 dakikada bir). Gerisi için `pathofexile.com/trade2` araması: benzer modlu en ucuz ilanlar alınır, uç değerler atılır.
+**Fiyat.** Currency, rune, essence, omen, gem ve unique için poe.ninja (30 dakikada bir). Gerisi için `pathofexile.com/trade2` araması: benzer modlu en ucuz ilanlar alınır, uç değerler atılır. Yığın halindeki eşyaya `Ctrl+D` ile bakınca sitenin toplu takas ilanları da sorulur.
 
 **Hız sınırı.** Sitenin `X-Rate-Limit` başlıklarına uyulur. Ölçümle bulunan ikinci sınır da hesaba katılır: yaklaşık 25 soruluk bir depo, dakikada yaklaşık 1,6 yenilenir. Sıra: fiyat bakma, elle arama, sayım ve nöbet.
 

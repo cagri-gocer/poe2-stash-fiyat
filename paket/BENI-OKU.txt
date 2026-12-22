@@ -11,6 +11,7 @@ KURULUM
 OYUNDA
 Oyun dili English, ekran "Windowed Fullscreen" ya da "Windowed" olmalı.
   Ctrl+D          imlecin altındaki eşyanın fiyatı
+  Alt+E           aynısı (PoE Overlay II açıkken ona bırakılır)
   Ctrl+Shift+D    pencereyi öne getirir
   F5              hideout'a dön
   F2 (basılı tut) komut çarkı
@@ -26,6 +27,8 @@ STASH SAYMA
 BİLMEN GEREKENLER
 - Rare fiyatları tahmindir. Site az soru kabul ettiği için sayım, rare eşya
   başına yaklaşık 2 dakika sürer; program açık kaldıkça devam eder.
+- Klavyeden yalnızca kendi kısayollarını yakalar, tuşları kaydetmez.
+  İmzasız olduğu için bazı antivirüsler uyarabilir.
 - Oyunun belleğine dokunmaz. Hesap adın yalnızca pathofexile.com'a gider.
 - GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.
 - Güncellemek için yeni dosyaları eskilerinin üzerine kopyala.
