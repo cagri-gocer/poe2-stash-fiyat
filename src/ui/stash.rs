@@ -747,6 +747,7 @@ fn fact(ui: &mut egui::Ui, k: &str, v: &str) {
 
 fn source(i: &Entry) -> String {
     match i.known {
+        Known::Priced if i.rough => tf!("poe.ninja fiyatı, {} ilan, yaklaşık; ilanlardan görmek için eşyaya fiyat tuşuyla bak", "poe.ninja price, {} listings, approximate; use the price key on the item for real listings", i.samples),
         Known::Priced if i.samples >= 99 => tr("Piyasa fiyatı", "Market price").into(),
         Known::Priced => tf!("{} ilanın ortalaması{}", "average of {} listings{}", i.samples, if i.samples < 3 { tr(", kaba tahmin", ", a rough guess") } else { "" }),
         k => k.text().into(),
@@ -902,7 +903,8 @@ fn value(ui: &mut egui::Ui, d: &Live, i: &Entry, c: Field) {
             muted(ui, if i.known == Known::Failed { tr("hata", "error") } else { i.known.text() }).on_hover_text(i.known.text());
         }
         Field::Exalted => {
-            say(ui, opt(i.total.map(|v| v * d.exalted)));
+            let v = opt(i.total.map(|v| v * d.exalted));
+            say(ui, if i.rough { format!("~{v}") } else { v });
         }
         Field::Chaos => {
             say(ui, opt(i.total.map(|v| v * d.chaos)));
@@ -912,6 +914,7 @@ fn value(ui: &mut egui::Ui, d: &Live, i: &Entry, c: Field) {
         }
         Field::Source => {
             let t = match i.known {
+                Known::Priced if i.rough => tr("~ poe.ninja", "~ poe.ninja").into(),
                 Known::Priced if i.samples >= 99 => tr("piyasa", "market").into(),
                 Known::Priced => tf!("{} ilan", "{} listings", i.samples),
                 _ => "–".into(),
@@ -941,7 +944,7 @@ fn details(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry, cols: &[Field]) {
     }
     if !has(Field::Source) && i.known != Known::Waiting {
         facts.push(source(i));
-    } else if i.known == Known::Priced && i.samples < 3 {
+    } else if i.known == Known::Priced && !i.rough && i.samples < 3 {
         facts.push(tr("az ilan var, fiyat kaba tahmin", "few listings, a rough guess").into());
     }
     Frame::new().fill(TILE).inner_margin(Margin { left: 16, right: 16, top: 12, bottom: 14 }).show(ui, |ui| {
@@ -1081,6 +1084,7 @@ mod tests {
             unit: total,
             total,
             samples: 5,
+            rough: false,
             known: if total.is_some() { Known::Priced } else { Known::Waiting },
             place: None,
             ilvl: 0,

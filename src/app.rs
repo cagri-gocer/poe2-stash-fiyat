@@ -566,7 +566,7 @@ impl App {
             let (tab, n) = (p["tab"].as_u64().unwrap_or(0) as usize, p["n"].as_u64().unwrap_or(0) as usize);
             let Some(item) = s.pages.get(tab).and_then(|t| t.items.get(n)).map(|i| i.item.clone()) else { continue };
             let known = match p["unit"].as_f64() {
-                Some(divine) => Outcome::Priced(Price { divine, samples: p["samples"].as_u64().unwrap_or(1) as u32 }, u64::MAX),
+                Some(divine) => Outcome::Priced(Price { divine, samples: p["samples"].as_u64().unwrap_or(1) as u32, rough: false }, u64::MAX),
                 None => Outcome::NoListing(u64::MAX),
             };
             s.prices.insert(item.price_key(), known);
@@ -1170,6 +1170,7 @@ impl<'a> Worker<'a> {
             Some(Job::More(link)) => Some(link.clone()),
             _ => None,
         };
+        let first = c.link.is_none();
         let wait = self.net.ask_delay(if more.is_some() { 1 } else { 3 });
         if !wait.is_zero() {
             self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site rate limit, price search in {}", clock(wait))));
@@ -1195,13 +1196,22 @@ impl<'a> Worker<'a> {
             });
             return Some(Duration::ZERO);
         }
-        let first = c.link.is_none();
         let res = c.run(&mut self.net, &self.market, &self.league, &own, first);
         c.error = res.err().map(|e| format!("{e:#}"));
         if c.error.is_none() {
             self.note_price(&c);
         }
+        self.finish(c);
+        Some(Duration::ZERO)
+    }
+
+    /// Shows the answer, and puts its price on the item in the stash.
+    fn finish(&self, mut c: Check) {
+        let known = c.verdict().filter(|_| c.error.is_none());
         self.app.update(|s| {
+            if let Some(p) = known {
+                s.prices.insert(c.item.price_key(), Outcome::Priced(p, c.seen + TRADE_TTL));
+            }
             // The user may have moved on to another item or edited the lines meanwhile.
             if s.job.is_none() && s.check.as_ref().is_some_and(|n| n.id == c.id) {
                 c.busy = false;
@@ -1209,7 +1219,9 @@ impl<'a> Worker<'a> {
                 s.check = Some(c);
             }
         });
-        Some(Duration::ZERO)
+        if known.is_some() {
+            self.save();
+        }
     }
 
     /// Earlier answers for the same item.
@@ -1543,6 +1555,23 @@ mod tests {
         assert!(app.may_search_alone());
         app.lock().job = Some(Job::Again);
         assert!(!app.may_search_alone());
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn the_panel_and_the_stash_show_one_price() {
+        let app = test_app("tek-fiyat");
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let list = Price { divine: 9.0, samples: 40, rough: true };
+        let listed = Price { divine: 3.0, samples: 8, rough: false };
+        let market: Arc<Market> = Arc::default();
+        app.lock().market = Some(market.clone());
+        app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now() };
+        let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
+        (c.estimate, c.market) = (Some(listed), Some(list));
+        worker.finish(c);
+        assert!(matches!(app.lock().label(&ring), Label::Priced(p) if p == listed));
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 

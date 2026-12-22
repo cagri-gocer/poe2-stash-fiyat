@@ -185,6 +185,10 @@ pub struct Check {
     pub prices: Vec<f64>,
     /// The search those prices came from, whatever it was ordered by.
     asked: Value,
+    /// The first search for the item, before anything was changed by hand.
+    start: Value,
+    /// When the site was asked.
+    pub seen: u64,
 }
 
 fn round(v: f64) -> f64 {
@@ -663,6 +667,8 @@ impl Check {
             loading: false,
             prices: vec![],
             asked: Value::Null,
+            start: Value::Null,
+            seen: 0,
         }
     }
 
@@ -693,8 +699,8 @@ impl Check {
             first: rows.clone(),
             rows,
             past: serde_json::from_value(v["gecmis"].clone()).unwrap_or_default(),
-            market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99 }),
-            estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8 }),
+            market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99, rough: false }),
+            estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8, rough: false }),
             prices: listings.iter().filter_map(|l| l.divine).take(10).collect(),
             listings,
             total: v["toplam"].as_u64().unwrap_or(0),
@@ -708,6 +714,8 @@ impl Check {
             rest: vec![],
             loading: false,
             asked: Value::Null,
+            start: Value::Null,
+            seen: unix_now(),
             item,
         }
     }
@@ -744,8 +752,12 @@ impl Check {
         }
         self.rest = later.to_vec();
         let asked = query(&self.item, &self.rows, &self.options)["query"].take();
+        if loosen {
+            self.start = asked.clone();
+        }
         self.judge(asked);
         self.arrange();
+        self.seen = unix_now();
         Ok(())
     }
 
@@ -794,6 +806,13 @@ impl Check {
     /// Span and trust of the estimate.
     pub fn span(&self) -> Option<Span> {
         span(self.prices.clone(), self.loosened)
+    }
+
+    /// The price for the item itself, for its label in the stash: from listings, and from the search as
+    /// it was first made, since one narrowed or widened by hand is about something else.
+    pub fn verdict(&self) -> Option<Price> {
+        let own = self.asked == self.start && self.options.onayar != Preset::Taban;
+        self.best().filter(|b| own && self.estimate == Some(*b))
     }
 
     pub fn best(&self) -> Option<Price> {
@@ -1024,6 +1043,28 @@ mod tests {
         c.arrange();
         assert_eq!(c.prices, [1.0, 2.0, 3.0]);
         assert_eq!(c.listings.iter().map(|l| l.divine.unwrap()).collect::<Vec<_>>(), [3.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn only_the_first_search_prices_the_item_itself() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+        c.listings = (1..=6).map(|n| sale(n as f64, &[], &[])).collect();
+        c.start = json!("first");
+        c.judge(json!("first"));
+        assert_eq!(c.verdict(), c.estimate);
+        assert!(c.verdict().is_some());
+        c.judge(json!("changed by hand"));
+        assert!(c.estimate.is_some() && c.verdict().is_none());
+        c.judge(json!("first"));
+        c.options.onayar = Preset::Taban;
+        assert!(c.verdict().is_none());
+        // Too few listings against a price list: the panel goes by the list, and so does the label.
+        c.options.onayar = Preset::default();
+        c.listings.truncate(2);
+        c.judge(json!("first"));
+        c.market = Some(Price { divine: 9.0, samples: 40, rough: true });
+        assert!(c.verdict().is_none());
     }
 
     #[test]

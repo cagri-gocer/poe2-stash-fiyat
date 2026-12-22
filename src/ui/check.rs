@@ -947,7 +947,7 @@ mod tests {
     fn listings_beat_the_market_only_when_many() {
         let item = crate::item::parse_clipboard("Item Class: Stackable Currency\nRarity: Currency\nDivine Orb\n--------\nStack Size: 1/10").unwrap();
         let mut c = Check::scene(item, &serde_json::json!({ "piyasa": 1.0 }));
-        let e = |samples| Some(Price { divine: 2.0, samples });
+        let e = |samples| Some(Price { divine: 2.0, samples, rough: false });
         assert_eq!(best(&c).map(|p| p.divine), Some(1.0));
         c.estimate = e(3);
         assert_eq!(best(&c).map(|p| p.divine), Some(1.0));

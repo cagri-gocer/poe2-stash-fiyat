@@ -171,7 +171,7 @@ impl Renderer {
             Label::Failed => return self.strip(pm, r, k, row, &[(crate::lang::t("hata", "error").into(), RED)], false),
         };
         let total = price.divine * stack as f64;
-        let approx = if price.samples < 3 { "~" } else { "" };
+        let approx = if price.approx() { "~" } else { "" };
         let span = |c: Cur| (format!("{approx}{}{}", amount(rates.of(total, c)), c.letter()), c.colour());
 
         // A frame around every item shows which prices belong together.
@@ -326,7 +326,7 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str, doing: Option<&s
     match c.best() {
         Some(p) => {
             let one = p.divine * i.stack as f64;
-            let approx = if p.samples < 3 { "~" } else { "" };
+            let approx = if p.approx() { "~" } else { "" };
             out.push(
                 Line::new(format!("{approx}{} div", amount(one)), GOLD, 26.0)
                     .and(format!("{} ex · {} c", amount(one * r.exalted), amount(one * r.chaos)), WHITE)
