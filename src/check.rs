@@ -1213,8 +1213,57 @@ impl Check {
 
     /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
     /// Not for every frame: ask again only when the number or the listings change.
-    pub fn buy(&self, _want: u32) -> Option<Buy> {
-        None
+    pub fn buy(&self, want: u32) -> Option<Buy> {
+        /// More than anyone buys at once; the work grows with it.
+        const MOST: u32 = 10_000;
+        self.bulk.as_ref()?;
+        // Whole trades in packs of one, two, four… so that any number of them can be made up.
+        let mut packs: Vec<(usize, u32, f64)> = vec![];
+        let mut there = 0u32;
+        for (n, l) in self.listings.iter().enumerate() {
+            let (Some(price), lot) = (l.divine.filter(|p| p.is_finite() && *p > 0.0), l.lot.max(1)) else { continue };
+            let mut left = (l.stock.unwrap_or(lot) / lot).min(want.min(MOST).div_ceil(lot));
+            let mut size = 1;
+            while left > 0 {
+                let pieces = lot.saturating_mul(size.min(left));
+                packs.push((n, pieces, price * pieces as f64));
+                there = there.saturating_add(pieces);
+                left -= size.min(left);
+                size *= 2;
+            }
+        }
+        let want = want.min(MOST).min(there) as usize;
+        if want == 0 {
+            return None;
+        }
+        // The least that at least so many pieces cost, and whether the pack at hand is part of it.
+        let mut cost = vec![f64::INFINITY; want + 1];
+        cost[0] = 0.0;
+        let mut taken = vec![false; packs.len() * (want + 1)];
+        for (n, (_, pieces, price)) in packs.iter().enumerate() {
+            for w in (1..=want).rev() {
+                let with = cost[w.saturating_sub(*pieces as usize)] + price;
+                if with < cost[w] - 1e-12 {
+                    cost[w] = with;
+                    taken[n * (want + 1) + w] = true;
+                }
+            }
+        }
+        let mut out = Buy { pieces: 0, divine: cost[want], from: vec![] };
+        let mut w = want;
+        for (n, (listing, pieces, _)) in packs.iter().enumerate().rev() {
+            if w > 0 && taken[n * (want + 1) + w] {
+                w = w.saturating_sub(*pieces as usize);
+                out.pieces += pieces;
+                match out.from.iter_mut().find(|f| f.0 == *listing) {
+                    Some(f) => f.1 += pieces,
+                    None => out.from.push((*listing, *pieces)),
+                }
+            }
+        }
+        let each = |n: usize| self.listings[n].divine.unwrap_or(0.0);
+        out.from.sort_by(|a, b| each(a.0).total_cmp(&each(b.0)));
+        Some(out)
     }
 
     /// Span and trust of the estimate.
@@ -1859,6 +1908,32 @@ Item Level: 80
         assert!(e.divine > 0.0);
         c.bulk = Some("divine".into());
         assert_eq!(c.verdict(), None);
+    }
+
+    #[test]
+    fn the_cheapest_way_to_a_number_of_pieces() {
+        let market = Market::rates(&[("divine", 1.0)]);
+        let of = |list: &[(f64, u32, u32)]| {
+            let found: Vec<Value> = list.iter().enumerate().map(|(n, (pay, lot, stock))| offer(&format!("s{n}"), *pay, "divine", *lot, *stock)).collect();
+            let mut c = regal(1);
+            c.take_offers(found.iter(), "", &market);
+            move |want| c.buy(want).map(|b| (b.pieces, (b.divine * 100.0).round() / 100.0, b.from.iter().map(|(n, p)| (c.listings[*n].seller.clone(), *p)).collect::<Vec<_>>()))
+        };
+        let s = |n: usize, p: u32| (format!("s{n}"), p);
+        // The cheapest seller only sells a hundred at a time.
+        let buy = of(&[(100.0, 100, 500), (3.0, 1, 5), (4.0, 1, 9)]);
+        assert_eq!(buy(7), Some((7, 23.0, vec![s(1, 5), s(2, 2)])));
+        assert_eq!(buy(90), Some((100, 100.0, vec![s(0, 100)])));
+        assert_eq!(buy(0), None);
+        // More than there are: all of them.
+        assert_eq!(buy(9999).unwrap().0, 514);
+        // One dear piece is cheaper than a second pack.
+        assert_eq!(of(&[(10.0, 5, 50), (3.0, 1, 50)])(6), Some((6, 13.0, vec![s(0, 5), s(1, 1)])));
+        // A pack too many is cheaper than single pieces.
+        assert_eq!(of(&[(10.0, 5, 50), (3.0, 1, 50)])(9), Some((10, 20.0, vec![s(0, 10)])));
+        // Less in stock than one lot.
+        assert_eq!(of(&[(1.0, 10, 9)])(3), None);
+        assert_eq!(Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [{}] })).buy(1), None);
     }
 
     #[test]
