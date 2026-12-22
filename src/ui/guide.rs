@@ -127,7 +127,8 @@ fn penalty(act: u32) -> String {
 
 /// The six acts as milestones on one road: this character's time and the best one.
 fn clocks(ui: &mut egui::Ui, a: &Acts, act: u32) {
-    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::hover());
+    let timed = a.now.iter().any(|s| *s > 0) || a.best.iter().any(Option::is_some);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), if timed { 74.0 } else { 40.0 }), Sense::hover());
     let p = ui.painter();
     let step = r.width() / 6.0;
     let y = r.top() + 17.0;
@@ -144,6 +145,9 @@ fn clocks(ui: &mut egui::Ui, a: &Acts, act: u32) {
         }
         p.circle(c, 13.0, if a.done[i] { tone } else { VOID }, Stroke::new(1.6_f32, if now || a.done[i] { tone } else { AXIS }));
         p.text(c, Align2::CENTER_CENTER, i + 1, display(15.0), if a.done[i] { COAL } else if now { tone } else { INK2 });
+        if !timed {
+            continue;
+        }
         let time = if a.now[i] > 0 { clock(a.now[i]) } else { "–".into() };
         p.text(c + vec2(0.0, 20.0), Align2::CENTER_TOP, time, body(13.5), if a.now[i] > 0 { INK } else { INK2 });
         if let Some(b) = a.best[i] {

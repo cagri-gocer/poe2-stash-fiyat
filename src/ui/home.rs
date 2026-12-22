@@ -124,7 +124,7 @@ fn pulse(u: &Ui, v: View) -> Pulse {
                 sat(if *c > 0.0 { GREEN } else { RED }, tip, Go::Market(e.name.clone()))
             });
             let rung = d.prefs.alarmlar.iter().filter(|a| a.caldi.is_some()).count();
-            let text = if d.ready { format!("1 div = {} ex", num(d.exalted)) } else { t("Yükleniyor", "Loading").into() };
+            let text = if rung > 0 { tf!("{rung} fiyat alarmı çaldı", "{rung} price alarms rang") } else if d.ready { format!("1 div = {} ex", num(d.exalted)) } else { t("Yükleniyor", "Loading").into() };
             Pulse { lit: d.ready, count: rung, text, sats: sats.collect(), ..Default::default() }
         }
         View::Trades => {
@@ -227,7 +227,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let mut zoom = None;
     if let Some((v, since)) = u.home.dive {
         let p = ((now - since) / 0.26).clamp(0.0, 1.0) as f32;
-        if p >= 1.0 {
+        if p >= 1.0 || crate::window::calm() {
             (u.home.dive, u.home.open) = (None, None);
             return u.go(v);
         }
@@ -306,6 +306,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     // ---- names ----
     let small = pic.width() < 760.0;
     let seen = (((now - born - 0.5) / 0.7).clamp(0.0, 1.0) as f32).powf(0.7);
+    let seen = if crate::window::calm() { 1.0 } else { seen };
     if seen < 1.0 {
         ui.ctx().request_repaint();
     }
@@ -330,7 +331,8 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
                 }
                 over(&p, pos2(x, r.bottom() - 1.0), Align2::CENTER_TOP, &line, body(12.0), if l.alert { BAD } else { INK2 });
             }
-            if l.count > 0 {
+            // The line below already says how many.
+            if l.count > 0 && small {
                 count(&p, pos2(r.right() + 10.0, r.center().y), l.count, if l.alert { BAD } else { c });
             }
         }

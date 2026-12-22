@@ -430,7 +430,7 @@ fn saved(u: &mut Ui, ui: &mut egui::Ui) {
                         return;
                     }
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    if link(ui, tr("Sil", "Delete")).clicked() {
+                    if erase(ui) {
                         gone = Some(n);
                     }
                     if link(ui, tr("Kısayol yap", "Make a hotkey")).on_hover_text(tr("Bir tuşa bağlamak için makrolara ekler", "Adds it to your macros so a key can be set")).clicked() {
@@ -558,7 +558,6 @@ fn pick(u: &mut Ui, ui: &mut egui::Ui, t: &Token, g: std::sync::Arc<Galley>, r: 
     p.rect(r, 4.0, if hot { RAISED } else { TILE }, Stroke::new(1.0_f32, tone.map_or(LINE, |c| fade(c, 0.8))), StrokeKind::Inside);
     if let Some(c) = tone {
         p.rect_filled(r.shrink(1.0), 4.0, fade(c, 0.08));
-        p.rect_filled(Rect::from_min_size(r.min, vec2(3.0, r.height())), 0.0, c);
     }
     p.galley(r.min + vec2(14.0, 9.0), g, INK);
     let at = Rect::from_min_max(pos2(r.left() + 14.0, r.bottom() - 32.0), r.max - vec2(8.0, 6.0));

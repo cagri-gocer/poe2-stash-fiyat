@@ -48,11 +48,20 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     section(ui, |ui| program(u, ui));
 }
 
+/// The name in front of a row of choices.
+fn before(ui: &mut egui::Ui, s: &str) {
+    ui.allocate_ui_with_layout(vec2(60.0, 24.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(60.0);
+        say(ui, s);
+    });
+}
+
 fn look(u: &mut Ui, ui: &mut egui::Ui) {
     h2(ui, t("Dil ve boyut", "Language and size"));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
     chips(ui, |ui| {
+        before(ui, t("Dil", "Language"));
         for (l, name) in [(Lang::Oto, t("Windows'un dili", "As Windows")), (Lang::Tr, "Türkçe"), (Lang::En, "English")] {
             if pill(ui, name, u.d.prefs.dil == l).clicked() {
                 crate::lang::choose(l);
@@ -64,6 +73,7 @@ fn look(u: &mut Ui, ui: &mut egui::Ui) {
         }
     });
     chips(ui, |ui| {
+        before(ui, t("Boyut", "Size"));
         for k in [0.85, 1.0, 1.15, 1.3, 1.5] {
             let n = (k * 100.0_f32).round();
             if pill(ui, &tf!("%{n}", "{n}%"), (u.d.prefs.olcek - k).abs() < 0.01).clicked() {
@@ -353,7 +363,7 @@ pub fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<
             resp.surrender_focus();
         }
     }
-    let line = if waits { MOLTEN } else if resp.hovered() { VERDIGRIS } else { AXIS };
+    let line = if waits { MOLTEN } else if resp.hovered() { VERDIGRIS } else { EDGE };
     ui.painter().rect(r, 3.0, TILE, Stroke::new(1.0_f32, line), StrokeKind::Inside);
     let (shown, ink) = match (waits, now.is_empty()) {
         (true, _) => (t("tuşa bas…", "press a key…"), MOLTEN),
@@ -424,7 +434,7 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
                 if ui.add_enabled_ui(game, |ui| link(ui, t("Çalıştır", "Run"))).inner.on_disabled_hover_text(t("Path of Exile 2 açık değil", "Path of Exile 2 is not running")).clicked() {
                     run = Some(i);
                 }
-                if link(ui, t("Sil", "Delete")).clicked() {
+                if erase(ui) {
                     gone = Some(i);
                 }
                 turned

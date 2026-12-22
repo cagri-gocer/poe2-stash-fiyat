@@ -611,7 +611,7 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                     });
                     return;
                 }
-                if link(ui, tr("Sil", "Delete")).clicked() {
+                if erase(ui) {
                     gone = Some(i);
                 }
                 if a.caldi.is_some() && link(ui, tr("Yeniden kur", "Set again")).clicked() {

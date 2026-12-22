@@ -128,7 +128,7 @@ fn orb(ui: &mut egui::Ui, u: &Ui, r: f32) {
     let (at, resp) = ui.allocate_exact_size(Vec2::splat(r * 2.0 + 12.0), Sense::hover());
     let (o, p, c) = (at.center(), ui.painter(), violet());
     let busy = u.d.desk.busy;
-    let time = if busy { ui.input(|i| i.time) as f32 } else { 0.0 };
+    let time = if busy && !crate::window::calm() { ui.input(|i| i.time) as f32 } else { 0.0 };
     halo(p, o, r * 0.9, r * 1.35, fade(c, if busy { 0.45 } else { 0.25 }));
     p.circle(o, r, DEEP, Stroke::new(1.5_f32, fade(c, 0.8)));
     halo(p, o + vec2(0.0, r * 0.25), 0.0, r * 0.95, fade(c, 0.35));
@@ -381,7 +381,8 @@ fn groups(ui: &mut egui::Ui, p: &mut Page) {
     let many = p.form.groups.len() > 1;
     for (n, g) in p.form.groups.iter_mut().enumerate() {
         let tone = if g.kind == "not" { BAD } else { violet() };
-        plaque(ui, Margin::symmetric(14, 11), TILE, Some(fade(tone, 0.5)), |ui| {
+        let (room, back, edge) = if many { (Margin::symmetric(14, 11), TILE, Some(fade(tone, 0.5))) } else { (Margin::ZERO, Color32::TRANSPARENT, None) };
+        plaque(ui, room, back, edge, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 7.0;
             row(ui, |ui| {

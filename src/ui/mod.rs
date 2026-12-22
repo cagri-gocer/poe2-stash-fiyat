@@ -440,7 +440,7 @@ impl Ui {
                 self.messages(ui, true);
                 return;
             }
-            let mut area = ScrollArea::vertical().id_salt(self.view).auto_shrink([false, false]);
+            let mut area = ScrollArea::vertical().id_salt(self.view).auto_shrink([false, false]).scroll_bar_visibility(scroll_area::ScrollBarVisibility::AlwaysVisible);
             if std::mem::take(&mut self.moved) {
                 area = area.vertical_scroll_offset(0.0);
             }
@@ -514,14 +514,12 @@ impl Ui {
         let show = |ui: &mut egui::Ui| {
             for (t, edge, ink) in [(&self.error, BAD, BAD), (&notice, MOLTEN, INK)] {
                 let Some(t) = t else { continue };
-                let r = Frame::new().fill(RAISED).stroke(Stroke::new(1.0_f32, AXIS)).corner_radius(3).inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 8 }).show(ui, |ui| {
+                Frame::new().fill(RAISED).stroke(Stroke::new(1.0_f32, edge)).corner_radius(3).inner_margin(Margin { left: 14, right: 14, top: 8, bottom: 8 }).show(ui, |ui| {
                     if !floating {
                         ui.set_width(ui.available_width());
                     }
                     text(ui, t, BODY, ink)
                 });
-                let r = r.response.rect;
-                ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(r.left() + 3.0, r.bottom())), 0.0, edge);
             }
         };
         if floating {
@@ -556,7 +554,7 @@ impl Ui {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
             name(ui, &resp, "Ayarlar düğmesi");
             let on = resp.hovered();
-            ui.painter().circle(r.center(), 14.5, VOID, Stroke::new(1.0_f32, if on { MOLTEN } else { AXIS }));
+            ui.painter().circle(r.center(), 14.5, VOID, Stroke::new(1.0_f32, if on { MOLTEN } else { EDGE }));
             glyph(ui.painter(), "ayarlar", r.center(), 16.0, if on { MOLTEN } else { INK2 });
             focus_ring(ui, &resp, r, 15.0);
             hand(resp).on_hover_text(View::Settings.title()).clicked()
@@ -565,7 +563,7 @@ impl Ui {
             let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
             name(ui, &resp, "Ara ya da hesapla");
             let on = resp.hovered();
-            ui.painter().rect(r, 15.0, TILE, Stroke::new(1.0_f32, if on { VERDIGRIS } else { AXIS }), StrokeKind::Inside);
+            ui.painter().rect(r, 15.0, TILE, Stroke::new(1.0_f32, if on { VERDIGRIS } else { EDGE }), StrokeKind::Inside);
             ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, t("Ara ya da hesapla", "Search or calculate"), body(BODY), if on { INK } else { INK2 });
             let k = Rect::from_center_size(r.right_center() - vec2(32.0, 0.0), vec2(42.0, 18.0));
             if w > 200.0 {

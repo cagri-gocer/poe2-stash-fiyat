@@ -359,6 +359,7 @@ fn scene(u: &mut Ui, ui: &mut egui::Ui, a: &Audit) {
     });
     // Tiers: how many of each the filter shows.
     chips(ui, |ui| {
+        muted(ui, tr("Görünen / toplam", "Shown / all"));
         for (i, (_, label)) in tiers(ex).iter().enumerate() {
             let of = a.items.iter().filter(|e| e.known && !unique(e) && tier_of(e, ex) == i);
             let (shown, count) = of.fold((0, 0), |(s, n), e| (s + e.verdict.shown as usize, n + 1));

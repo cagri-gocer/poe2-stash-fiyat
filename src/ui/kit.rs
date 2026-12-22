@@ -21,6 +21,8 @@ pub const RAISED: Color32 = hex(0x1a1d1f);
 pub const DEEP: Color32 = hex(0x040505);
 pub const LINE: Color32 = hex(0x24272a);
 pub const AXIS: Color32 = hex(0x454a4c);
+/// Edge of everything that can be pressed or typed into; 3:1 against every surface.
+pub const EDGE: Color32 = hex(0x70767a);
 pub const VERDIGRIS: Color32 = hex(0x7fb5a8);
 pub const INK: Color32 = hex(0xeee9dd);
 pub const INK2: Color32 = hex(0xa8a498);
@@ -245,7 +247,7 @@ pub fn setup(ctx: &Context) {
         s.interaction.tooltip_delay = 0.05;
         s.interaction.show_tooltips_only_when_still = false;
         s.interaction.selectable_labels = false;
-        s.animation_time = 0.1;
+        s.animation_time = if crate::window::calm() { 0.0 } else { 0.1 };
         s.url_in_tooltip = false;
         let v = &mut s.visuals;
         v.override_text_color = None;
@@ -272,7 +274,7 @@ pub fn setup(ctx: &Context) {
             expansion: 0.0,
         };
         v.widgets.noninteractive = w(PANEL, LINE, INK);
-        v.widgets.inactive = w(RAISED, AXIS, INK);
+        v.widgets.inactive = w(RAISED, EDGE, INK);
         v.widgets.hovered = w(RAISED, VERDIGRIS, INK);
         v.widgets.active = w(RAISED, MOLTEN, INK);
         v.widgets.open = w(RAISED, VERDIGRIS, INK);
@@ -367,7 +369,7 @@ pub fn focus_ring(ui: &Ui, resp: &Response, r: Rect, radius: f32) {
 }
 
 pub fn btn(ui: &mut Ui, label: &str) -> Response {
-    press(ui, label, 13.5, vec2(11.0, 5.0), 3.0, |h| Look { fill: RAISED, line: if h { VERDIGRIS } else { AXIS }, ink: INK })
+    press(ui, label, 13.5, vec2(11.0, 5.0), 3.0, |h| Look { fill: RAISED, line: if h { VERDIGRIS } else { EDGE }, ink: INK })
 }
 /// The one golden button of a section.
 pub fn main_btn(ui: &mut Ui, label: &str) -> Response {
@@ -376,11 +378,11 @@ pub fn main_btn(ui: &mut Ui, label: &str) -> Response {
         Look { fill: c, line: c, ink: COAL }
     })
 }
-/// One of several choices.
+/// One of several choices. The chosen one is lit but not filled: solid gold is for the main button.
 pub fn pill(ui: &mut Ui, label: &str, on: bool) -> Response {
     press(ui, label, 13.0, vec2(11.0, 3.0), 13.0, |h| match on {
-        true => Look { fill: MOLTEN, line: MOLTEN, ink: COAL },
-        false => Look { fill: Color32::TRANSPARENT, line: if h { VERDIGRIS } else { AXIS }, ink: if h { INK } else { INK2 } },
+        true => Look { fill: hex(0x2c2412), line: MOLTEN, ink: MOLTEN },
+        false => Look { fill: Color32::TRANSPARENT, line: if h { VERDIGRIS } else { EDGE }, ink: if h { INK } else { INK2 } },
     })
 }
 /// A switch in a list row: green when `good`, else red.
@@ -388,7 +390,7 @@ pub fn mark(ui: &mut Ui, label: &str, on: bool, good: bool) -> Response {
     press(ui, label, SMALL, vec2(9.0, 2.5), 3.0, |h| match (on, good) {
         (true, true) => Look { fill: hex(0x173a24), line: GOOD, ink: hex(0xb6f3c7) },
         (true, false) => Look { fill: hex(0x4b1f1a), line: BAD, ink: hex(0xffb4aa) },
-        _ => Look { fill: Color32::TRANSPARENT, line: AXIS, ink: if h { INK } else { INK2 } },
+        _ => Look { fill: Color32::TRANSPARENT, line: EDGE, ink: if h { INK } else { INK2 } },
     })
 }
 /// Underlined small text.
@@ -402,6 +404,23 @@ pub fn link(ui: &mut Ui, label: &str) -> Response {
     ui.painter().galley(at, g, c);
     focus_ring(ui, &resp, r, 2.0);
     hand(resp)
+}
+
+/// A link that deletes only when pressed a second time within a few seconds.
+pub fn erase(ui: &mut Ui) -> bool {
+    let id = ui.next_auto_id().with("sil");
+    let now = ui.input(|i| i.time);
+    let asked = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 4.0);
+    if !link(ui, if asked { t("Emin misin? Sil", "Sure? Delete") } else { t("Sil", "Delete") }).clicked() {
+        return false;
+    }
+    if asked {
+        ui.data_mut(|d| d.remove::<f64>(id));
+    } else {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(4100));
+    }
+    asked
 }
 
 pub fn check(ui: &mut Ui, on: &mut bool, label: &str) -> Response {
@@ -420,7 +439,7 @@ pub fn check_job(ui: &mut Ui, on: &mut bool, label: &str, mut job: LayoutJob) ->
         resp.mark_changed();
     }
     let b = Rect::from_min_size(pos2(r.left(), r.top() + 1.0), Vec2::splat(16.0));
-    let line = if *on { MOLTEN } else if resp.hovered() { VERDIGRIS } else { AXIS };
+    let line = if *on { MOLTEN } else if resp.hovered() { VERDIGRIS } else { EDGE };
     ui.painter().rect(b, 3.0, if *on { MOLTEN } else { TILE }, Stroke::new(1.0_f32, line), StrokeKind::Inside);
     if *on {
         let p = |x: f32, y: f32| b.min + vec2(x, y);
@@ -538,6 +557,9 @@ pub fn plaque<R>(ui: &mut Ui, margin: Margin, fill: Color32, edge: Option<Color3
     });
     let r = out.response.rect;
     let corner = 11.0;
+    if fill == Color32::TRANSPARENT && edge.is_none() {
+        return out.inner;
+    }
     let line = edge.map_or(LINE, |c| fade(c, 0.5));
     let mut all = vec![PathShape::convex_polygon(cut(r, corner), fill, Stroke::new(1.0_f32, line)).into()];
     if let Some(c) = edge {

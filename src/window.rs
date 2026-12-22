@@ -435,6 +435,16 @@ pub fn windows_version() -> String {
 const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 const RUN_NAME: *const u16 = w!("StashFiyat");
 
+/// Whether the user switched off animations in Windows; asked once.
+pub fn calm() -> bool {
+    static CALM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *CALM.get_or_init(|| {
+        let mut on: i32 = 1;
+        let ok = unsafe { SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &mut on as *mut i32 as *mut _, 0) };
+        ok != 0 && on == 0
+    })
+}
+
 /// Whether Windows starts the program when the user signs in.
 pub fn starts_with_windows() -> bool {
     unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, RUN_NAME, RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }

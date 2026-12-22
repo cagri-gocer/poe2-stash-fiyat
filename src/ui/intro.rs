@@ -104,7 +104,7 @@ fn first(u: &mut Ui, ui: &mut egui::Ui) -> bool {
             let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 74.0), Sense::click());
             name(ui, &resp, name_);
             let on = resp.hovered() || resp.has_focus();
-            ui.painter().rect(r, 3.0, if on { RAISED } else { PANEL }, Stroke::new(1.0_f32, if on { MOLTEN } else { AXIS }), StrokeKind::Inside);
+            ui.painter().rect(r, 3.0, if on { RAISED } else { PANEL }, Stroke::new(1.0_f32, if on { MOLTEN } else { EDGE }), StrokeKind::Inside);
             ui.painter().text(r.center() - vec2(0.0, 10.0), Align2::CENTER_CENTER, name_, display(22.0), if on { MOLTEN } else { INK });
             ui.painter().text(r.center() + vec2(0.0, 17.0), Align2::CENTER_CENTER, line, body(SMALL), INK2);
             if hand(resp).clicked() {

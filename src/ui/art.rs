@@ -182,11 +182,11 @@ impl Scene {
         for (i, (now, want)) in self.now.iter_mut().zip(want).enumerate() {
             // From the front to the back, a moment apart.
             let wait = born + i as f64 * 0.07;
-            if t < wait {
+            if t < wait && !crate::window::calm() {
                 moving = true;
                 continue;
             }
-            let by = (want - *now) * (dt * 9.0).min(1.0);
+            let by = (want - *now) * if crate::window::calm() { 1.0 } else { (dt * 9.0).min(1.0) };
             if (want - *now).abs() > 0.012 {
                 *now += by;
                 (moving, changed) = (true, true);
@@ -239,7 +239,17 @@ pub fn banner(ui: &Ui, v: View, r: Rect) {
     let made = cached(ui.ctx(), Id::new("sayfa basi"), (px.0 * 100 + v as u32, px.1), || {
         let small = resize(head(v)?, px.0.max(1), px.1.max(1), FilterType::Triangle);
         let floor = super::kit::VOID.to_array();
-        let px = small.pixels().map(|p| Color32::from_rgb(p[0].max(floor[0]), p[1].max(floor[1]), p[2].max(floor[2])));
+        // The floor of the room runs out into the dark instead of being cut off.
+        let soft = |v: u32, n: u32, part: f32| {
+            let t = ((n - v) as f32 / (n as f32 * part)).min(1.0);
+            t * t * (3.0 - 2.0 * t)
+        };
+        let (w, h) = small.dimensions();
+        let px = small.enumerate_pixels().map(|(x, y, p)| {
+            let k = soft(x, w, 0.07) * soft(y, h, 0.38);
+            let c = |i: usize| ((p[i] as f32 * k) as u8).max(floor[i]);
+            Color32::from_rgb(c(0), c(1), c(2))
+        });
         Some(ColorImage::new([small.width() as usize, small.height() as usize], px.collect()))
     });
     if let Some(t) = made {

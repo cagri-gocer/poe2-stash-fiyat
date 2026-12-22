@@ -176,6 +176,8 @@ fn letters(u: &mut Ui, ui: &mut egui::Ui) {
     let (closed, open): (Vec<&Trade>, Vec<&Trade>) = all.into_iter().partition(|t| t.done);
     if open.is_empty() {
         nothing(ui);
+    } else if !d.game {
+        muted(ui, t("Soluk düğmeler oyuna yazar; Path of Exile 2 açılınca çalışır.", "The dimmed buttons write into the game; they work once Path of Exile 2 is running."));
     }
     let two = ui.available_width() >= 760.0 && open.len() > 1;
     columns(ui, if two { &[1.0, 1.0] } else { &[1.0] }, 760.0, |ui, col| {
@@ -339,7 +341,7 @@ fn past(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
             return;
         }
         ui.spacing_mut().item_spacing.x = 12.0;
-        if link(ui, t("Sil", "Delete")).clicked() {
+        if erase(ui) {
             actions::trade(&u.app, o.id, true);
             u.refresh();
         }
@@ -717,7 +719,7 @@ fn answers(ui: &mut egui::Ui, id: &str, kept: &mut Option<Vec<Answer>>, incoming
                     if i > 0 && link(ui, "↑").on_hover_text(t("Yukarı al", "Move up")).clicked() {
                         up = Some(i);
                     }
-                    if link(ui, t("Sil", "Delete")).clicked() {
+                    if erase(ui) {
                         gone = Some(i);
                     }
                 };
@@ -816,7 +818,7 @@ fn sounds(u: &mut Ui, ui: &mut egui::Ui, d: &mut Deals) {
                 combo(ui, "birim", &["divine", "exalted", "chaos"].map(|x| (x.to_string(), x)), &mut r.birim);
                 muted(ui, t("ve üstü", "or more"));
                 sound_box(u, ui, "ses", &mut r.ses, volume, PUT[i]);
-                if link(ui, t("Sil", "Delete")).clicked() {
+                if erase(ui) {
                     gone = Some(i);
                 }
             });

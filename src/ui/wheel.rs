@@ -518,7 +518,7 @@ fn edit(u: &Ui, ui: &mut egui::Ui, w: &mut Wheel, found: &[Choice]) -> bool {
                 if i > 0 && link(ui, t("Yukarı", "Up")).clicked() {
                     up = Some(i);
                 }
-                if link(ui, t("Sil", "Remove")).clicked() {
+                if erase(ui) {
                     gone = Some(i);
                 }
             });
