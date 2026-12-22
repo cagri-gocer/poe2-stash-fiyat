@@ -261,6 +261,8 @@ pub struct Listing {
     pub props: Vec<(String, String)>,
     pub mods: Vec<(String, Option<String>)>,
     pub whisper: String,
+    /// The estimate rests on it, see [`Check::counted`].
+    counted: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -749,6 +751,7 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
         props: it.props,
         mods: it.mods.into_iter().map(|m| (m.text, m.tier)).collect(),
         whisper: x["whisper"].as_str().unwrap_or("").into(),
+        counted: false,
     })
 }
 
@@ -815,24 +818,26 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             props: vec![],
             mods: vec![],
             whisper,
+            counted: false,
         })
     };
     x["offers"].as_array().into_iter().flatten().filter_map(one).collect()
 }
 
-/// Prices for one piece the estimate may rest on, from offers sorted cheapest first: one for each
+/// Offers the estimate may rest on, by their place in a list sorted cheapest first: one for each
 /// seller, and none from a stock too small to be more than bait beside what others have.
-fn fair(list: &[Listing]) -> Vec<f64> {
+fn fair(list: &[Listing]) -> Vec<usize> {
     let mut sellers = std::collections::HashSet::new();
-    let real: Vec<(&Listing, f64)> = list
+    let real: Vec<(usize, &Listing)> = list
         .iter()
-        .filter_map(|l| Some((l, l.divine?)))
-        .filter(|(l, _)| l.stock.is_none_or(|s| s >= l.lot) && (l.seller.is_empty() || sellers.insert(l.seller.as_str())))
+        .enumerate()
+        .filter(|(_, l)| l.divine.is_some())
+        .filter(|(_, l)| l.stock.is_none_or(|s| s >= l.lot) && (l.seller.is_empty() || sellers.insert(l.seller.as_str())))
         .collect();
-    let mut stocks: Vec<u32> = real.iter().take(20).filter_map(|(l, _)| l.stock).collect();
+    let mut stocks: Vec<u32> = real.iter().take(20).filter_map(|(_, l)| l.stock).collect();
     stocks.sort_unstable();
     let usual = stocks.get(stocks.len() / 2).copied().unwrap_or(0);
-    real.iter().filter(|(l, _)| l.stock.is_none_or(|s| s as u64 * 5 >= usual as u64)).map(|(_, d)| *d).take(10).collect()
+    real.iter().filter(|(_, l)| l.stock.is_none_or(|s| s as u64 * 5 >= usual as u64)).map(|(n, _)| *n).take(10).collect()
 }
 
 /// Answers of the last minutes, so that going back to a filter costs no request.
@@ -1041,6 +1046,7 @@ impl Check {
             props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
             mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
             whisper: text(&l["whisper"]),
+            counted: false,
         };
         let listings: Vec<Listing> = v["ilanlar"].as_array().into_iter().flatten().map(listing).collect();
         let total = v["toplam"].as_u64().unwrap_or(0);
@@ -1078,6 +1084,8 @@ impl Check {
             item,
         };
         if searched && !v["eski"].as_bool().unwrap_or(false) {
+            let near = price::near_median(&c.prices);
+            c.listings.iter_mut().take(10).for_each(|l| l.counted = l.divine.is_some_and(|d| near.contains(&d)));
             c.asked = c.asks(&c.rows, &c.options);
             (c.start, c.shown) = (c.asked.clone(), Some(c.question()));
         }
@@ -1157,8 +1165,7 @@ impl Check {
         self.listings = found.filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).flat_map(|l| offers(l, market)).collect();
         // Each price is for one piece, in one unit.
         self.listings.sort_by(|a, b| a.divine.unwrap_or(f64::INFINITY).total_cmp(&b.divine.unwrap_or(f64::INFINITY)));
-        self.prices = fair(&self.listings);
-        self.estimate = price::trimmed_mean(self.prices.clone());
+        self.rest_on(fair(&self.listings));
         self.sort();
     }
 
@@ -1172,13 +1179,24 @@ impl Check {
             }
             return;
         }
-        let mut all: Vec<f64> = self.listings.iter().filter_map(|l| l.divine).collect();
+        let price = |n: &usize| self.listings[*n].divine.unwrap_or(f64::INFINITY);
+        let mut all: Vec<usize> = (0..self.listings.len()).filter(|n| self.listings[*n].divine.is_some()).collect();
         if !cheapest_first {
-            all.sort_by(f64::total_cmp);
+            all.sort_by(|a, b| price(a).total_cmp(&price(b)));
         }
         all.truncate(10);
-        self.estimate = price::trimmed_mean(all.clone());
-        (self.prices, self.asked) = (all, asked);
+        self.rest_on(all);
+        self.asked = asked;
+    }
+
+    /// Makes the estimate from these listings.
+    fn rest_on(&mut self, used: Vec<usize>) {
+        self.prices = used.iter().filter_map(|n| self.listings[*n].divine).collect();
+        self.estimate = price::trimmed_mean(self.prices.clone());
+        let near = price::near_median(&self.prices);
+        for (n, l) in self.listings.iter_mut().enumerate() {
+            l.counted = used.contains(&n) && l.divine.is_some_and(|d| near.contains(&d));
+        }
     }
 
     /// The next listings of the search made before; the estimate stays as it is.
@@ -1227,9 +1245,10 @@ impl Check {
         });
     }
 
-    /// For every listing, in their order, whether the estimate rests on it.
+    /// For every listing, in their order, whether the estimate rests on it. All `false` where it comes
+    /// from an earlier search or, for a stackable, where the market's price is shown instead of it.
     pub fn counted(&self) -> Vec<bool> {
-        vec![true; self.listings.len()]
+        self.listings.iter().map(|l| l.counted && self.estimate.is_some() && !self.by_market()).collect()
     }
 
     /// Whether a press on this heading needs no request: the first one sorts, the next turns it round.
@@ -1264,8 +1283,15 @@ impl Check {
     }
 
     /// The note for a quick sale; none when it would be the same as [`Check::note`].
-    pub fn quick_note(&self, _r: Rates) -> Option<Note> {
-        None
+    pub fn quick_note(&self, r: Rates) -> Option<Note> {
+        // How the price of a stack has to be written is not settled yet, see `STACK_NOTES`.
+        let (divine, _) = self.quick().filter(|_| self.item.stack <= 1)?;
+        if r.exalted > 0.0 && divine * r.exalted < LEAST_NOTE {
+            return None;
+        }
+        let (amount, currency) = whole_price(divine, r)?;
+        let quick = Note { text: note(divine, r, true)?, pieces: 1, amount, currency };
+        (self.note(r, true).as_ref() != Some(&quick)).then_some(quick)
     }
 
     /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
@@ -1644,6 +1670,25 @@ Item Level: 80
     }
 
     #[test]
+    fn a_quick_sale_has_its_own_note() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i, &json!({ "ilanlar": [] }));
+        let mut of = |prices: &[f64], stack| {
+            c.item.stack = stack;
+            c.listings = prices.iter().map(|ex| sale(ex / R.exalted, &[], &[])).collect();
+            c.judge(json!("one"));
+            (c.note(R, true).map(|n| n.text), c.quick_note(R).map(|n| n.text))
+        };
+        let price = |n: &str| Some(format!("~price {n}"));
+        assert_eq!(of(&[24.0, 25.0, 30.0, 32.0, 34.0], 1), (price("29 exalted"), price("24 exalted")));
+        // The same as the other, too few to tell, and a stack.
+        assert_eq!(of(&[24.0, 24.0, 24.0, 24.0], 1), (price("24 exalted"), None));
+        assert_eq!(of(&[24.0, 30.0], 1).1, None);
+        assert_eq!(of(&[24.0, 25.0, 30.0, 32.0, 34.0], 5).1, None);
+        assert_eq!(of(&[0.3, 0.4, 0.4, 2.0], 1).1, None);
+    }
+
+    #[test]
     fn a_check_starts_with_the_players_defaults() {
         let i = parse_clipboard(BOOTS).unwrap();
         let mut cfg: crate::config::Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
@@ -1751,12 +1796,21 @@ Item Level: 80
         c.rest = vec!["a".into()];
         c.judge(json!("one"));
         let first = c.estimate.unwrap();
+        // Of the ten cheapest those from 0.4 to 2.5 times the middle one.
+        let on: Vec<u32> = c.listings.iter().zip(c.counted()).filter(|(_, on)| *on).map(|(l, _)| l.divine.unwrap() as u32).collect();
+        assert_eq!((on.first(), on.last(), on.len()), (Some(&3), Some(&10), first.samples as usize));
+        // The mark stays with its listing.
+        c.shown = Some(c.question());
+        c.sort_here(Sort::Fiyat, true);
+        assert!(!c.counted()[0] && c.counted()[10]);
+        (c.options.sira, c.options.ters) = (Sort::Fiyat, false);
         assert_eq!(c.prices.len(), 10);
         // Ordered by item level the page shows dear ones: the answer to the same search stays.
         c.options.sira = Sort::Seviye;
         c.listings = vec![sale(500.0, &[], &[]), sale(900.0, &[], &[])];
         c.judge(json!("one"));
         assert_eq!(c.estimate.unwrap().divine, first.divine);
+        assert_eq!(c.counted(), [false, false]);
         // To another search it is no answer.
         c.judge(json!("two"));
         assert!(c.estimate.is_none() && c.prices.is_empty());
@@ -1991,6 +2045,8 @@ Item Level: 80
         let e = c.estimate.unwrap();
         assert_eq!((e.samples, (e.divine * 200.0 * 100.0).round()), (7, 405.0));
         assert_eq!(c.prices.len(), 8);
+        let used: Vec<&str> = c.listings.iter().zip(c.counted()).filter(|(_, on)| *on).map(|(l, _)| l.seller.as_str()).collect();
+        assert_eq!(used, ["other", "s0", "s1", "s2", "s3", "s4", "lots"]);
         // Sellers ask more than the exchange pays, so the price list decides where it knows the item.
         c.market = Some(Price { divine: 0.03, samples: 99, rough: false });
         assert!(c.quick().is_none() && c.answers(&c.rows, &Options { odeme: "chaos".into(), ..c.options.clone() }));

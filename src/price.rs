@@ -232,16 +232,24 @@ fn spark(l: &Value) -> Vec<Option<f64>> {
     line["data"].as_array().into_iter().flatten().map(Value::as_f64).collect()
 }
 
+/// Prices this close to the median are taken for real.
+pub fn near_median(v: &[f64]) -> std::ops::RangeInclusive<f64> {
+    let mut v = v.to_vec();
+    v.sort_by(f64::total_cmp);
+    let mid = v.len() / 2;
+    let median = if v.len() % 2 == 1 { v[mid] } else if mid > 0 { (v[mid - 1] + v[mid]) / 2.0 } else { 0.0 };
+    median * 0.4..=median * 2.5
+}
+
 /// Mean after discarding listings far from the median (price fixing, joke prices).
 pub fn trimmed_mean(mut v: Vec<f64>) -> Option<Price> {
     v.retain(|x| x.is_finite() && *x > 0.0);
     if v.is_empty() {
         return None;
     }
-    v.sort_by(f64::total_cmp);
-    let mid = v.len() / 2;
-    let median = if v.len() % 2 == 1 { v[mid] } else { (v[mid - 1] + v[mid]) / 2.0 };
-    v.retain(|x| *x >= median * 0.4 && *x <= median * 2.5);
+    let near = near_median(&v);
+    let median = near.start() / 0.4;
+    v.retain(|x| near.contains(x));
     if v.is_empty() {
         return Some(Price { divine: median, samples: 1, rough: false });
     }
