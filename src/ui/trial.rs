@@ -5,7 +5,8 @@
 //!   sahne <json>          kayıtlı veriyi yükle (site ve oyun olmadan dolu ekranlar)
 //!   canli                 siteye bağlanan iş parçacıklarını başlat
 //!   boyut <en> <boy> [ölçek]
-//!   git <sayfa>           agac stash fiyat piyasa ticaret harita filtre regex modlar rehber notlar ayarlar
+//!   git <sayfa>           agac stash fiyat ara piyasa ticaret harita kayit filtre regex modlar rehber notlar ayarlar
+//!   dil tr | en
 //!   bekle <saniye>
 //!   bas <yazı>            yazısı bununla başlayan ilk şeye tıkla
 //!   uzerine <yazı>        fareyi üzerine götür
@@ -173,6 +174,7 @@ impl Trial {
                 self.scale = n.get(2).copied().unwrap_or(1.0);
                 self.settle();
             }
+            "dil" => crate::lang::choose(if rest == "en" { crate::lang::Lang::En } else { crate::lang::Lang::Tr }),
             "git" => {
                 let v = View::ALL.into_iter().find(|v| v.id() == rest).with_context(|| format!("sayfa yok: {rest}"))?;
                 self.ui.go(v);

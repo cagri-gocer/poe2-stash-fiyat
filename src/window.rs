@@ -311,6 +311,11 @@ pub fn only_copy() -> bool {
     }
 }
 
+/// Whether Windows itself is set to Turkish.
+pub fn speaks_turkish() -> bool {
+    (unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() }) & 0x3ff == 0x1f
+}
+
 /// The user's Documents folder, wherever it was moved to.
 pub fn documents() -> Option<std::path::PathBuf> {
     if let Some(d) = trial() {

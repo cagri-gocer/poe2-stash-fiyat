@@ -1,9 +1,12 @@
 //! Uygulamanın penceresi: çerçevesi, sayfalar arası geçiş ve sayfaların ortak verisi.
 
+pub mod art;
 pub mod check;
+pub mod clips;
 pub mod filter;
 pub mod find;
 pub mod guide;
+pub mod home;
 pub mod images;
 pub mod kept;
 pub mod kit;
@@ -13,11 +16,11 @@ pub mod mods;
 pub mod notes;
 pub mod raster;
 pub mod regex;
+pub mod search;
 pub mod settings;
 pub mod shell;
 pub mod stash;
 pub mod trades;
-pub mod tree;
 #[cfg(debug_assertions)]
 pub mod trial;
 mod wic;
@@ -25,6 +28,7 @@ mod wic;
 use crate::actions::{self, Audit, Done, Maps};
 use crate::app::{unix_now, App, Worth};
 use crate::check::Check;
+use crate::lang::t;
 use crate::log::{Trade, Zone};
 use crate::price::Market;
 use crate::report::{self, Snapshot};
@@ -38,12 +42,15 @@ use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum View {
+    /// The hideout, the first page.
     Tree,
     Stash,
     Check,
+    Search,
     Market,
     Trades,
     Maps,
+    Clips,
     Filter,
     Regex,
     Mods,
@@ -53,13 +60,15 @@ pub enum View {
 }
 
 impl View {
-    pub const ALL: [View; 12] = [
+    pub const ALL: [View; 14] = [
         View::Tree,
         View::Stash,
         View::Check,
+        View::Search,
         View::Market,
         View::Trades,
         View::Maps,
+        View::Clips,
         View::Filter,
         View::Regex,
         View::Mods,
@@ -68,13 +77,50 @@ impl View {
         View::Settings,
     ];
 
-    /// Name of its sign, also used by the trial driver.
+    /// Name of its sign and picture, also used by the trial driver.
     pub fn id(self) -> &'static str {
-        ["agac", "stash", "fiyat", "piyasa", "ticaret", "harita", "filtre", "regex", "modlar", "rehber", "notlar", "ayarlar"][self as usize]
+        ["agac", "stash", "fiyat", "ara", "piyasa", "ticaret", "harita", "kayit", "filtre", "regex", "modlar", "rehber", "notlar", "ayarlar"][self as usize]
     }
 
     pub fn title(self) -> &'static str {
-        ["Ağaç", "Stash", "Fiyat bak", "Piyasa", "Ticaret", "Haritalar", "Loot filtresi", "Regex", "Modlar", "Hikâye", "Notlar", "Ayarlar"][self as usize]
+        let (tr, en) = [
+            ("Hideout", "Hideout"),
+            ("Stash", "Stash"),
+            ("Fiyat bak", "Price check"),
+            ("Eşya ara", "Item search"),
+            ("Piyasa", "Market"),
+            ("Ticaret", "Trades"),
+            ("Haritalar", "Maps"),
+            ("Kayıtlar", "Replays"),
+            ("Loot filtresi", "Loot filter"),
+            ("Regex", "Regex"),
+            ("Modlar", "Mods"),
+            ("Hikâye", "Campaign"),
+            ("Notlar", "Notes"),
+            ("Ayarlar", "Settings"),
+        ][self as usize];
+        t(tr, en)
+    }
+
+    /// What the page is for, under its name.
+    fn about(self) -> &'static str {
+        let (tr, en) = [
+            ("", ""),
+            ("Public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar", "Prices your public tabs and writes the prices over the items in the game"),
+            ("Bir eşyayı tart: ne eder, neden eder", "Weigh an item: what it is worth and why"),
+            ("Trade sitesinde ara, aramanı sakla, yenisi düşünce haberin olsun", "Search the trade site, keep the search, hear about new listings"),
+            ("Bugün neyin değeri yükseldi, neyinki düştü", "What rose and what fell today"),
+            ("Alıcılar, sattıkların ve kazandıkların", "Buyers, what you sold and what you earned"),
+            ("Haritaların, hızın ve oturumun özeti", "Your maps, your pace and the session"),
+            ("Ölümlerin ve kaydettiğin anlar", "Your deaths and the moments you kept"),
+            ("Filtren değerli bir şeyi gizliyor mu?", "Is your filter hiding something valuable?"),
+            ("Oyunun arama kutusuna yapıştıracağın metni kurar", "Builds the text for the game's search box"),
+            ("Bir eşyaya gelebilen modlar, tier'ları ve ağırlıkları", "Which mods an item can roll, and their tiers"),
+            ("Perde perde yol, kalıcı ödülleri kaçırma", "The road act by act, no permanent reward missed"),
+            ("Aklında tutma, buraya yaz", "Do not remember it, write it down"),
+            ("Dil, tuşlar, oyun içi paneller, hesap", "Language, keys, in-game panels, account"),
+        ][self as usize];
+        t(tr, en)
     }
 }
 
@@ -140,10 +186,12 @@ pub struct Ui {
     moved: bool,
     news: (Sender<News>, Receiver<News>),
     last_check: Option<u64>,
-    pub tree: tree::Page,
+    pub home: home::Page,
     pub find: find::Find,
     pub stash: stash::Page,
     pub check: check::Page,
+    pub search: search::Page,
+    pub clips: clips::Page,
     pub market_page: market::Page,
     pub maps_page: maps::Page,
     pub filter: filter::Page,
@@ -161,6 +209,7 @@ impl Ui {
     pub fn new(app: Arc<App>) -> Ui {
         let ctx = Context::default();
         setup(&ctx);
+        art::warm();
         images::Images::install(&ctx, app.cfg.cache("simge"), true);
         let d = Arc::new(Live::of(&app));
         let kept = Kept::load(&app.cfg.cache("sayfa.json"));
@@ -180,10 +229,12 @@ impl Ui {
             typing: false,
             moved: false,
             news: channel(),
-            tree: Default::default(),
+            home: Default::default(),
             find: Default::default(),
             stash: Default::default(),
             check: Default::default(),
+            search: Default::default(),
+            clips: Default::default(),
             market_page: Default::default(),
             maps_page: Default::default(),
             filter: Default::default(),
@@ -256,7 +307,7 @@ impl Ui {
     pub fn save(&mut self) -> bool {
         let r = self.kept.save(&self.app.cfg.cache("sayfa.json"));
         if let Err(e) = &r {
-            self.error = Some(format!("Kaydedilemedi: {e}"));
+            self.error = Some(tf!("Kaydedilemedi: {e}", "Could not be saved: {e}"));
         }
         r.is_ok()
     }
@@ -347,12 +398,12 @@ impl Ui {
         let home = self.view == View::Tree;
         if !home {
             let side = Frame::new().fill(VOID).inner_margin(Margin { left: if narrow { 10 } else { 14 }, right: 0, top: 14, bottom: 14 });
-            let w = if narrow { 48.0 } else { 144.0 };
+            let w = if narrow { 56.0 } else { 158.0 };
             SidePanel::left("menu").frame(side).resizable(false).show_separator_line(false).exact_width(w).show(ctx, |ui| self.menu(ui, narrow));
         }
         CentralPanel::default().frame(Frame::new().fill(VOID)).show(ctx, |ui| {
             if home {
-                tree::show(self, ui);
+                home::show(self, ui);
                 self.messages(ui, true);
                 return;
             }
@@ -361,27 +412,44 @@ impl Ui {
                 area = area.vertical_scroll_offset(0.0);
             }
             area.show(ui, |ui| {
-                let left = ui.max_rect().left();
-                let page = Margin { left: 24, right: 18, top: 16, bottom: 40 };
-                let r = Frame::new().inner_margin(page).show(ui, |ui| {
+                self.head(ui);
+                let page = Margin { left: 20, right: 18, top: 6, bottom: 40 };
+                Frame::new().inner_margin(page).show(ui, |ui| {
                     ui.set_width(ui.available_width().min(1156.0));
                     ui.spacing_mut().item_spacing.y = 14.0;
-                    set_branch(ui, left + 8.0);
                     self.messages(ui, false);
                     // Sections stand apart; inside them things are closer.
                     // The page keeps its own ids: a message coming up above must not take
                     // the keyboard away from the field being typed in.
                     ui.scope_builder(egui::UiBuilder::new().id(("sayfa", self.view)), |ui| self.page(ui));
                 });
-                let (top, end) = (r.response.rect.top() + 40.0, r.response.rect.bottom() - 40.0);
-                if end > top {
-                    let line = ui.painter().clone().with_layer_id(LayerId::background());
-                    line.vline(left + 8.0, top..=end, Stroke::new(1.0_f32, AXIS));
-                }
             });
         });
         find::show(self, ctx);
         self.typing = ctx.wants_keyboard_input();
+    }
+
+    /// The page's name beside its thing, lit by its own lamp.
+    fn head(&self, ui: &mut egui::Ui) {
+        let v = self.view;
+        let wide = ui.available_width().min(1194.0);
+        let (r, _) = ui.allocate_exact_size(vec2(wide, 128.0), Sense::hover());
+        if !ui.is_rect_visible(r) {
+            return;
+        }
+        let c = art::accent(v);
+        if v == View::Settings {
+            glyph(ui.painter(), v.id(), pos2(r.right() - 90.0, r.center().y), 74.0, fade(c, 0.35));
+        } else {
+            art::banner(ui, v, r);
+        }
+        let p = ui.painter();
+        let at = pos2(r.left() + 22.0, r.top() + 40.0);
+        let name = p.text(at, Align2::LEFT_TOP, v.title(), display(36.0), c);
+        let mut job = text::LayoutJob::simple(v.about().into(), body(BODY), INK2, (r.width() * 0.62 - 22.0).max(240.0));
+        job.wrap.max_rows = 2;
+        let g = p.layout_job(job);
+        p.galley(pos2(at.x + 1.0, name.bottom() + 1.0), g, INK2);
     }
 
     fn page(&mut self, ui: &mut egui::Ui) {
@@ -389,6 +457,8 @@ impl Ui {
             View::Tree => {}
             View::Stash => stash::show(self, ui),
             View::Check => check::show(self, ui),
+            View::Search => search::show(self, ui),
+            View::Clips => clips::show(self, ui),
             View::Market => market::show(self, ui),
             View::Trades => trades::show(self, ui),
             View::Maps => maps::show(self, ui),
@@ -404,7 +474,7 @@ impl Ui {
     /// The last problem and the program's notice.
     fn messages(&mut self, ui: &mut egui::Ui, floating: bool) {
         let d = self.d.clone();
-        let notice = d.message.clone().or(d.notice.as_ref().map(|n| format!("Dikkat: {n}"))).filter(|_| !d.account.is_empty());
+        let notice = d.message.clone().or(d.notice.as_ref().map(|n| tf!("Dikkat: {n}", "Note: {n}"))).filter(|_| !d.account.is_empty());
         let show = |ui: &mut egui::Ui| {
             for (t, edge, ink) in [(&self.error, BAD, BAD), (&notice, MOLTEN, INK)] {
                 let Some(t) = t else { continue };
@@ -434,7 +504,7 @@ impl Ui {
         let meta = if d.ready {
             format!("{} · 1 div = {} ex = {} c", d.league, num(d.exalted), num(d.chaos))
         } else {
-            d.activity.clone().unwrap_or("Piyasa verisi yükleniyor…".into())
+            d.activity.clone().unwrap_or(t("Piyasa verisi yükleniyor…", "Loading market prices…").into())
         };
         let home = |ui: &mut egui::Ui| {
             let g = ui.painter().layout_no_wrap("Stash Fiyat".into(), display(17.0), INK);
@@ -444,7 +514,7 @@ impl Ui {
             glyph(ui.painter(), "agac", pos2(r.left() + 13.0, r.center().y), 22.0, if lit { MOLTEN } else { VERDIGRIS });
             ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, INK);
             focus_ring(ui, &resp, r, 3.0);
-            hand(resp).on_hover_text("Ağaca dön (Esc)").clicked()
+            hand(resp).on_hover_text(t("Hideout'a dön (Esc)", "Back to the hideout (Esc)")).clicked()
         };
         let settings = |ui: &mut egui::Ui| {
             let (r, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
@@ -453,14 +523,14 @@ impl Ui {
             ui.painter().circle(r.center(), 14.5, VOID, Stroke::new(1.0_f32, if on { MOLTEN } else { AXIS }));
             glyph(ui.painter(), "ayarlar", r.center(), 16.0, if on { MOLTEN } else { INK2 });
             focus_ring(ui, &resp, r, 15.0);
-            hand(resp).on_hover_text("Ayarlar").clicked()
+            hand(resp).on_hover_text(View::Settings.title()).clicked()
         };
         let search = |ui: &mut egui::Ui, w: f32| {
             let (r, resp) = ui.allocate_exact_size(vec2(w, 30.0), Sense::click());
             name(ui, &resp, "Ara ya da hesapla");
             let on = resp.hovered();
             ui.painter().rect(r, 15.0, TILE, Stroke::new(1.0_f32, if on { VERDIGRIS } else { AXIS }), StrokeKind::Inside);
-            ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "Ara ya da hesapla", body(BODY), if on { INK } else { INK2 });
+            ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, t("Ara ya da hesapla", "Search or calculate"), body(BODY), if on { INK } else { INK2 });
             let k = Rect::from_center_size(r.right_center() - vec2(32.0, 0.0), vec2(42.0, 18.0));
             if w > 200.0 {
                 ui.painter().rect_stroke(k, 3.0, Stroke::new(1.0_f32, AXIS), StrokeKind::Inside);
@@ -506,42 +576,36 @@ impl Ui {
         }
     }
 
-    /// The pages as nodes on a branch, lit up to the open one.
+    /// The things of the hideout, small, one below the other.
     fn menu(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let offers = self.d.trades.iter().filter(|t| t.incoming && !t.done).count();
-        let step = ((ui.available_height() - 4.0) / View::ALL.len() as f32).clamp(36.0, 46.0);
+        let step = ((ui.available_height() - 4.0) / View::ALL.len() as f32).clamp(38.0, 58.0);
         ui.spacing_mut().item_spacing.y = 0.0;
         let mut next = None;
         ScrollArea::vertical().id_salt("menu").show(ui, |ui| {
-            let now = self.view as usize;
-            for (i, v) in View::ALL.into_iter().enumerate() {
+            for v in View::ALL {
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), step), Sense::click());
                 name(ui, &resp, &format!("menü {}", v.title()));
                 let p = ui.painter();
-                let c = pos2(r.left() + 16.0, r.center().y);
-                let wire = |a: f32, b: f32, lit: bool| p.vline(c.x, a..=b, Stroke::new(2.0_f32, if lit { AMBER } else { LINE }));
-                if i > 0 {
-                    wire(r.top(), c.y - 16.0, i <= now);
-                }
-                if i + 1 < View::ALL.len() {
-                    wire(c.y + 16.0, r.bottom(), i < now);
-                }
-                let (on, hot) = (i == now, resp.hovered());
+                let (on, hot, tone) = (v == self.view, resp.hovered() || resp.has_focus(), art::accent(v));
+                let rad = (step / 2.0 - 3.0).min(21.0);
+                let c = pos2(r.left() + 23.0, r.center().y);
                 if on {
-                    glow(p, c, 16.0, 0.7);
+                    halo(p, c, rad, rad + 11.0, fade(tone, 0.35));
+                    p.rect_filled(Rect::from_min_max(pos2(r.left() - if narrow { 8.0 } else { 14.0 }, c.y - rad), pos2(r.left() - if narrow { 5.0 } else { 11.0 }, c.y + rad)), 1.0, tone);
                 }
-                let (fill, line, sign) = match (on, hot) {
-                    (true, _) => (Color32::from_rgb(29, 26, 16), MOLTEN, MOLTEN),
-                    (_, true) => (VOID, VERDIGRIS, INK),
-                    _ => (VOID, AXIS, INK2),
-                };
-                p.circle(c, 15.25, fill, Stroke::new(1.5_f32, line));
-                glyph(p, v.id(), c, 17.0, sign);
+                p.circle_filled(c, rad, DEEP);
+                let bright = if on || hot { 1.0 } else { 0.62 };
+                if !art::medal(ui, p, v, c, rad, bright) {
+                    glyph(p, v.id(), c, rad * 1.05, if on || hot { tone } else { INK2 });
+                }
+                p.circle_stroke(c, rad, Stroke::new(if on { 1.6_f32 } else { 1.0 }, if on { tone } else if hot { fade(tone, 0.7) } else { AXIS }));
                 if !narrow {
-                    p.text(pos2(r.left() + 42.0, c.y), Align2::LEFT_CENTER, v.title(), body(BODY), sign);
+                    let ink = if on { tone } else if hot { INK } else { INK2 };
+                    p.text(pos2(c.x + 30.0, c.y), Align2::LEFT_CENTER, v.title(), body(BODY), ink);
                 }
                 if v == View::Trades && offers > 0 {
-                    count(p, if narrow { c + vec2(11.0, -12.0) } else { pos2(r.right() - 16.0, c.y) }, offers, MOLTEN);
+                    count(p, if narrow { c + vec2(14.0, -13.0) } else { pos2(r.right() - 14.0, c.y) }, offers, tone);
                 }
                 focus_ring(ui, &resp, r.shrink(2.0), 3.0);
                 let resp = hand(resp);

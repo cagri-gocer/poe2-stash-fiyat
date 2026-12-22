@@ -1,6 +1,9 @@
 //! Path of Exile 2 stash fiyat katmanı.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[macro_use]
+mod lang;
+
 mod actions;
 mod app;
 mod capture;

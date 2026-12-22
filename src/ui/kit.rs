@@ -1,6 +1,7 @@
 //! Pencerenin ortak parçaları: renkler, yazı tipleri, düğmeler, bölümler, tablolar, simgeler.
 
 use super::Live;
+use crate::lang::{en, t};
 use crate::item::{Mod, Rarity};
 use crate::log::days;
 use egui::epaint::{Mesh, PathShape, PathStroke, Vertex, WHITE_UV};
@@ -9,20 +10,20 @@ use egui::*;
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-const fn hex(c: u32) -> Color32 {
+pub const fn hex(c: u32) -> Color32 {
     Color32::from_rgb((c >> 16) as u8, (c >> 8) as u8, c as u8)
 }
-pub const VOID: Color32 = hex(0x081011);
-pub const PANEL: Color32 = hex(0x0d1819);
-pub const TILE: Color32 = hex(0x0a1415);
-pub const RAISED: Color32 = hex(0x152627);
+pub const VOID: Color32 = hex(0x060708);
+pub const PANEL: Color32 = hex(0x0e1011);
+pub const TILE: Color32 = hex(0x090b0c);
+pub const RAISED: Color32 = hex(0x1a1d1f);
 /// Behind item cards and codes.
-pub const DEEP: Color32 = hex(0x070d0e);
-pub const LINE: Color32 = hex(0x1c2f30);
-pub const AXIS: Color32 = hex(0x35514f);
-pub const VERDIGRIS: Color32 = hex(0x69a89a);
-pub const INK: Color32 = hex(0xe9ede5);
-pub const INK2: Color32 = hex(0x93a9a4);
+pub const DEEP: Color32 = hex(0x040505);
+pub const LINE: Color32 = hex(0x24272a);
+pub const AXIS: Color32 = hex(0x454a4c);
+pub const VERDIGRIS: Color32 = hex(0x7fb5a8);
+pub const INK: Color32 = hex(0xeee9dd);
+pub const INK2: Color32 = hex(0xa8a498);
 pub const MOLTEN: Color32 = hex(0xffd892);
 pub const AMBER: Color32 = hex(0xf0b45c);
 pub const GOOD: Color32 = hex(0x7fdc9c);
@@ -54,20 +55,21 @@ pub fn rarity(r: Rarity) -> Color32 {
 
 // ---- numbers and times ----
 
-/// A number the Turkish way with at most `decimals` places.
+/// A number written the way the chosen language does, with at most `decimals` places.
 pub fn fixed(v: f64, decimals: usize) -> String {
+    let (group, point) = if en() { (',', '.') } else { ('.', ',') };
     let t = format!("{:.*}", decimals, v.abs());
     let (whole, part) = t.split_once('.').unwrap_or((&t, ""));
     let part = part.trim_end_matches('0');
     let mut out = String::new();
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i) % 3 == 0 {
-            out.push('.');
+            out.push(group);
         }
         out.push(c);
     }
     if !part.is_empty() {
-        out = format!("{out},{part}");
+        out = format!("{out}{point}{part}");
     }
     if v < 0.0 && out.chars().any(|c| ('1'..='9').contains(&c)) { format!("-{out}") } else { out }
 }
@@ -79,7 +81,7 @@ pub fn whole(v: f64) -> String {
 /// As many places as the size of the number deserves.
 pub fn num(v: f64) -> String {
     match v.abs() {
-        a if a > 0.0 && a < 0.005 => "<0,01".into(),
+        a if a > 0.0 && a < 0.005 => t("<0,01", "<0.01").into(),
         a if a >= 100.0 => fixed(v, 0),
         a if a >= 10.0 => fixed(v, 1),
         _ => fixed(v, 2),
@@ -103,10 +105,10 @@ pub fn price(divine: Option<f64>, d: &Live) -> String {
 /// "5 dk", from seconds.
 pub fn since(s: u64) -> String {
     match s {
-        0..60 => "şimdi".into(),
-        60..3600 => format!("{} dk", s / 60),
-        3600..86400 => format!("{} sa", s / 3600),
-        _ => format!("{} gün", s / 86400),
+        0..60 => t("şimdi", "now").into(),
+        60..3600 => tf!("{} dk", "{} min", s / 60),
+        3600..86400 => tf!("{} sa", "{} h", s / 3600),
+        _ => tf!("{} gün", "{} d", s / 86400),
     }
 }
 
@@ -138,6 +140,13 @@ pub fn day_of(local: i64) -> (i64, usize, i64) {
 
 pub const MONTHS: [&str; 12] = ["Oca", "Şub", "Mar", "Nis", "May", "Haz", "Tem", "Ağu", "Eyl", "Eki", "Kas", "Ara"];
 
+const MONTHS_EN: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/// Short name of month 1 to 12.
+pub fn month(m: usize) -> &'static str {
+    t(MONTHS[m - 1], MONTHS_EN[m - 1])
+}
+
 /// "14:05"
 pub fn hour(local: i64) -> String {
     format!("{:02}:{:02}", local.rem_euclid(86400) / 3600, local.rem_euclid(3600) / 60)
@@ -146,7 +155,7 @@ pub fn hour(local: i64) -> String {
 /// "21 Ara"
 pub fn day(local: i64) -> String {
     let (d, m, _) = day_of(local);
-    format!("{d} {}", MONTHS[m - 1])
+    format!("{d} {}", month(m))
 }
 
 /// "21 Ara 14:05"
@@ -241,8 +250,8 @@ pub fn setup(ctx: &Context) {
         let v = &mut s.visuals;
         v.override_text_color = None;
         v.panel_fill = VOID;
-        v.window_fill = hex(0x050a0b);
-        v.window_stroke = Stroke::new(1.0_f32, VERDIGRIS);
+        v.window_fill = hex(0x0b0c0d);
+        v.window_stroke = Stroke::new(1.0_f32, AXIS);
         v.window_corner_radius = 3.into();
         v.menu_corner_radius = 3.into();
         v.popup_shadow = epaint::Shadow { offset: [0, 6], blur: 24, spread: 0, color: Color32::from_black_alpha(150) };
@@ -298,7 +307,7 @@ pub fn mixed(ui: &mut Ui, parts: &[(&str, f32, Color32)]) -> Response {
 
 /// One modifier line: tier, text and how good the roll is.
 pub fn mod_line(ui: &mut Ui, m: &Mod) {
-    let roll = m.roll.map_or(String::new(), |r| format!("  %{}", whole(r * 100.0)));
+    let roll = m.roll.map_or(String::new(), |r| tf!("  %{}", "  {}%", whole(r * 100.0)));
     let tier = m.tier.as_ref().map_or(String::new(), |t| format!("{t}  "));
     let grade = m.tier.as_deref().and_then(|t| t.get(1..)).and_then(|t| t.parse().ok()).unwrap_or(9);
     mixed(ui, &[(&tier, SMALL, [MOLTEN, GOOD, GOOD, INK2][(grade as usize).clamp(1, 4) - 1]), (&m.text, 13.5, MODS), (&roll, SMALL, INK2)]);
@@ -452,7 +461,7 @@ pub fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Respons
 /// A number typed by hand; accepts a comma or a point, empty means none. `true` when it changed.
 pub fn number(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>, width: f32) -> Response {
     let id = ui.make_persistent_id(id);
-    let shown = value.map_or(String::new(), |v| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}").replace('.', ",") });
+    let shown = value.map_or(String::new(), |v| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}").replace('.', t(",", ".")) });
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
     let mut r = ui.add(TextEdit::singleline(&mut t).id(id).font(body(13.5)).margin(Margin::symmetric(7, 4)).horizontal_align(Align::Max).desired_width(width - 14.0));
     name(ui, &r, "sayı");
@@ -485,7 +494,7 @@ pub fn copy_btn(ui: &mut Ui, label: &str, text: &str, golden: bool) -> Response 
     let id = ui.make_persistent_id(("kopya", label, text));
     let now = ui.input(|i| i.time);
     let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 1.2);
-    let label = if done { "Kopyalandı" } else { label };
+    let label = if done { t("Kopyalandı", "Copied") } else { label };
     let r = if golden { main_btn(ui, label) } else { link(ui, label) };
     if r.clicked() {
         ui.ctx().copy_text(text.into());
@@ -512,35 +521,38 @@ pub fn tip(r: Response, lines: &[String]) -> Response {
 
 // ---- boxes ----
 
-/// Where the branch beside the page runs; sections hang on it with a small knot.
-pub fn set_branch(ui: &Ui, x: f32) {
-    ui.data_mut(|d| d.insert_temp(Id::new("dal"), (x, false)));
+/// The outline of a plate with two corners cut off.
+fn cut(r: Rect, c: f32) -> Vec<Pos2> {
+    let c = c.min(r.height() / 2.0);
+    vec![pos2(r.left() + c, r.top()), r.right_top(), pos2(r.right(), r.bottom() - c), pos2(r.right() - c, r.bottom()), r.left_bottom(), pos2(r.left(), r.top() + c)]
 }
 
-fn frame<R>(ui: &mut Ui, margin: Margin, edge: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> R {
-    let out = Frame::new().fill(PANEL).stroke(Stroke::new(1.0_f32, LINE)).corner_radius(3).inner_margin(margin).show(ui, |ui| {
+/// A carved plate behind some content, with a lit edge if a colour is given.
+pub fn plaque<R>(ui: &mut Ui, margin: Margin, fill: Color32, edge: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let back = ui.painter().add(Shape::Noop);
+    let out = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_width(ui.available_width());
         // Sections stand apart; inside them things are closer.
         ui.spacing_mut().item_spacing.y = ui.ctx().style().spacing.item_spacing.y;
         add(ui)
     });
     let r = out.response.rect;
+    let corner = 11.0;
+    let line = edge.map_or(LINE, |c| fade(c, 0.5));
+    let mut all = vec![PathShape::convex_polygon(cut(r, corner), fill, Stroke::new(1.0_f32, line)).into()];
     if let Some(c) = edge {
-        ui.painter().rect_filled(Rect::from_min_max(r.min, pos2(r.left() + 3.0, r.bottom())), 0.0, c);
+        let bright = Stroke::new(2.0_f32, c);
+        all.push(PathShape::line(vec![pos2(r.left(), r.top() + corner + 26.0), pos2(r.left(), r.top() + corner), pos2(r.left() + corner, r.top()), pos2(r.left() + corner + 58.0, r.top())], bright).into());
+    } else {
+        // A hint of light along the upper edge, as on worked metal.
+        all.push(Shape::line_segment([pos2(r.left() + corner, r.top()), pos2(r.right(), r.top())], Stroke::new(1.0_f32, AXIS)));
     }
-    // A section at the left edge hangs on the page's branch.
-    let branch = ui.data(|d| d.get_temp::<(f32, bool)>(Id::new("dal")));
-    if let Some((x, seen)) = branch.filter(|(x, _)| (r.left() - x - 16.0).abs() < 2.0) {
-        let at = pos2(x, r.top() + 25.0);
-        ui.data_mut(|d| d.insert_temp(Id::new("dal"), (x, true)));
-        if seen {
-            ui.painter().circle(at, 4.5, VOID, Stroke::new(1.5_f32, VERDIGRIS));
-        } else {
-            glow(ui.painter(), at, 4.5, 0.8);
-            ui.painter().circle_filled(at, 4.5, MOLTEN);
-        }
-    }
+    ui.painter().set(back, Shape::Vec(all));
     out.inner
+}
+
+fn frame<R>(ui: &mut Ui, margin: Margin, edge: Option<Color32>, add: impl FnOnce(&mut Ui) -> R) -> R {
+    plaque(ui, margin, PANEL, edge, add)
 }
 
 /// A panel with room around its content.
@@ -842,10 +854,12 @@ pub fn lit_line(p: &Painter, points: Vec<Pos2>, width: f32, c: Color32) {
 }
 
 /// The signs of the pages, drawn in a 24 by 24 box.
-const GLYPHS: [(&str, &str); 12] = [
+const GLYPHS: [(&str, &str); 14] = [
     ("agac", "M12 8a4 4 0 1 0 0 8a4 4 0 1 0 0-8 M12 8V3 M12 16v5 M8.5 10L4 7 M15.5 10L20 7 M8.5 14L4 17 M15.5 14l4.500 3"),
     ("stash", "M4 10h16v9H4z M4 10l2-5h12l2 5 M12 10v4 M10 14h4"),
     ("fiyat", "M10.500 4a6.500 6.500 0 1 0 0 13a6.500 6.500 0 1 0 0-13 M15.200 15.200L20.500 20.500 M10.500 7.500v6 M8.500 9h3a1 1 0 0 1 0 3h-2"),
+    ("ara", "M12 4a6 6 0 1 0 0 12a6 6 0 1 0 0-12 M8 20h8 M9.500 16l-1.500 4 M14.500 16l1.500 4 M9 9l2.500-2"),
+    ("kayit", "M4 6h16v12H4z M10 9.500l5 2.500-5 2.500z"),
     ("piyasa", "M4 19V5 M4 19h16 M7 15l4-5 3 3 5-7 M15.500 6H19v3.500"),
     ("ticaret", "M4 8.500h14l-3.500-3.500 M20 15.500H6l3.500 3.500"),
     ("harita", "M9 5l6 2.500 5-2.500v12.500l-5 2.500-6-2.500-5 2.500V7.500z M9 5v12.500 M15 7.500V20"),

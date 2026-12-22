@@ -451,6 +451,7 @@ impl App {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         let prefs = Prefs::load(&cfg);
+        crate::lang::choose(prefs.dil);
         let account = cfg.hesap.trim().to_string();
         let saved = std::fs::read(cfg.cache("sekmeler.json"))
             .ok()

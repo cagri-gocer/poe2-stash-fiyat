@@ -38,7 +38,7 @@ pub struct Raster {
     textures: HashMap<TextureId, Texture>,
 }
 
-/// The finished picture, one 0x00RRGGBB per pixel as Windows wants it.
+/// The finished picture, one 0xAARRGGBB per pixel as Windows wants it, colours premultiplied.
 #[derive(Default)]
 pub struct Canvas {
     pub w: usize,
@@ -55,8 +55,8 @@ struct Band<'a> {
 }
 
 fn pack(c: Color32) -> u32 {
-    let [r, g, b, _] = c.to_array();
-    (r as u32) << 16 | (g as u32) << 8 | b as u32
+    let [r, g, b, a] = c.to_array();
+    (a as u32) << 24 | (r as u32) << 16 | (g as u32) << 8 | b as u32
 }
 
 /// `src` is premultiplied, as all of egui's colours are.
@@ -64,8 +64,8 @@ fn blend(dst: u32, src: u32, alpha: u32) -> u32 {
     let k = 255 - alpha;
     let k = k + (k >> 7);
     let rb = (((dst & 0xff00ff) * k) >> 8) & 0xff00ff;
-    let g = (((dst >> 8 & 0xff) * k) >> 8) << 8;
-    src + (rb | g)
+    let ag = ((dst >> 8 & 0xff00ff) * k) & 0xff00ff00;
+    src + (rb | ag)
 }
 
 fn tint(a: Color32, b: Color32) -> Color32 {
@@ -301,10 +301,10 @@ mod tests {
             p.rect_filled(Rect::from_min_max(pos2(20.0, 0.0), pos2(40.0, 40.0)), 0.0, Color32::from_black_alpha(128));
         });
         let at = |x: usize, y: usize| c.px[y * 40 + x];
-        assert_eq!(at(2, 2), 0);
-        assert_eq!(at(10, 10), 0xc86432);
+        assert_eq!(at(2, 2), 0xff000000);
+        assert_eq!(at(10, 10), 0xffc86432);
         let dim = at(30, 10);
-        assert!((dim >> 16).abs_diff(100) <= 2 && (dim & 0xff).abs_diff(25) <= 2, "{dim:x}");
+        assert!((dim >> 16 & 0xff).abs_diff(100) <= 2 && (dim & 0xff).abs_diff(25) <= 2, "{dim:x}");
     }
 
     #[test]
@@ -315,7 +315,7 @@ mod tests {
         });
         for y in 12..28 {
             for x in 12..28 {
-                assert_eq!(c.px[y * 40 + x], 0x646464, "{x},{y}");
+                assert_eq!(c.px[y * 40 + x], 0xff646464, "{x},{y}");
             }
         }
     }

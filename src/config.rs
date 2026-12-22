@@ -1,3 +1,4 @@
+use crate::lang::Lang;
 use crate::layout::TabKind;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -167,6 +168,7 @@ fn macros() -> Vec<Macro> {
 /// Choices made in the window, kept between runs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Prefs {
+    pub dil: Lang,
     /// Keep the window above the game.
     pub ustte: bool,
     pub kisayollar: bool,
@@ -196,6 +198,7 @@ impl Prefs {
     /// The config file gives the first values; what was chosen in the window wins.
     pub fn load(cfg: &Config) -> Prefs {
         let first = Prefs {
+            dil: Lang::Oto,
             ustte: true,
             kisayollar: false,
             esc_gizler: cfg.esc_gizler,
