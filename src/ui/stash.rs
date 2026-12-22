@@ -67,6 +67,17 @@ impl Default for Sort {
     }
 }
 
+impl Least {
+    fn text(self) -> &'static str {
+        match self {
+            Least::Any => tr("Hepsi", "All"),
+            Least::Exalted => "≥ 1 exalted",
+            Least::Chaos => "≥ 1 chaos",
+            Least::Divine => "≥ 1 divine",
+        }
+    }
+}
+
 impl Field {
     fn title(self) -> &'static str {
         let (turkish, english) = [
@@ -131,6 +142,18 @@ fn worth<'a>(items: impl IntoIterator<Item = &'a Entry>) -> f64 {
     items.into_iter().filter_map(|i| i.total).sum()
 }
 
+/// Those known to be worth at least `least` divines; all without a limit.
+fn above<'a>(items: &[&'a Entry], least: f64) -> Vec<&'a Entry> {
+    items.iter().copied().filter(|i| least <= 0.0 || i.total.is_some_and(|t| t >= least)).collect()
+}
+
+/// Priced, without a listing to compare with, and not known yet.
+fn progress(items: &[&Entry]) -> [usize; 3] {
+    let priced = items.iter().filter(|i| i.total.is_some()).count();
+    let none = items.iter().filter(|i| i.total.is_none() && i.known == Known::NoListing).count();
+    [priced, none, items.len() - priced - none]
+}
+
 fn waiting<'a>(items: impl IntoIterator<Item = &'a Entry>) -> usize {
     items.into_iter().filter(|i| i.known == Known::Waiting).count()
 }
@@ -182,8 +205,10 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         u.stash.group.clear();
     }
     let group = &u.stash.group;
-    let fits = |i: &Entry| (q.is_empty() || i.text.contains(&q)) && (group.is_empty() || i.group == *group) && (least <= 0.0 || i.total.unwrap_or(0.0) >= least);
-    let mut items: Vec<&Entry> = scoped.iter().copied().filter(|i| fits(i)).collect();
+    let asked = |i: &Entry| (q.is_empty() || i.text.contains(&q)) && (group.is_empty() || i.group == *group);
+    // What a limit is held against: an item without a price is not below it, only unknown.
+    let near: Vec<&Entry> = scoped.iter().copied().filter(|i| asked(i)).collect();
+    let mut items = above(&near, least);
 
     let chosen = u.stash.chosen.clone().and_then(|k| scoped.iter().copied().find(|i| i.key == k));
     let side_by_side = ui.available_width() >= 620.0;
@@ -206,7 +231,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
                 ui.set_min_height((height - 34.0).max(0.0));
                 match chosen {
                     Some(i) => picked(u, ui, &d, i),
-                    None => sums(u, ui, &d, &items),
+                    None => sums(u, ui, &d, &items, &near),
                 }
             });
         }
@@ -355,7 +380,7 @@ fn cards(u: &mut Ui, ui: &mut egui::Ui, d: &Live, tabs: &[usize]) {
             };
             let (left, all) = (waiting(items.iter().copied()), items.len());
             let state = match left {
-                0 => format!("{} divine", num(worth(items.iter().copied()))),
+                0 => price(Some(worth(items.iter().copied())), d),
                 _ if on => tf!("Sayılıyor: {} / {all}", "Counting: {} / {all}", all - left),
                 _ if left < all => tf!("{} / {all} sayıldı", "{} / {all} counted", all - left),
                 _ => tr("Sayılmadı", "Not counted").into(),
@@ -471,7 +496,7 @@ fn board(u: &mut Ui, ui: &mut egui::Ui, d: &Live, scoped: &[&Entry], fits: &BTre
                 let own: Vec<&Entry> = scoped.iter().copied().filter(|i| i.tab == *tab).collect();
                 ui.spacing_mut().item_spacing.y = 5.0;
                 if many {
-                    let line = format!("{}: {} divine", t.name, num(worth(own.iter().copied())));
+                    let line = format!("{}: {}", t.name, price(Some(worth(own.iter().copied())), d));
                     let w = ui.available_width();
                     let (r, _) = ui.allocate_exact_size(vec2(w, 17.0), Sense::hover());
                     cut(ui, r.min, w, &line, SMALL, INK2);
@@ -645,28 +670,37 @@ fn hover_card(ui: &mut egui::Ui, d: &Live, i: &Entry) {
 
 // ---- beside the grid ----
 
-fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
+/// `near`: the items before the limit on their worth.
+fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], near: &[&Entry]) {
     ui.spacing_mut().item_spacing.y = 8.0;
-    h2(ui, tr("Toplam değer", "Total worth"));
+    let [priced, none, unknown] = progress(near);
+    let limit = u.stash.least;
+    if limit == Least::Any {
+        h2(ui, tr("Toplam değer", "Total worth"));
+    } else {
+        h2(ui, tf!("{} olanlar: {} eşya", "{}: {} items", limit.text(), items.len()));
+        if unknown > 0 {
+            text(ui, tf!("{unknown} eşyanın fiyatı henüz bilinmiyor", "{unknown} items have no known price yet"), 13.5, AMBER);
+        }
+    }
     ui.add_space(4.0);
     let total = worth(items.iter().copied());
     tiles(ui, true, &[(num(total), "Divine"), (num(total * d.exalted), "Exalted"), (num(total * d.chaos), "Chaos")]);
     if let Some((by, at)) = gain(d) {
         let c = if by > 0.0 { GOOD } else { BAD };
-        text(ui, tf!("{}{} divine, son sayımdan beri ({})", "{}{} divine since the last count ({})", if by > 0.0 { "+" } else { "−" }, num(by.abs()), when(to_local(at))), 13.5, c);
+        let (by, at) = (format!("{}{}", if by > 0.0 { "+" } else { "−" }, num(by.abs())), when(to_local(at)));
+        text(ui, tf!("Tüm stash: {} sayımından beri {} divine", "Whole stash: {1} divine since {0}", at, by), 13.5, c);
     }
     ui.add_space(6.0);
-    let priced = items.iter().filter(|i| i.total.is_some()).count();
-    let none = items.iter().filter(|i| i.known == Known::NoListing).count();
     let top = items.iter().filter(|i| i.total.is_some()).max_by(|a, b| a.total.unwrap_or(0.0).total_cmp(&b.total.unwrap_or(0.0)));
-    fact(ui, tr("Fiyatlanan eşya", "Items priced"), &format!("{} / {}", whole(priced as f64), whole(items.len() as f64)));
+    fact(ui, tr("Fiyatlanan eşya", "Items priced"), &format!("{} / {}", whole(priced as f64), whole(near.len() as f64)));
     if none > 0 {
         fact(ui, tr("Benzer ilan yok", "No similar listing"), &whole(none as f64));
     }
-    fact(ui, tr("En değerli", "Most valuable"), &top.map_or("–".into(), |t| format!("{} ({} d)", t.name, opt(t.total))));
+    fact(ui, tr("En değerli", "Most valuable"), &top.map_or("–".into(), |t| format!("{} ({})", t.name, price(t.total, d))));
     sell(u, ui, d, items);
     ui.add_space(10.0);
-    text(ui, tr("Türe göre değer (divine)", "Worth by kind (divine)"), 13.0, INK2);
+    text(ui, tr("Türe göre değer", "Worth by kind"), 13.0, INK2);
     let mut groups: BTreeMap<&str, f64> = BTreeMap::new();
     items.iter().filter_map(|i| Some((i.group, i.total?))).for_each(|(g, v)| *groups.entry(g).or_default() += v);
     let mut groups: Vec<(&str, f64)> = groups.into_iter().collect();
@@ -677,20 +711,20 @@ fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
     }
     let max = groups[0].1.max(f64::MIN_POSITIVE);
     let wide = |s: &str| ui.painter().layout_no_wrap(s.into(), body(BODY), INK).size().x;
-    let (a, b) = groups.iter().fold((0.0f32, 0.0f32), |(a, b), (g, v)| (a.max(wide(group_name(g))), b.max(wide(&num(*v)))));
+    let (a, b) = groups.iter().fold((0.0f32, 0.0f32), |(a, b), (g, v)| (a.max(wide(group_name(g))), b.max(wide(&price(Some(*v), d)))));
     ui.spacing_mut().item_spacing.y = 4.0;
     for (g, v) in groups {
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
         let p = ui.painter();
         p.text(r.left_center(), Align2::LEFT_CENTER, group_name(g), body(BODY), INK);
-        p.text(r.right_center(), Align2::RIGHT_CENTER, num(v), body(BODY), INK);
+        p.text(r.right_center(), Align2::RIGHT_CENTER, price(Some(v), d), body(BODY), INK);
         let track = Rect::from_min_max(pos2(r.left() + a + 10.0, r.center().y - 5.0), pos2(r.right() - b - 10.0, r.center().y + 5.0));
         p.vline(track.left(), track.y_range(), Stroke::new(1.0_f32, AXIS));
         let w = (track.width() * (v / max) as f32).max(2.0);
         let round = CornerRadius { ne: 3, se: 3, ..CornerRadius::ZERO };
         p.rect_filled(Rect::from_min_size(track.min, vec2(w, 10.0)), round, if resp.hovered() { INK2 } else { VERDIGRIS });
         let share = if total > 0.0 { v / total * 100.0 } else { 0.0 };
-        tip(resp, &[group_name(g).into(), format!("{} divine", num(v)), tf!("toplamın %{} kadarı", "{}% of the total", whole(share))]);
+        tip(resp, &[group_name(g).into(), price(Some(v), d), tf!("toplamın %{} kadarı", "{}% of the total", whole(share))]);
     }
 }
 
@@ -724,11 +758,17 @@ fn sell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
         }
         images::paint(ui, &i.icon, Rect::from_center_size(pos2(r.left() + 13.0, r.center().y), Vec2::splat(26.0)));
         let v = i.total.unwrap_or(0.0);
-        let price = if v >= 1.0 { format!("{} div", num(v)) } else { format!("{} ex", num(v * d.exalted)) };
-        let at = p.text(r.right_center(), Align2::RIGHT_CENTER, price, body(BODY), MOLTEN);
+        let mut at = p.text(r.right_center(), Align2::RIGHT_CENTER, price(Some(v), d), body(BODY), MOLTEN);
+        // Whoever sells after one or two listings should know it.
+        let few = i.samples < 3;
+        if few {
+            at = p.text(pos2(at.left() - 10.0, r.center().y), Align2::RIGHT_CENTER, if i.samples == 1 { tr("1 ilan", "1 listing").into() } else { tf!("{} ilan", "{} listings", i.samples) }, body(SMALL), AMBER);
+        }
         cut(ui, pos2(r.left() + 34.0, r.center().y - 9.0), at.left() - r.left() - 44.0, &i.name, BODY, rarity(i.rarity));
         focus_ring(ui, &resp, r, 2.0);
-        if hand(resp).clicked() {
+        let resp = hand(resp);
+        let resp = if few { resp.on_hover_text(source(i)) } else { resp };
+        if resp.clicked() {
             u.stash.chosen = Some(i.key.clone());
         }
     }
@@ -853,9 +893,8 @@ fn goods(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], all: bool) {
 /// What the grid lights up and the list shows.
 fn filters(u: &mut Ui, ui: &mut egui::Ui, scoped: &[&Entry]) {
     chips(ui, |ui| {
-        let least = [(Least::Any, tr(tr("Hepsi", "All"), "All")), (Least::Exalted, "≥ 1 exalted"), (Least::Chaos, "≥ 1 chaos"), (Least::Divine, "≥ 1 divine")];
-        for (l, label) in least {
-            if pill(ui, label, u.stash.least == l).clicked() {
+        for l in [Least::Any, Least::Exalted, Least::Chaos, Least::Divine] {
+            if pill(ui, l.text(), u.stash.least == l).clicked() {
                 u.stash.least = l;
             }
         }
@@ -1109,6 +1148,16 @@ mod tests {
         };
         assert_eq!([names(Field::Divine, true), names(Field::Divine, false), names(Field::Unit, true)], ["CaB", "aCB", "CaB"]);
         assert_eq!([names(Field::Name, false), names(Field::Name, true)], ["aBC", "CBa"]);
+    }
+
+    #[test]
+    fn a_limit_hides_no_unknown_price() {
+        let mut gone = entry("D", None);
+        gone.known = Known::NoListing;
+        let all = [entry("A", Some(2.0)), entry("B", Some(0.5)), entry("C", None), gone];
+        let near: Vec<&Entry> = all.iter().collect();
+        assert_eq!((above(&near, 1.0).len(), above(&near, 0.0).len()), (1, 4));
+        assert_eq!(progress(&near), [2, 1, 1]);
     }
 
     #[test]
