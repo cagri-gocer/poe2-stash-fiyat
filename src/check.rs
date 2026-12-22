@@ -476,6 +476,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             && !feeds_property(&m.text, k.weapon && item.dps().is_some(), k.armour)
             && !JUNK.iter().any(|j| low.contains(j))
             && !weak_tier;
+        let twins = stats.twins(&f.id);
         let whole = f.value.is_some_and(|v| is_level(v, &m.text));
         out.push(Row {
             id: f.id,
@@ -488,7 +489,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             max: None,
             on,
             range: None,
-            twins: vec![],
+            twins,
         });
     }
     if modded && !out.iter().any(|r| r.on) {
@@ -549,15 +550,26 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
                     g[name] = bounds(r);
                 }
             }
-            None if r.value.is_none() && r.min.is_none() && r.max.is_none() => stats.push(json!({ "id": r.id })),
-            None => stats.push(json!({ "id": r.id, "value": bounds(r) })),
+            None => {
+                let mut f = json!({ "id": r.id });
+                if r.value.is_some() || r.min.is_some() || r.max.is_some() {
+                    f["value"] = bounds(r);
+                }
+                stats.push(crate::search::with_twins(f, &r.twins));
+            }
         }
     }
     let mut q = json!({ "status": { "option": o.durum }, "stats": [{ "type": "and", "filters": [] }] });
     if !stats.is_empty() {
         q["stats"] = match o.en_az.filter(|n| *n < stats.len()) {
-            Some(n) => json!([{ "type": "count", "value": { "min": n.max(1) }, "filters": stats }]),
-            None => json!([{ "type": "and", "filters": stats }]),
+            // An item with one modifier under two ids would count twice; none is known.
+            Some(n) => json!([{ "type": "count", "value": { "min": n.max(1) }, "filters": stats.concat() }]),
+            None => {
+                let (one, several): (Vec<_>, Vec<_>) = stats.into_iter().partition(|f| f.len() == 1);
+                let mut all = vec![json!({ "type": "and", "filters": one.concat() })];
+                all.extend(several.into_iter().map(|f| json!({ "type": "count", "value": { "min": 1 }, "filters": f })));
+                json!(all)
+            }
         };
     }
     if !o.rarity.is_empty() {
@@ -1493,6 +1505,31 @@ mod tests {
         // No rare item carries the name of a unique.
         assert_eq!(ask(true, true, "rare")["name"], Value::Null);
         assert_eq!(ask(true, true, "")["filters"]["type_filters"]["filters"]["rarity"], Value::Null);
+    }
+
+    #[test]
+    fn a_modifier_is_searched_under_each_of_its_ids() {
+        let stats = Stats::from_json(&json!({"result":[{"entries":[
+            {"id":"explicit.spirit","text":"# to [Spirit|Spirit]"},{"id":"explicit.other","text":"# to [Spirit|Spirit]"},{"id":"explicit.ms","text":"#% increased Movement Speed"}]}]}));
+        let i = parse_clipboard("Item Class: Amulets
+Rarity: Rare
+X Y
+Gold Amulet
+--------
+Item Level: 80
+--------
++50 to Spirit
+30% increased Movement Speed
+").unwrap();
+        let mut r = rows(&i, &stats);
+        r.iter_mut().for_each(|r| r.on = r.kind == "explicit");
+        let ask = |en_az| query(&i, &r, &Options { en_az, ..options(&i, &r) })["query"]["stats"].take();
+        let ids = |v: &Value| v["filters"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+        let all = ask(None);
+        assert_eq!((ids(&all[0]), ids(&all[1])), (vec!["explicit.ms".to_string()], vec!["explicit.spirit".into(), "explicit.other".into()]));
+        assert_eq!((&all[1]["type"], &all[1]["value"]["min"], &all[1]["filters"][1]["value"]["min"]), (&json!("count"), &json!(1), &json!(45.0)));
+        let some = ask(Some(1));
+        assert_eq!((ids(&some[0]).len(), &some[0]["value"]["min"]), (3, &json!(1)));
     }
 
     #[test]

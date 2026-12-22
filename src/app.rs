@@ -1331,7 +1331,7 @@ impl<'a> Worker<'a> {
             }
             Ask::Run(q) => {
                 let league = if q.league.is_empty() { self.league.clone() } else { q.league.clone() };
-                let (id, ids, total) = self.net.search(&league, &q.query(false))?;
+                let (id, ids, total) = self.net.search(&league, &q.query(false, |id| self.stats.twins(id)))?;
                 Found { search: q.clone(), league, id, total, ids, taken: 0, hits: vec![], at: unix_now() }
             }
             Ask::More => {
@@ -1355,7 +1355,7 @@ impl<'a> Worker<'a> {
 
     fn stat_names(&self) -> HashMap<String, String> {
         let v = std::fs::read(self.app.cfg.cache("modlar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        search::stat_texts(&v).into_iter().map(|s| (s.id, s.text)).collect()
+        search::stat_texts(&v).into_iter().flat_map(|s| s.twins.into_iter().chain([s.id]).map(move |id| (id, s.text.clone()))).collect()
     }
 
     /// Repeats one watched search if it is time and the site has room.
@@ -1367,7 +1367,7 @@ impl<'a> Worker<'a> {
         };
         let Some((id, name, q)) = next.filter(|_| self.net.idle()) else { return };
         let league = if q.league.is_empty() { self.league.clone() } else { q.league.clone() };
-        let res = self.net.search(&league, &q.query(true));
+        let res = self.net.search(&league, &q.query(true, |id| self.stats.twins(id)));
         let (query, ids) = match res {
             Ok((query, ids, _)) => (query, ids),
             Err(e) => {

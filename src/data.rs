@@ -96,6 +96,42 @@ pub fn tables() -> &'static Tables {
     T.get_or_init(|| serde_json::from_str(GAME).expect("data/oyun.json"))
 }
 
+/// A family's text as a template, and the lowest and highest value for each of its numbers.
+pub fn spread(text: &str) -> (String, Vec<(f64, f64)>) {
+    let (mut low, mut high, mut rest) = (String::new(), String::new(), text);
+    while let Some((before, after)) = rest.split_once('(') {
+        let inner = after.split_once(')').and_then(|(r, after)| {
+            // The first sign may be a minus.
+            let (n, _) = r.char_indices().skip(1).find(|(_, c)| *c == '-')?;
+            (r[..n].parse::<f64>().is_ok() && r[n + 1..].parse::<f64>().is_ok()).then_some((&r[..n], &r[n + 1..], after))
+        });
+        for (out, n) in [(&mut low, 0), (&mut high, 1)] {
+            out.push_str(before);
+            match inner {
+                Some(r) => out.push_str([r.0, r.1][n]),
+                None => out.push('('),
+            }
+        }
+        rest = inner.map_or(after, |r| r.2);
+    }
+    let ((tpl, a), (_, b)) = (template(&(low + rest)), template(&(high + rest)));
+    (tpl, a.into_iter().zip(b).map(|(a, b)| (a.min(b), a.max(b))).collect())
+}
+
+/// Families by the template of their text: what an item can roll.
+pub fn rolls() -> &'static HashMap<String, Vec<usize>> {
+    static R: OnceLock<HashMap<String, Vec<usize>>> = OnceLock::new();
+    R.get_or_init(|| {
+        let mut all: HashMap<String, Vec<usize>> = HashMap::new();
+        for (n, f) in tables().families.iter().enumerate() {
+            if let Some(t) = f.t.first() {
+                all.entry(spread(&t.2.replace('\n', " ")).0).or_default().push(n);
+            }
+        }
+        all
+    })
+}
+
 pub struct Area {
     pub name: &'static str,
     /// h: hideout, t: town, c: campaign, m: map, o: other
@@ -217,7 +253,26 @@ struct Stat {
 }
 
 /// Lookup from mod text to trade stat id.
-pub struct Stats(HashMap<String, Vec<Stat>>);
+pub struct Stats {
+    texts: HashMap<String, Vec<Stat>>,
+    twins: HashMap<String, Vec<String>>,
+}
+
+/// The site lists some modifiers under several ids with the very same text, and has listings under
+/// more than one of them. For each such id the others.
+pub fn twins(v: &Value) -> HashMap<String, Vec<String>> {
+    let mut same: HashMap<(&str, String), Vec<&str>> = HashMap::new();
+    for e in v["result"].as_array().into_iter().flatten().flat_map(|g| g["entries"].as_array().into_iter().flatten()) {
+        if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
+            let ids = same.entry((id.split('.').next().unwrap_or(""), strip_markup(text))).or_default();
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
+    let of = |ids: &Vec<&str>, id: &str| ids.iter().filter(|i| **i != id).map(|i| i.to_string()).collect();
+    same.values().filter(|ids| ids.len() > 1).flat_map(|ids| ids.iter().map(|id| (id.to_string(), of(ids, id)))).collect()
+}
 
 #[derive(Debug, PartialEq)]
 pub struct StatFilter {
@@ -242,7 +297,12 @@ impl Stats {
                 });
             }
         }
-        Stats(map)
+        Stats { texts: map, twins: twins(v) }
+    }
+
+    /// Other ids of the same modifier.
+    pub fn twins(&self, id: &str) -> Vec<String> {
+        self.twins.get(id).cloned().unwrap_or_default()
     }
 
     /// Resolves a mod; `local` prefers the weapon/armour-local variant of a stat.
@@ -260,7 +320,7 @@ impl Stats {
         let kinds = if m.kind == "explicit" { vec!["explicit"] } else { vec![m.kind.as_str(), "explicit"] };
         for (t, sign) in [(&tpl, 1.0), (&flipped, -1.0)] {
             for kind in &kinds {
-                if let Some(list) = self.0.get(&format!("{kind}:{t}")) {
+                if let Some(list) = self.texts.get(&format!("{kind}:{t}")) {
                     let s = list.iter().find(|s| s.local == local).unwrap_or(&list[0]);
                     let value = if s.slots == 0 { None } else { mean(&vals).map(|v| v * sign) };
                     return Some(StatFilter { id: s.id.clone(), value });
@@ -288,6 +348,14 @@ mod tests {
         assert_eq!(template("+1.234 to Armour").1, vec![1234.0]);
         assert_eq!(template("-12% to Chaos Resistance").1, vec![-12.0]);
         assert_eq!(strip_markup("+9 to [Intelligence|Int] and [Life]"), "+9 to Int and Life");
+    }
+
+    #[test]
+    fn families_say_what_can_roll() {
+        assert_eq!(spread("Adds (34-51) to (58-86) Physical Damage"), ("adds # to # physical damage".into(), vec![(34.0, 51.0), (58.0, 86.0)]));
+        assert_eq!(spread("(30-20)% reduced Movement Speed (Local)"), ("#% reduced movement speed (local)".into(), vec![(20.0, 30.0)]));
+        assert_eq!(spread("35% increased Movement Speed").1, vec![(35.0, 35.0)]);
+        assert!(rolls().contains_key("# to spirit") && rolls().contains_key("#% increased movement speed") && !rolls().contains_key("#% less movement speed"));
     }
 
     #[test]

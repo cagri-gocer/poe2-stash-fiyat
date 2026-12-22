@@ -248,24 +248,31 @@ pub fn trimmed_mean(mut v: Vec<f64>) -> Option<Price> {
     Some(Price { divine: v.iter().sum::<f64>() / v.len() as f64, samples: v.len() as u32, rough: false })
 }
 
-/// The item's own mods as trade filters, each allowing a 10% lower roll.
-fn mod_filters(item: &Item, stats: &Stats, local: bool) -> Vec<Value> {
+/// The item's own mods as trade filters, each under every id it has and allowing a 10% lower roll.
+fn mod_filters(item: &Item, stats: &Stats, local: bool) -> Vec<Vec<Value>> {
     item.mods
         .iter()
         .filter(|m| !matches!(m.kind.as_str(), "rune" | "implicit" | "enchant" | "augmented"))
         .filter_map(|m| stats.resolve(m, local))
-        .map(|f| match f.value {
-            // Small whole numbers (+3 to skill level) must match exactly.
-            Some(v) if v.abs() <= 10.0 && v.fract() == 0.0 => json!({ "id": f.id, "value": { "min": v } }),
-            Some(v) => json!({ "id": f.id, "value": { "min": ((v - v.abs() * 0.1) * 100.0).round() / 100.0 } }),
-            None => json!({ "id": f.id }),
+        .map(|f| {
+            let twins = stats.twins(&f.id);
+            crate::search::with_twins(one(f), &twins)
         })
         .collect()
 }
 
-fn count_of(filters: Vec<Value>, share: f64) -> Value {
+fn one(f: data::StatFilter) -> Value {
+    match f.value {
+        // Small whole numbers (+3 to skill level) must match exactly.
+        Some(v) if v.abs() <= 10.0 && v.fract() == 0.0 => json!({ "id": f.id, "value": { "min": v } }),
+        Some(v) => json!({ "id": f.id, "value": { "min": ((v - v.abs() * 0.1) * 100.0).round() / 100.0 } }),
+        None => json!({ "id": f.id }),
+    }
+}
+
+fn count_of(filters: Vec<Vec<Value>>, share: f64) -> Value {
     let min = ((filters.len() as f64 * share).ceil() as usize).max(1);
-    json!([{ "type": "count", "value": { "min": min }, "filters": filters }])
+    json!([{ "type": "count", "value": { "min": min }, "filters": filters.concat() }])
 }
 
 /// Builds the trade query. `share` is the fraction of the item's mods a listing must match.

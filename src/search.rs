@@ -82,6 +82,22 @@ impl Default for Search {
     }
 }
 
+/// A filter for a modifier, and the same for each of its other ids. Ids with an option at their end
+/// name one value of many, and only stand for each other.
+pub fn with_twins(f: Value, twins: &[String]) -> Vec<Value> {
+    let option = f["id"].as_str().is_some_and(|id| id.contains('|'));
+    let more: Vec<Value> = twins
+        .iter()
+        .filter(|t| t.contains('|') == option)
+        .map(|t| {
+            let mut other = f.clone();
+            other["id"] = json!(t);
+            other
+        })
+        .collect();
+    std::iter::once(f).chain(more).collect()
+}
+
 const GROUPS: [&str; 7] = ["type_filters", "equipment_filters", "req_filters", "map_filters", "misc_filters", "trade_filters", "status_filters"];
 
 fn bounds(r: &Range) -> Option<Value> {
@@ -145,15 +161,18 @@ impl Search {
         }
     }
 
-    /// The request body. `newest`: latest listings first instead of cheapest.
-    pub fn query(&self, newest: bool) -> Value {
+    /// The request body. `newest`: latest listings first instead of cheapest. `twins` gives the other
+    /// ids of a modifier; any of them will do.
+    pub fn query(&self, newest: bool, twins: impl Fn(&str) -> Vec<String>) -> Value {
         let mut stats = vec![];
         for g in &self.groups {
+            // Where every line must hold, the ids of one make a group of their own.
+            let mut apart = vec![];
             let filters: Vec<Value> = g
                 .lines
                 .iter()
                 .filter(|l| !l.off && !l.id.is_empty())
-                .map(|l| {
+                .flat_map(|l| {
                     let mut f = json!({ "id": l.id });
                     let mut v = bounds(&l.range).unwrap_or(json!({}));
                     if let Some(w) = l.weight {
@@ -162,13 +181,19 @@ impl Search {
                     if v.as_object().is_some_and(|v| !v.is_empty()) {
                         f["value"] = v;
                     }
-                    f
+                    let same = with_twins(f, &twins(&l.id));
+                    if same.len() > 1 && !matches!(g.kind.as_str(), "count" | "not" | "weight" | "weight2") {
+                        apart.push(json!({ "type": "count", "value": { "min": 1 }, "filters": same }));
+                        return vec![];
+                    }
+                    same
                 })
                 .collect();
+            stats.extend(apart);
             if filters.is_empty() {
                 continue;
             }
-            let n = filters.len();
+            let n = g.lines.iter().filter(|l| !l.off && !l.id.is_empty()).count();
             let mut s = json!({ "type": g.kind, "filters": filters });
             let r = if g.kind == "count" && g.range == [None; 2] { [Some(n.div_ceil(2) as f64), None] } else { g.range };
             if let Some(b) = bounds(&r).filter(|_| g.kind != "and" && g.kind != "not") {
@@ -463,14 +488,24 @@ pub struct StatText {
     /// Other ids under which the site knows the same modifier.
     pub twins: Vec<String>,
     low: String,
+    /// Items can roll it; the site also lists what only uniques, passives or monsters have.
+    rolls: bool,
 }
 
 pub fn stat_texts(v: &Value) -> Vec<StatText> {
     let mut out = vec![];
+    let twins = crate::data::twins(v);
+    let mut told = std::collections::HashSet::new();
     for e in v["result"].as_array().into_iter().flatten().flat_map(|g| g["entries"].as_array().into_iter().flatten()) {
         if let (Some(id), Some(text)) = (e["id"].as_str(), e["text"].as_str()) {
+            // The others of its kind stand behind the first.
+            let twins = twins.get(id).cloned().unwrap_or_default();
+            if twins.iter().any(|t| told.contains(t.as_str())) || !told.insert(id) {
+                continue;
+            }
             let text = crate::data::strip_markup(text).replace('\n', " ");
-            out.push(StatText { id: id.into(), low: text.to_lowercase(), text, twins: vec![] });
+            let rolls = crate::data::rolls().contains_key(&crate::data::template(text.trim_end_matches(" (Local)")).0);
+            out.push(StatText { id: id.into(), low: text.to_lowercase(), text, twins, rolls });
         }
     }
     out
@@ -491,7 +526,7 @@ pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a 
     let rank = |s: &StatText| {
         let kind = ["pseudo", "explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "rune"].iter().position(|k| *k == stat_kind(&s.id)).unwrap_or(9);
         // Short texts are the plain modifiers, long ones special cases of them.
-        (kind > 2, s.low.len() / 12, kind)
+        (kind > 2, kind > 0 && !s.rolls, s.low.len() / 12, kind)
     };
     let mut hits: Vec<&StatText> = all.iter().filter(|s| words.iter().all(|w| s.low.contains(w) || stat_kind(&s.id).starts_with(w))).collect();
     hits.sort_by_key(|s| rank(s));
@@ -721,7 +756,7 @@ mod tests {
     #[test]
     fn query_has_what_the_site_wants() {
         let s = sample();
-        let v = s.query(false);
+        let v = s.query(false, |_| vec![]);
         let q = &v["query"];
         assert_eq!((&q["type"], &q["status"]["option"], &v["sort"]["price"]), (&json!("Gold Ring"), &json!("securable"), &json!("asc")));
         assert_eq!(q["stats"][0], json!({ "type": "and", "filters": [{ "id": "explicit.life", "value": { "min": 80.0 } }] }));
@@ -729,22 +764,22 @@ mod tests {
         assert_eq!(q["filters"]["trade_filters"]["filters"]["price"], json!({ "min": 1.0, "max": 5.0, "option": "divine" }));
         assert_eq!(q["filters"]["type_filters"]["filters"]["ilvl"]["min"], 80.0);
         assert_eq!(q["filters"]["misc_filters"]["filters"]["corrupted"]["option"], "false");
-        assert_eq!(s.query(true)["sort"]["indexed"], "desc");
+        assert_eq!(s.query(true, |_| vec![])["sort"]["indexed"], "desc");
         assert!(Search::default().is_empty() && !s.is_empty());
-        assert_eq!(Search::default().query(false)["query"]["stats"][0]["filters"], json!([]));
+        assert_eq!(Search::default().query(false, |_| vec![])["query"]["stats"][0]["filters"], json!([]));
     }
 
     #[test]
     fn a_query_survives_the_way_there_and_back() {
         let s = sample();
-        assert_eq!(Search::from_query(&s.query(false), |_| None), Some(s));
+        assert_eq!(Search::from_query(&s.query(false, |_| vec![]), |_| None), Some(s));
         let foreign = json!({ "query": { "name": { "option": "Andvarius" }, "status": { "option": "online" },
             "stats": [{ "type": "weight", "value": { "min": 100 }, "filters": [{ "id": "x", "value": { "weight": 3.5 }, "disabled": true }] }],
             "filters": { "misc_filters": { "filters": { "mutated": { "option": "true" } } }, "trade_filters": { "filters": { "account": { "input": "A#1" } } } } } });
         let s = Search::from_query(&foreign, |i| Some(format!("mod {i}"))).unwrap();
         assert_eq!((s.name.as_str(), s.groups[0].lines[0].weight, s.groups[0].lines[0].off), ("Andvarius", Some(3.5), true));
         assert_eq!(s.groups[0].lines[0].text, "mod x");
-        let back = &s.query(false)["query"]["filters"];
+        let back = &s.query(false, |_| vec![])["query"]["filters"];
         assert_eq!((&back["misc_filters"]["filters"]["mutated"]["option"], &back["trade_filters"]["filters"]["account"]["input"]), (&json!("true"), &json!("A#1")));
         assert!(Search::from_query(&json!({}), |_| None).is_none() && Search::from_query(&json!("x"), |_| None).is_none());
     }
@@ -830,5 +865,29 @@ mod tests {
         assert_eq!(ids("life max"), ["explicit.a", "explicit.b", "rune.a"]);
         assert_eq!(ids("rune life"), ["rune.a"]);
         assert!(ids("  ").is_empty());
+    }
+
+    #[test]
+    fn what_items_can_roll_is_offered_first_and_once() {
+        let texts = [
+            "#% less [MovementVelocity|Movement Speed]", "#% increased [MovementVelocity|Movement Speed]", "# to maximum Life per Level", "# to maximum [Life]", "#% to Fire Resistance",
+            "#% Fire Resistance while on full Life", "#% less Attack Speed", "#% increased [Attack] Speed", "#% increased [Attack] Speed (Local)", "# to [Spirit|Spirit]", "# to [Spirit|Spirit]", "# Spirit",
+        ];
+        let entries: Vec<Value> = texts.iter().enumerate().map(|(n, t)| json!({ "id": format!("explicit.{n}"), "text": t })).collect();
+        let all = stat_texts(&json!({ "result": [{ "entries": entries }] }));
+        let first = |q: &str| find_stats(&all, q, 9)[0].text.clone();
+        assert_eq!(["movement speed", "maximum life", "fire resistance", "attack speed", "spirit"].map(first), ["#% increased Movement Speed", "# to maximum Life", "#% to Fire Resistance", "#% increased Attack Speed", "# to Spirit"]);
+        let spirit: Vec<_> = find_stats(&all, "to spirit", 9).iter().map(|s| (s.id.as_str(), s.twins.clone())).collect();
+        assert_eq!(spirit, [("explicit.9", vec!["explicit.10".to_string()])]);
+    }
+
+    #[test]
+    fn either_id_of_a_modifier_will_do() {
+        let twins = |id: &str| if id == "a" { vec!["b".to_string(), "c|1".to_string()] } else { vec![] };
+        let of = |kind: &str| Search { groups: vec![Group { kind: kind.into(), range: [None; 2], lines: vec![line("a", Some(5.0)), line("x", None)] }], ..Search::default() }.query(false, twins)["query"]["stats"].take();
+        let same = json!([{ "id": "a", "value": { "min": 5.0 } }, { "id": "b", "value": { "min": 5.0 } }]);
+        assert_eq!(of("and"), json!([{ "type": "count", "value": { "min": 1 }, "filters": same }, { "type": "and", "filters": [{ "id": "x" }] }]));
+        assert_eq!(of("not")[0]["filters"].as_array().unwrap().len(), 3);
+        assert_eq!((&of("count")[0]["value"]["min"], of("count")[0]["filters"].as_array().unwrap().len()), (&json!(1.0), 3));
     }
 }
