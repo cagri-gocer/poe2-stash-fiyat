@@ -5,6 +5,7 @@ use super::kit::*;
 use super::Ui;
 use crate::actions;
 use crate::config::Alarm;
+use crate::lang::t as tr;
 use crate::price::{Entry, Market};
 use egui::epaint::PathShape;
 use egui::*;
@@ -34,11 +35,14 @@ pub struct Page {
     names: [Option<String>; 2],
     /// Line picked with the arrow keys in the converter's suggestions.
     picked: usize,
+    sky: Sky,
+    /// The list has to come into view.
+    to_list: bool,
 }
 
 impl Default for Page {
     fn default() -> Page {
-        Page { q: String::new(), cat: "Currency".into(), sort: Sort::Value, alarm: None, show_alarm: false, names: [None, None], picked: 0 }
+        Page { q: String::new(), cat: "Currency".into(), sort: Sort::Value, alarm: None, show_alarm: false, names: [None, None], picked: 0, sky: Sky::default(), to_list: false }
     }
 }
 
@@ -68,7 +72,14 @@ const CATS: [(&str, &str); 22] = [
 ];
 
 fn cat_name(cat: &str) -> &str {
-    CATS.iter().find(|c| c.0 == cat).map_or(cat, |c| c.1)
+    let name = CATS.iter().find(|c| c.0 == cat).map_or(cat, |c| c.1);
+    let english = match name {
+        "Unique silah" => "Unique weapon",
+        "Unique zırh" => "Unique armour",
+        "Unique takı" => "Unique jewellery",
+        _ => name,
+    };
+    tr(name, english)
 }
 
 /// How an entry is remembered as a favourite.
@@ -191,17 +202,21 @@ fn change(v: Option<f64>) -> (String, Color32) {
     let Some(v) = v else { return ("–".into(), INK2) };
     let c = if v > 0.0 { GOOD } else if v < 0.0 { BAD } else { INK };
     // A thing sold once can jump by any amount; the exact number says nothing then.
-    let t = if v > 9999.0 { ">9.999".into() } else { format!("{}{}", if v > 0.0 { "+" } else { "" }, whole(v)) };
+    let t = if v > 9999.0 { tr(">9.999", ">9,999").into() } else { format!("{}{}", if v > 0.0 { "+" } else { "" }, whole(v)) };
     (t + "%", c)
 }
 
 pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let Some(m) = u.market.clone().filter(|m| !m.entries.is_empty()) else {
-        section(ui, |ui| empty(ui, "Piyasa verisi yükleniyor, birazdan burada."));
+        section(ui, |ui| empty(ui, tr("Piyasa verisi yükleniyor, birazdan burada.", "Market prices are loading and will be here shortly.")));
         return;
     };
+    section(ui, |ui| sky(u, ui, &m));
     section(ui, |ui| converter(u, ui, &m));
     section(ui, |ui| alarms(u, ui, &m));
+    if std::mem::take(&mut u.market_page.to_list) {
+        ui.scroll_to_rect(Rect::from_min_size(ui.cursor().min, vec2(10.0, 400.0)), Some(Align::Min));
+    }
     list(ui, |ui| prices(u, ui, &m));
     let up = upgrades(&m);
     if up.is_empty() {
@@ -209,8 +224,8 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     }
     list(ui, |ui| {
         pad(ui, |ui| {
-            h2(ui, "Birleştirince kazandıran yükseltmeler");
-            muted(ui, "Reforging Bench'te aynı eşyadan üçünü bir üst kaliteye çevirmenin farkı. Önce oyunda sonucu kontrol et; az işlem gören eşyayı bu fiyata satamayabilirsin.");
+            h2(ui, tr("Birleştirince kazandıran yükseltmeler", "Upgrades that pay when combined"));
+            muted(ui, tr("Reforging Bench'te aynı eşyadan üçünü bir üst kaliteye çevirmenin farkı. Önce oyunda sonucu kontrol et; az işlem gören eşyayı bu fiyata satamayabilirsin.", "The gain from turning three of a kind into the next grade at the Reforging Bench. Check the result in the game first; things that are rarely traded may not sell at this price."));
         });
         let wide = ui.available_width() > 640.0;
         let t = Table::new(ui, if wide { &[(W::Part(1.0), false), (W::Pt(150.0), true), (W::Pt(80.0), true)][..] } else { &[(W::Part(1.0), false), (W::Pt(80.0), true)][..] });
@@ -231,10 +246,183 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     });
 }
 
+// ---- the sky ----
+
+/// Which things float in the sky.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Air {
+    #[default]
+    All,
+    Risers,
+    Fallers,
+    Stars,
+}
+
+/// Where the bubbles stand; worked out again only when something about them changes.
+#[derive(Default)]
+struct Sky {
+    air: Air,
+    made: Option<(usize, u32, Air, usize)>,
+    /// Entry, middle and radius inside the plot; larger ones first.
+    all: Vec<(usize, Vec2, f32)>,
+}
+
+const SKY: f32 = 330.0;
+/// More would only hide each other.
+const BUBBLES: usize = 46;
+
+/// Even steps for equal ratios, with room around zero: -1 to 1 for the largest change.
+fn rise(change: f64, most: f64) -> f32 {
+    let f = |v: f64| (1.0 + v.abs() / 12.0).ln();
+    (f(change) / f(most.max(1.0)) * change.signum()).clamp(-1.0, 1.0) as f32
+}
+
+/// Places circles at their own heights, each from its own spot outwards, so that none covers another.
+/// Those that find no room are left out.
+fn float(size: Vec2, all: &[(f32, f32)]) -> Vec<Option<Vec2>> {
+    let mut out: Vec<Option<Vec2>> = vec![];
+    for (n, (y, r)) in all.iter().enumerate() {
+        let free = |at: Vec2, out: &[Option<Vec2>]| {
+            at.x >= *r && at.x <= size.x - r && out.iter().zip(all).all(|(o, (_, other))| o.is_none_or(|o| (o - at).length() >= r + other + 3.0))
+        };
+        // The golden ratio spreads the spots evenly; the first ones stand near the middle.
+        let start = size.x * (0.08 + 0.84 * ((n as f32 * 0.618 + 0.42) % 1.0));
+        let y = y.clamp(*r, (size.y - r).max(*r));
+        let places = (0..(size.x / 4.0) as usize).flat_map(|i| [1.0, -1.0].map(|s| vec2(start + s * i as f32 * 4.0, y)));
+        let found = places.into_iter().find(|at| free(*at, &out));
+        out.push(found);
+    }
+    out
+}
+
+fn sky(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
+    between(ui, 560.0, |ui, side| {
+        if side == 0 {
+            h2(ui, tr("Piyasa göğü", "The market sky"));
+            return;
+        }
+        let mut all = [(Air::All, tr("Hepsi", "All")), (Air::Risers, tr("Yükselenler", "Rising")), (Air::Fallers, tr("Düşenler", "Falling")), (Air::Stars, tr("★ Favoriler", "★ Favourites"))];
+        if ui.layout().prefer_right_to_left() {
+            all.reverse();
+        }
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for (a, label) in all {
+            if pill(ui, label, u.market_page.sky.air == a).clicked() {
+                u.market_page.sky.air = a;
+            }
+        }
+    });
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), SKY), Sense::hover());
+    let plot = Rect::from_min_max(r.min + vec2(58.0, 6.0), r.max - vec2(4.0, 6.0));
+    let air = u.market_page.sky.air;
+    let stars = &u.kept.stars;
+    let fits = |e: &Entry| match air {
+        Air::All => true,
+        Air::Risers => e.change.is_some_and(|c| c > 0.0),
+        Air::Fallers => e.change.is_some_and(|c| c < 0.0),
+        Air::Stars => stars.contains(&key(e)),
+    };
+    let sky = &mut u.market_page.sky;
+    let want = (m as *const Market as usize, plot.width() as u32, air, if air == Air::Stars { stars.len() } else { 0 });
+    // Uniques count listings, not divines, so their sizes could not be compared.
+    let mut list: Vec<(usize, &Entry)> = m.entries.iter().enumerate().filter(|(_, e)| e.base.is_none() && e.change.is_some() && e.volume > 0.0 && fits(e)).collect();
+    list.sort_by(|a, b| b.1.volume.total_cmp(&a.1.volume));
+    list.truncate(if plot.width() < 600.0 { BUBBLES / 2 } else { BUBBLES });
+    let most = list.iter().filter_map(|(_, e)| e.change).fold(20.0f64, |a, c| a.max(c.abs()));
+    // The axis reaches as far as the things do on either side of zero, with one scale for both.
+    let all = |f: fn(f32, f32) -> f32| list.iter().filter_map(|(_, e)| e.change).map(|c| rise(c, most)).fold(0.0f32, f);
+    let (hi, lo) = (all(f32::max).max(0.12), all(f32::min).min(-0.12));
+    let height = |c: f64| plot.height() * (0.07 + 0.86 * (hi - rise(c, most)) / (hi - lo));
+    let zero = height(0.0) / plot.height();
+    if sky.made != Some(want) {
+        let top = list.first().map_or(1.0, |x| x.1.volume);
+        let big = if plot.width() < 600.0 { 30.0 } else { 40.0 };
+        // The area stands for the volume.
+        let round: Vec<(f32, f32)> = list.iter().map(|(_, e)| (height(e.change.unwrap_or(0.0)), ((e.volume / top).sqrt() as f32 * big).max(11.0))).collect();
+        sky.all = float(plot.size(), &round).into_iter().zip(&list).zip(&round).filter_map(|((at, (i, _)), (_, r))| Some((*i, at?, *r))).collect();
+        sky.made = Some(want);
+    }
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, DEEP);
+    let ground = plot.top() + plot.height() * zero;
+    let mut haze = Mesh::default();
+    let mut band = |y0: f32, y1: f32, c0: Color32, c1: Color32| {
+        let n = haze.vertices.len() as u32;
+        for (x, y, c) in [(r.left(), y0, c0), (r.right(), y0, c0), (r.left(), y1, c1), (r.right(), y1, c1)] {
+            haze.colored_vertex(pos2(x, y), c);
+        }
+        haze.add_triangle(n, n + 1, n + 2);
+        haze.add_triangle(n + 1, n + 3, n + 2);
+    };
+    band(r.top(), ground, fade(GOOD, 0.10), Color32::TRANSPARENT);
+    band(ground, r.bottom(), Color32::TRANSPARENT, fade(BAD, 0.10));
+    p.add(haze);
+    let mut last = f32::MAX;
+    for v in [0.0, 20.0, 100.0, 500.0, 2000.0].into_iter().flat_map(|v| if v == 0.0 { vec![0.0] } else { vec![v, -v] }).filter(|v: &f64| v.abs() <= most) {
+        let y = plot.top() + height(v);
+        if !plot.expand(4.0).y_range().contains(y) || (v != 0.0 && (y - ground).abs() < 14.0) || (y - last).abs() < 12.0 {
+            continue;
+        }
+        last = y;
+        p.hline(plot.x_range(), y, Stroke::new(1.0_f32, if v == 0.0 { AXIS } else { LINE }));
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, if v == 0.0 { "0%".into() } else { change(Some(v)).0 }, body(12.0), INK2);
+    }
+    if sky.all.is_empty() {
+        p.text(plot.center(), Align2::CENTER_CENTER, if air == Air::Stars { tr("Yıldızladığın eşyalar burada yüzer.", "Things you star float here.") } else { tr("Gösterecek hareket yok.", "Nothing moved.") }, body(BODY), INK2);
+    }
+    let mut hit = None;
+    for (n, (i, at, rad)) in sky.all.iter().enumerate() {
+        let Some(e) = m.entries.get(*i) else { continue };
+        let c = plot.min + *at;
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(rad * 1.8)), ui.id().with(("balon", n)), Sense::click());
+        name(ui, &resp, &format!("balon {}", e.name));
+        let tone = match e.change.unwrap_or(0.0) {
+            v if v > 0.0 => GOOD,
+            v if v < 0.0 => BAD,
+            _ => INK2,
+        };
+        let hot = resp.hovered() || resp.has_focus();
+        let p = ui.painter();
+        if hot {
+            halo(p, c, *rad, rad + 12.0, fade(tone, 0.4));
+        }
+        p.circle(c, *rad, Color32::from_rgb(tone.r() / 7 + 6, tone.g() / 7 + 6, tone.b() / 7 + 8), Stroke::new(if hot { 2.0_f32 } else { 1.2 }, fade(tone, if hot { 1.0 } else { 0.7 })));
+        if !images::paint(ui, &e.image, Rect::from_center_size(c, Vec2::splat(rad * 1.25))) && *rad > 16.0 {
+            let short: String = e.name.split(' ').next().unwrap_or("").chars().take(7).collect();
+            p.text(c, Align2::CENTER_CENTER, short, body(11.0), INK);
+        }
+        if *rad > 22.0 {
+            let tag = Rect::from_center_size(c + vec2(0.0, rad - 5.0), vec2(48.0, 15.0));
+            p.rect_filled(tag, 7.0, fade(VOID, 0.8));
+            p.text(tag.center(), Align2::CENTER_CENTER, change(e.change).0, body(11.5), INK);
+        }
+        let sold = tf!("Hacim {} div", "Volume {} div", num(e.volume));
+        let rates = format!("{} ex · {} div · {} chaos", num(e.divine * m.exalted_per_divine), num(e.divine), num(e.divine * m.chaos_per_divine));
+        let resp = hand(resp).on_hover_ui_at_pointer(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            text(ui, &e.name, 15.0, INK);
+            let (t, c) = change(e.change);
+            mixed(ui, &[(&t, BODY, c), (tr("  7 günde", "  in 7 days"), SMALL, INK2)]);
+            spark(ui, &e.spark);
+            muted(ui, rates);
+            muted(ui, sold);
+        });
+        if resp.clicked() {
+            hit = Some(e.name.clone());
+        }
+    }
+    muted(ui, tr("Yükseklik son 7 günün değişimi, büyüklük işlem hacmi. Birine basınca aşağıdaki listede açılır.", "Height is the change over 7 days, size is the traded volume. Press one to open it in the list below."));
+    if let Some(n) = hit {
+        u.market_page.q = n;
+        u.market_page.to_list = true;
+        ui.ctx().request_repaint();
+    }
+}
+
 // ---- converter ----
 
 fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
-    h2(ui, "Çevir");
+    h2(ui, tr("Çevir", "Convert"));
     let old = u.kept.convert.clone();
     level(ui, |ui| {
         let mut n = Some(u.kept.convert.n);
@@ -250,7 +438,7 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             ui.label(RichText::new(worth.map_or("–".into(), exact)).font(display(22.0)).color(GOOD));
         });
         thing(u, ui, m, 1);
-        if link(ui, "Ters çevir").clicked() {
+        if link(ui, tr("Ters çevir", "Swap")).clicked() {
             let c = &mut u.kept.convert;
             std::mem::swap(&mut c.a, &mut c.b);
             u.market_page.names = [None, None];
@@ -293,7 +481,7 @@ fn thing(u: &mut Ui, ui: &mut egui::Ui, m: &Market, side: usize) {
         (false, false, false)
     };
     let r = ui.add(TextEdit::singleline(&mut typed).id(id).font(body(13.5)).margin(Margin::symmetric(10, 5)).desired_width(172.0));
-    name(ui, &r, ["Neyden", "Neye"][side]);
+    name(ui, &r, [tr("Neyden", "From"), tr("Neye", "To")][side]);
     if r.gained_focus() {
         // All of it is selected, so typing starts anew.
         let mut s = TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
@@ -322,7 +510,7 @@ fn thing(u: &mut Ui, ui: &mut egui::Ui, m: &Market, side: usize) {
                 ui.set_width(r.rect.width().max(230.0));
                 ui.spacing_mut().item_spacing.y = 0.0;
                 if found.is_empty() {
-                    Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| muted(ui, "Böyle bir şey yok"));
+                    Frame::new().inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| muted(ui, tr("Böyle bir şey yok", "There is no such thing")));
                 }
                 for (i, e) in found.iter().enumerate() {
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::click());
@@ -370,13 +558,13 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     let mut list = d.prefs.alarmlar.clone();
     let mut store = false;
     let top = ui.cursor().min;
-    h2(ui, "Fiyat alarmı");
+    h2(ui, tr("Fiyat alarmı", "Price alarm"));
     if let Some(mut a) = u.market_page.alarm.take() {
         let (mut done, mut drop) = (false, false);
         let focus = std::mem::take(&mut u.market_page.show_alarm);
         level(ui, |ui| {
             say(ui, &a.ad);
-            let mut again = combo(ui, "alarm yönü", &[(true, "şunun üstüne çıkınca"), (false, "şunun altına inince")], &mut a.ustune);
+            let mut again = combo(ui, "alarm yönü", &[(true, tr("şunun üstüne çıkınca", "when above")), (false, tr("şunun altına inince", "when below"))], &mut a.ustune);
             let mut limit = Some(a.sinir);
             let r = number(ui, "sınır", &mut limit, 96.0);
             a.sinir = limit.unwrap_or(0.0);
@@ -389,10 +577,10 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             if again {
                 suggest(m, &mut a);
             }
-            done |= main_btn(ui, "Alarmı kur").clicked();
-            drop = link(ui, "Vazgeç").clicked();
+            done |= main_btn(ui, tr("Alarmı kur", "Set alarm")).clicked();
+            drop = link(ui, tr("Vazgeç", "Cancel")).clicked();
         });
-        muted(ui, format!("Şu an {} {}", opt(value(m, &a)), a.birim));
+        muted(ui, tf!("Şu an {} {}", "Now {} {}", opt(value(m, &a)), a.birim));
         if done {
             // A refused limit leaves the form open with the reason above.
             let r = actions::set_alarms(&u.app, [list.clone(), vec![a.clone()]].concat());
@@ -405,7 +593,7 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             u.market_page.alarm = Some(a);
         }
     } else {
-        muted(ui, "Listedeki bir eşyanın yanında Alarm'a bas. Fiyat sınırı geçince burada ve oyunun üstünde haber veririm. Fiyatlar yarım saatte bir yenilenir, program açık olmalı.");
+        muted(ui, tr("Listedeki bir eşyanın yanında Alarm'a bas. Fiyat sınırı geçince burada ve oyunun üstünde haber veririm. Fiyatlar yarım saatte bir yenilenir, program açık olmalı.", "Press Alarm beside a thing in the list. You are told here and over the game once the price passes the limit. Prices refresh every half hour while the program is open."));
     }
     let mut gone = None;
     ui.scope(|ui| {
@@ -416,17 +604,17 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(10.0, 3.0);
                         if a.caldi.is_some() {
-                            badge(ui, "çaldı", true);
+                            badge(ui, tr("çaldı", "rang"), true);
                         }
                         say(ui, format!("{} {} {} {}", a.ad, if a.ustune { "≥" } else { "≤" }, num(a.sinir), a.birim));
-                        muted(ui, format!("şu an {}", opt(value(m, a))));
+                        muted(ui, tf!("şu an {}", "now {}", opt(value(m, a))));
                     });
                     return;
                 }
-                if link(ui, "Sil").clicked() {
+                if link(ui, tr("Sil", "Delete")).clicked() {
                     gone = Some(i);
                 }
-                if a.caldi.is_some() && link(ui, "Yeniden kur").clicked() {
+                if a.caldi.is_some() && link(ui, tr("Yeniden kur", "Set again")).clicked() {
                     a.caldi = None;
                     store = true;
                 }
@@ -473,22 +661,23 @@ fn star(ui: &mut egui::Ui, on: bool, of: &str) -> bool {
     };
     ui.painter().text(r.center() - vec2(0.0, 1.5), Align2::CENTER_CENTER, "★", body(17.0), c);
     focus_ring(ui, &resp, r, 3.0);
-    hand(resp).on_hover_text(if on { "Favorilerden çıkar" } else { "Favorilere ekle" }).clicked()
+    hand(resp).on_hover_text(if on { tr("Favorilerden çıkar", "Remove from favourites") } else { tr("Favorilere ekle", "Add to favourites") }).clicked()
 }
 
 fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     pad(ui, |ui| {
         between(ui, 420.0, |ui, side| {
             if side == 0 {
-                h2(ui, "Piyasa");
+                h2(ui, tr("Piyasa", "Market"));
             } else {
-                field(ui, &mut u.market_page.q, "Tüm piyasada ara", 230.0);
+                field(ui, &mut u.market_page.q, tr("Tüm piyasada ara", "Search the whole market"), 230.0);
             }
         });
         chips(ui, |ui| {
             let p = &mut u.market_page;
             let have = CATS.iter().filter(|c| m.entries.iter().any(|e| e.cat == c.0));
             for (cat, label) in [("yildiz", "★ Favoriler")].iter().chain(have) {
+                let label = if *cat == "yildiz" { tr(label, "★ Favourites") } else { cat_name(cat) };
                 if pill(ui, label, p.q.trim().is_empty() && p.cat == *cat).clicked() {
                     p.cat = cat.to_string();
                     p.q.clear();
@@ -501,19 +690,19 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     let searching = !p.q.trim().is_empty();
     if found.is_empty() {
         let stars = p.cat == "yildiz" && !searching;
-        return empty(ui, if stars { "Yıldızladığın eşyalar burada toplanır." } else { "Eşleşen eşya yok." });
+        return empty(ui, if stars { tr("Yıldızladığın eşyalar burada toplanır.", "Things you star are collected here.") } else { tr("Eşleşen eşya yok.", "Nothing matches.") });
     }
     // Without room the columns that can be told from the others go, the tip still has them.
     let wide = ui.available_width() > 720.0;
     let all = [(W::Part(1.0), false), (W::Pt(66.0), true), (W::Pt(60.0), true), (W::Pt(66.0), true), (W::Pt(62.0), true), (W::Pt(70.0), false), (W::Pt(84.0), true), (W::Pt(40.0), true)];
     let shown: &[usize] = if wide { &[0, 1, 2, 3, 4, 5, 6, 7] } else { &[0, 1, 2, 4, 7] };
     let t = Table::new(ui, &shown.iter().map(|i| all[*i]).collect::<Vec<_>>());
-    let volume = if found.iter().all(|e| e.base.is_some()) { "İlan" } else { "Hacim (div)" };
+    let volume = if found.iter().all(|e| e.base.is_some()) { tr("İlan", "Listings") } else { tr("Hacim (div)", "Volume (div)") };
     let mut sort = p.sort;
     t.row(ui, 32.0, false, |ui, i| match shown[i] {
-        0 => head(ui, "Ad", Sort::Name, &mut sort),
+        0 => head(ui, tr("Ad", "Name"), Sort::Name, &mut sort),
         1 => head(ui, "Exalted", Sort::Value, &mut sort),
-        4 => head(ui, "7 gün", Sort::Change, &mut sort),
+        4 => head(ui, tr("7 gün", "7 days"), Sort::Change, &mut sort),
         6 => head(ui, volume, Sort::Volume, &mut sort),
         2 => drop(text(ui, "Divine", 13.0, INK2)),
         3 => drop(text(ui, "Chaos", 13.0, INK2)),
@@ -532,7 +721,7 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                 let sub = e.base.as_deref().unwrap_or(if searching { cat_name(e.cat) } else { "" });
                 let r = lines(ui, &e.name, INK, sub);
                 let rates = format!("{} ex · {} div · {} chaos", num(e.divine * m.exalted_per_divine), num(e.divine), num(e.divine * m.chaos_per_divine));
-                let sold = if e.base.is_some() { format!("{} ilan", num(e.volume)) } else { format!("Hacim {} div", num(e.volume)) };
+                let sold = if e.base.is_some() { tf!("{} ilan", "{} listings", num(e.volume)) } else { tf!("Hacim {} div", "Volume {} div", num(e.volume)) };
                 tip(r, &[e.name.clone(), e.base.clone().unwrap_or_default(), rates, sold]);
             }
             1 => drop(say(ui, num(e.divine * m.exalted_per_divine))),
@@ -600,6 +789,21 @@ mod tests {
         // Only what can be exchanged is proposed, the most traded first.
         assert_eq!(suggestions(&m, "orb").iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Orb A", "Orb B"]);
         assert!(by_name(&m, " orb a ").is_some() && by_name(&m, "Orbala").is_none());
+    }
+
+    #[test]
+    fn bubbles_never_overlap() {
+        let all: Vec<(f32, f32)> = (0..40).map(|i| (40.0 + (i % 7) as f32 * 36.0, 40.0 - i as f32 * 0.8)).collect();
+        let at = float(vec2(700.0, 300.0), &all);
+        assert!(at.iter().flatten().count() > 20);
+        for (i, a) in at.iter().enumerate() {
+            for (j, b) in at.iter().enumerate().skip(i + 1) {
+                if let (Some(a), Some(b)) = (a, b) {
+                    assert!((*a - *b).length() >= all[i].1 + all[j].1);
+                }
+            }
+        }
+        assert!(rise(0.0, 100.0) == 0.0 && rise(100.0, 100.0) == 1.0 && rise(-20.0, 100.0) == -rise(20.0, 100.0));
     }
 
     #[test]

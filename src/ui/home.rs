@@ -539,7 +539,7 @@ mod tests {
 
     #[test]
     fn growth_over_a_day() {
-        let w = |h: u64, league: &str, divine: f64| Worth { at: h * 3600, league: league.into(), divine, items: 1, exalted: 300.0 };
+        let w = |h: u64, league: &str, divine: f64| Worth { at: h * 3600, league: league.into(), divine, items: 1, exalted: 300.0, tabs: vec![] };
         let all = [w(0, "A", 5.0), w(30, "B", 99.0), w(40, "A", 8.0), w(47, "A", 9.0), w(48, "A", 10.5)];
         assert_eq!(growth(&all, "A"), Some((5.5, 2)));
         assert_eq!((growth(&all, "B"), growth(&all[2..], "A"), growth(&[], "A")), (None, None, None));

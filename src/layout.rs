@@ -1,5 +1,6 @@
 //! Stash panelinin ekrandaki geometrisi ve sekme içeriği.
 
+use crate::lang::t as tr;
 use std::time::Instant;
 use crate::data;
 use crate::item::Item;
@@ -31,7 +32,7 @@ impl TabKind {
         match self {
             TabKind::Normal => "12x12",
             TabKind::Quad => "quad 24x24",
-            TabKind::Special => "özel sekme",
+            TabKind::Special => tr("özel sekme", "special tab"),
         }
     }
 }
@@ -76,7 +77,7 @@ pub struct Page {
 
 impl Page {
     pub fn manual() -> Page {
-        Page { name: "Elle okunan".into(), public: false, kind: TabKind::Normal, folder: false, items: vec![], seen: None }
+        Page { name: tr("Elle okunan", "Read by hand").into(), public: false, kind: TabKind::Normal, folder: false, items: vec![], seen: None }
     }
 
     /// Removes whatever is recorded at a position (used when the slot turned out empty).

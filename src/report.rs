@@ -1,5 +1,6 @@
 //! Pencerede gösterilen veriler: sekmeler, eşyalar ve fiyatları.
 
+use crate::lang::t as tr;
 use crate::app::{LookedShort, Scope, State};
 use crate::config::Prefs;
 use crate::data;
@@ -20,9 +21,9 @@ impl Known {
     pub fn text(self) -> &'static str {
         match self {
             Known::Priced => "",
-            Known::Waiting => "bekliyor",
-            Known::NoListing => "ilan yok",
-            Known::Failed => "hata, yeniden denenecek",
+            Known::Waiting => tr("bekliyor", "waiting"),
+            Known::NoListing => tr("ilan yok", "no listing"),
+            Known::Failed => tr("hata, yeniden denenecek", "error, will be tried again"),
         }
     }
 }
@@ -156,6 +157,21 @@ pub fn collect(s: &State) -> Snapshot {
         items,
         recent: s.recent.iter().rev().map(|r| r.short.clone()).collect(),
     }
+}
+
+/// How a category is shown; the Turkish name is its key.
+pub fn group_name(key: &str) -> &str {
+    let english = match key {
+        "Silah" => "Weapons",
+        "Zırh" => "Armour",
+        "Takı" => "Jewellery",
+        "Rune ve soul core" => "Runes and soul cores",
+        "Waystone ve tablet" => "Waystones and tablets",
+        "Flask ve charm" => "Flasks and charms",
+        "Diğer" => "Other",
+        _ => return key,
+    };
+    tr(key, english)
 }
 
 /// Broad category for the value breakdown.

@@ -1,10 +1,11 @@
 //! Penceredeki düğmelerin yaptırdıkları ve sayfalara verilen listeler.
 
+use crate::lang::t as tr;
 use crate::app::App;
 use crate::chat::{self, Into};
 use crate::config::{Alarm, Macro, Prefs};
 use crate::data;
-use crate::filter::{self, Level, Verdict};
+use crate::filter::{self, Level, Rule, Verdict};
 use crate::layout::Calibration;
 use crate::log::{Run, Zone};
 use std::collections::BTreeMap;
@@ -15,9 +16,9 @@ pub fn set_account(app: &App, name: &str) -> Done {
     let name = name.trim();
     let valid = name.rsplit_once('#').is_some_and(|(n, d)| !n.trim().is_empty() && !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()));
     if !valid || name.chars().any(char::is_control) {
-        return Err("Hesap adı Isim#1234 biçiminde olmalı".into());
+        return Err(tr("Hesap adı Isim#1234 biçiminde olmalı", "The account name has to look like Name#1234").into());
     }
-    app.set_account(name).map_err(|e| format!("config.toml yazılamadı: {e}"))
+    app.set_account(name).map_err(|e| tf!("config.toml yazılamadı: {e}", "config.toml could not be written: {e}"))
 }
 
 /// Changes the settings kept by the window; nothing changes if a key is not usable.
@@ -27,7 +28,7 @@ pub fn set_prefs(app: &App, change: impl FnOnce(&mut Prefs)) -> Done {
     change(&mut p);
     let keys = [&p.tus_fiyat, &p.tus_pencere, &p.tus_wiki, &p.tus_bul].into_iter().chain(p.makrolar.iter().map(|m| &m.tus));
     for k in keys.filter(|k| !k.is_empty()) {
-        crate::window::parse_key(k).map_err(|e| format!("{e}. Örnek: F5, Ctrl+D, Shift+F2"))?;
+        crate::window::parse_key(k).map_err(|e| tf!("{e}. Örnek: F5, Ctrl+D, Shift+F2", "{e}. For example: F5, Ctrl+D, Shift+F2"))?;
     }
     p.save(&app.cfg);
     s.prefs = p;
@@ -37,7 +38,7 @@ pub fn set_prefs(app: &App, change: impl FnOnce(&mut Prefs)) -> Done {
 
 pub fn set_alarms(app: &App, list: Vec<Alarm>) -> Done {
     if list.len() > 50 || list.iter().any(|a| !a.sinir.is_finite() || a.sinir <= 0.0) {
-        return Err("Alarm için sıfırdan büyük bir sınır yaz".into());
+        return Err(tr("Alarm için sıfırdan büyük bir sınır yaz", "Enter a limit above zero for the alarm").into());
     }
     app.set_alarms(list);
     Ok(())
@@ -69,7 +70,7 @@ pub fn forget_calibration(app: &App) {
 /// Checks the price of a pasted item text.
 pub fn check_text(app: &App, text: &str) -> Done {
     let i = crate::item::parse_clipboard(text.trim_start())
-        .ok_or("Bu bir eşya metni değil. Oyunda eşyanın üzerindeyken Ctrl+C yap (oyun dili İngilizce olmalı)")?;
+        .ok_or(tr("Bu bir eşya metni değil. Oyunda eşyanın üzerindeyken Ctrl+C yap (oyun dili İngilizce olmalı)", "This is not an item text. Press Ctrl+C over an item in the game (the game language has to be English)"))?;
     app.check(i, None);
     Ok(())
 }
@@ -77,7 +78,7 @@ pub fn check_text(app: &App, text: &str) -> Done {
 /// Checks the item at a place in the list.
 pub fn check_listed(app: &App, tab: usize, n: usize) -> Done {
     let i = app.lock().pages.get(tab).and_then(|p| p.items.get(n)).map(|p| p.item.clone());
-    app.check(i.ok_or("Bu eşya artık listede yok")?, None);
+    app.check(i.ok_or(tr("Bu eşya artık listede yok", "This item is no longer in the list"))?, None);
     Ok(())
 }
 
@@ -102,7 +103,7 @@ pub fn point_at(app: &App, tab: &str, x: u32, y: u32) {
 pub fn run_macro(app: &App, m: &Macro) -> Done {
     let mut text = m.metin.clone();
     if text.contains("{son}") {
-        let who = app.log().last_whisper.clone().ok_or("Henüz sana yazan olmadı")?;
+        let who = app.log().last_whisper.clone().ok_or(tr("Henüz sana yazan olmadı", "Nobody has whispered to you yet"))?;
         text = text.replace("{son}", &who);
     }
     chat::send(&text, if m.arama { Into::Search } else { Into::Chat })
@@ -112,19 +113,19 @@ pub fn run_macro(app: &App, m: &Macro) -> Done {
 pub fn open_site(address: &str) -> Done {
     let ok = ["https://www.pathofexile.com/", "https://poe2db.tw/", "https://www.poe2wiki.net/", "https://poe.ninja/"];
     let clean = ok.iter().any(|p| address.starts_with(p)) && !address.chars().any(|c| c.is_control() || c == '"');
-    if clean && crate::window::open(address) { Ok(()) } else { Err("Adres açılamadı".into()) }
+    if clean && crate::window::open(address) { Ok(()) } else { Err(tr("Adres açılamadı", "The address could not be opened").into()) }
 }
 
 // ---- loot filter ----
 
 /// The folder with the game's settings and filters.
 fn documents() -> Result<std::path::PathBuf, String> {
-    crate::window::game_documents().ok_or("Oyunun Belgeler klasörü bulunamadı".into())
+    crate::window::game_documents().ok_or(tr("Oyunun Belgeler klasörü bulunamadı", "The game's folder in Documents was not found").into())
 }
 
 fn filter_file(name: &str, online: bool) -> Result<filter::FilterFile, String> {
     let found = filter::files(&documents()?).into_iter().find(|f| f.name == name && f.online == online);
-    found.ok_or("Bu filtre dosyası bulunamadı".into())
+    found.ok_or(tr("Bu filtre dosyası bulunamadı", "This filter file was not found").into())
 }
 
 /// Sets the level of base types in a loot filter; without one our rule is removed.
@@ -133,10 +134,21 @@ pub fn filter_level(app: &App, file: &str, bases: &[String], level: Option<Level
     let mut rules = filter::read(&f.path).map(|t| filter::own_rules(&t)).map_err(|e| format!("{e:#}"))?;
     for b in bases {
         match level {
-            Some(l) => rules.insert(b.clone(), l),
-            None => rules.remove(b),
-        };
+            // Thresholds and colours of a rule survive a change of its level.
+            Some(l) => rules.entry(b.clone()).or_default().level = l,
+            None => drop(rules.remove(b)),
+        }
     }
+    filter::save(&f.path, &rules, &app.cfg.cache("filtre-yedek")).map_err(|e| format!("{e:#}"))?;
+    app.filter_changed();
+    Ok(())
+}
+
+/// Writes one whole rule of our own, with its thresholds and looks.
+pub fn filter_rule(app: &App, file: &str, base: &str, rule: Rule) -> Done {
+    let f = filter_file(file, false)?;
+    let mut rules = filter::read(&f.path).map(|t| filter::own_rules(&t)).map_err(|e| format!("{e:#}"))?;
+    rules.insert(base.into(), rule);
     filter::save(&f.path, &rules, &app.cfg.cache("filtre-yedek")).map_err(|e| format!("{e:#}"))?;
     app.filter_changed();
     Ok(())
@@ -154,12 +166,12 @@ pub fn filter_restore(app: &App, file: &str, copy: &str) -> Done {
 pub fn filter_copy(file: &str) -> Result<String, String> {
     let f = filter_file(file, true)?;
     let safe: String = f.name.chars().map(|c| if c.is_alphanumeric() || " -_.".contains(c) { c } else { '_' }).collect();
-    let name = format!("{} (kopya).filter", safe.trim());
+    let name = tf!("{} (kopya).filter", "{} (copy).filter", safe.trim());
     let to = documents()?.join(&name);
     if to.exists() {
-        return Err(format!("{name} zaten var"));
+        return Err(tf!("{name} zaten var", "{name} already exists"));
     }
-    std::fs::copy(&f.path, &to).map_err(|e| format!("Kopyalanamadı: {e}"))?;
+    std::fs::copy(&f.path, &to).map_err(|e| tf!("Kopyalanamadı: {e}", "Could not be copied: {e}"))?;
     Ok(name)
 }
 
@@ -188,6 +200,8 @@ pub struct Audit {
     pub items: Vec<Judged>,
     /// The item last looked at: its name and what happens to it.
     pub checked: Option<(String, Verdict)>,
+    /// The filter itself, for trying other stacks and qualities.
+    pub blocks: std::sync::Arc<Vec<filter::Block>>,
 }
 
 /// `None` in place of a name takes the filter chosen in the game. Slow; not for the drawing thread.
@@ -198,7 +212,7 @@ pub fn audit(app: &App, name: Option<&str>) -> Result<Audit, String> {
     };
     let text = filter::read(&f.path).map_err(|e| format!("{e:#}"))?;
     let (blocks, rules) = (filter::parse(&text), filter::own_rules(&text));
-    let market = app.lock().market().ok_or("Piyasa verisi henüz yüklenmedi")?;
+    let market = app.lock().market().ok_or(tr("Piyasa verisi henüz yüklenmedi", "Market prices are not loaded yet"))?;
     let mut uniques: BTreeMap<&str, (f64, &str)> = BTreeMap::new();
     let mut items = Vec::new();
     for e in &market.entries {
@@ -233,7 +247,7 @@ pub fn audit(app: &App, name: Option<&str>) -> Result<Audit, String> {
     }
     let checked = app.lock().check.as_ref().map(|c| (c.item.label().to_string(), filter::judge(&blocks, &filter::Drop::of_item(&c.item))));
     let backups = filter::backups(&f.path, &app.cfg.cache("filtre-yedek"));
-    Ok(Audit { files, chosen: f.name, online: f.online, rules, backups, items, checked })
+    Ok(Audit { files, chosen: f.name, online: f.online, rules, backups, items, checked, blocks: std::sync::Arc::new(blocks) })
 }
 
 // ---- maps ----
@@ -283,7 +297,7 @@ pub fn pictures(app: &App) -> Vec<String> {
 pub fn open_pictures(app: &App) -> Done {
     let dir = app.cfg.dir.join("resimler");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    if crate::window::open(&dir.to_string_lossy()) { Ok(()) } else { Err("Klasör açılamadı".into()) }
+    if crate::window::open(&dir.to_string_lossy()) { Ok(()) } else { Err(tr("Klasör açılamadı", "The folder could not be opened").into()) }
 }
 
 #[cfg(test)]

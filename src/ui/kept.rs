@@ -34,12 +34,18 @@ pub struct Marks {
 pub struct Saved {
     pub ad: String,
     pub metin: String,
+    /// Folder it is shown in; empty for none.
+    #[serde(default)]
+    pub klasor: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ModList {
     pub group: String,
     pub ilvl: u32,
+    /// Second item kind to compare with; empty for none.
+    #[serde(default)]
+    pub other: String,
 }
 
 /// What counts as cheap and as valuable on the filter page, in exalted.
@@ -75,7 +81,7 @@ impl Kept {
             convert: part(all, "cevir", Convert { n: 1.0, a: "Divine Orb".into(), b: "Exalted Orb".into() }),
             marks: part(all, "regex", marks),
             searches: part(all, "aramalar", vec![]),
-            mods: part(all, "modlar", ModList { group: "Rings".into(), ilvl: 82 }),
+            mods: part(all, "modlar", ModList { group: "Rings".into(), ilvl: 82, other: String::new() }),
             rewards: part(all, "odul", vec![]),
             note: part(all, "not", String::new()),
             limits: part(all, "filtre", Limits { low: 0.2, high: 5.0 }),
@@ -115,9 +121,11 @@ mod tests {
     #[test]
     fn survives_a_damaged_part() {
         let f = std::env::temp_dir().join(format!("stash-fiyat-sayfa-{}.json", std::process::id()));
-        std::fs::write(&f, r#"{"not":"merhaba","regex":7,"eski":1,"yildiz":["Currency/Divine Orb"]}"#).unwrap();
+        std::fs::write(&f, r#"{"not":"merhaba","regex":7,"eski":1,"modlar":{"group":"Belts","ilvl":70},"aramalar":[{"ad":"a","metin":"b"}],"yildiz":["Currency/Divine Orb"]}"#).unwrap();
         let mut k = Kept::load(&f);
         assert!(k.note == "merhaba" && k.marks.kind == "waystone" && k.stars.len() == 1);
+        // Written before folders and the second kind existed.
+        assert!(k.mods.group == "Belts" && k.mods.other.is_empty() && k.searches[0].klasor.is_empty());
         k.marks.no.insert("waystone:tra f".into(), 1);
         k.save(&f).unwrap();
         assert_eq!(Kept::load(&f), k);

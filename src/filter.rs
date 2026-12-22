@@ -1,6 +1,7 @@
 //! Loot filtresi: hangi kuralın eşyayı yakaladığını bulur, piyasa değerine göre denetler ve
 //! dosyanın başına kendi bölümünü yazar. Filtrenin geri kalanına dokunulmaz.
 
+use crate::lang::t as tr;
 use crate::data;
 use crate::item::{Item, Rarity};
 use anyhow::{bail, Context, Result};
@@ -230,8 +231,89 @@ impl Drop {
     }
 }
 
-/// Our rules: base type to level.
-pub type Rules = BTreeMap<String, Level>;
+/// How a rule of ours writes the label, instead of the level's own look.
+#[derive(Clone, Debug, PartialEq, PartialOrd)]
+pub struct Look {
+    /// As the game counts it, 18 to 45.
+    pub size: u32,
+    pub text: [u8; 3],
+    pub back: [u8; 3],
+    pub edge: [u8; 3],
+    /// Number of the game's alert, 1 to 16; 0 is silent.
+    pub sound: u32,
+    /// Colour name of the beam and the mark on the map; empty for none.
+    pub beam: String,
+}
+
+/// The colours the game knows for beams.
+pub const BEAMS: [&str; 11] = ["Red", "Green", "Blue", "Brown", "White", "Yellow", "Cyan", "Grey", "Orange", "Pink", "Purple"];
+
+/// One rule of ours for a base type.
+#[derive(Clone, Debug, PartialEq, PartialOrd)]
+pub struct Rule {
+    pub level: Level,
+    /// Shown from this stack size up, or hidden below it; the rest is left to the filter. 0 is always.
+    pub stack: u32,
+    /// The same for quality.
+    pub quality: u32,
+    pub look: Option<Look>,
+}
+
+impl Default for Rule {
+    fn default() -> Rule {
+        Level::Goster.into()
+    }
+}
+
+impl From<Level> for Rule {
+    fn from(level: Level) -> Rule {
+        Rule { level, stack: 0, quality: 0, look: None }
+    }
+}
+
+impl Look {
+    /// What a level looks like by itself.
+    pub fn of(level: Level) -> Look {
+        match level {
+            Level::Vurgula => Look { size: 45, text: [20, 16, 8], back: [240, 200, 90], edge: [255; 3], sound: 1, beam: "Yellow".into() },
+            _ => Look { size: 40, text: [245, 235, 200], back: [40, 34, 20], edge: [200, 170, 90], sound: 0, beam: String::new() },
+        }
+    }
+
+    fn lines(&self) -> Vec<String> {
+        let c = |k: &str, [r, g, b]: [u8; 3]| format!("{k} {r} {g} {b} 255");
+        let mut out = vec![format!("SetFontSize {}", self.size), c("SetTextColor", self.text), c("SetBackgroundColor", self.back), c("SetBorderColor", self.edge)];
+        if self.sound > 0 {
+            out.push(format!("PlayAlertSound {} 300", self.sound));
+        }
+        if !self.beam.is_empty() {
+            out.extend([format!("PlayEffect {}", self.beam), format!("MinimapIcon 0 {} Star", self.beam)]);
+        }
+        out
+    }
+
+    fn read(b: &Block) -> Look {
+        let words = |k: &str| b.actions.iter().find(|a| a.0 == k).map(|a| a.1.as_slice()).unwrap_or(&[]);
+        let number = |k: &str| words(k).first().and_then(|w| w.parse().ok());
+        let colour = |k: &str| std::array::from_fn(|i| words(k).get(i).and_then(|w| w.parse().ok()).unwrap_or(0));
+        Look {
+            size: number("SetFontSize").unwrap_or(40),
+            text: colour("SetTextColor"),
+            back: colour("SetBackgroundColor"),
+            edge: colour("SetBorderColor"),
+            sound: number("PlayAlertSound").unwrap_or(0),
+            beam: words("PlayEffect").first().cloned().unwrap_or_default(),
+        }
+    }
+
+    /// What the game accepts; anything else would make it refuse the whole file.
+    fn fair(&self) -> bool {
+        (18..=45).contains(&self.size) && self.sound <= 16 && (self.beam.is_empty() || BEAMS.contains(&self.beam.as_str()))
+    }
+}
+
+/// Our rules by base type.
+pub type Rules = BTreeMap<String, Rule>;
 
 fn own_section(text: &str) -> Option<(usize, usize)> {
     let from = text.find(BEGIN)?;
@@ -250,7 +332,10 @@ pub fn own_rules(text: &str) -> Rules {
             Some("goster") => Level::Goster,
             _ => Level::Gizle,
         };
-        out.extend(b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| c.values.iter().map(|v| (v.clone(), level))));
+        let least = |key: &str| b.conditions.iter().find(|c| c.key == key).and_then(|c| c.values.first()?.parse().ok()).unwrap_or(0);
+        let look = Some(Look::read(&b)).filter(|l| level != Level::Gizle && *l != Look::of(level));
+        let rule = Rule { level, stack: least("StackSize"), quality: least("Quality"), look };
+        out.extend(b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| c.values.iter().map(|v| (v.clone(), rule.clone()))));
     }
     out
 }
@@ -266,18 +351,33 @@ pub fn with_rules(text: &str, rules: &Rules) -> String {
     }
     let nl = if rest.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines = vec![BEGIN.to_string(), "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil.".into()];
-    for (level, word, name, style) in [
-        (Level::Vurgula, "Show", "vurgula", &["SetFontSize 45", "SetTextColor 20 16 8 255", "SetBackgroundColor 240 200 90 255", "SetBorderColor 255 255 255 255", "PlayAlertSound 1 300", "PlayEffect Yellow", "MinimapIcon 0 Yellow Star"][..]),
-        (Level::Goster, "Show", "goster", &["SetFontSize 40", "SetTextColor 245 235 200 255", "SetBackgroundColor 40 34 20 255", "SetBorderColor 200 170 90 255"][..]),
-        (Level::Gizle, "Hide", "gizle", &[][..]),
-    ] {
-        let names: Vec<String> = rules.iter().filter(|(_, l)| **l == level).map(|(b, _)| format!("\"{b}\"")).collect();
-        if names.is_empty() {
-            continue;
+    // Things with the same rule share one block; highlights come first.
+    let mut kinds: Vec<&Rule> = vec![];
+    for r in rules.values() {
+        if !kinds.contains(&r) {
+            kinds.push(r);
         }
+    }
+    kinds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    for kind in kinds {
+        let (word, name) = match kind.level {
+            Level::Vurgula => ("Show", "vurgula"),
+            Level::Goster => ("Show", "goster"),
+            Level::Gizle => ("Hide", "gizle"),
+        };
+        let names: Vec<String> = rules.iter().filter(|(_, r)| *r == kind).map(|(b, _)| format!("\"{b}\"")).collect();
         lines.push(format!("{word} # Stash Fiyat: {name}"));
         lines.push(format!("\tBaseType == {}", names.join(" ")));
-        lines.extend(style.iter().map(|s| format!("\t{s}")));
+        let op = if kind.level == Level::Gizle { "<" } else { ">=" };
+        for (key, v) in [("StackSize", kind.stack), ("Quality", kind.quality)] {
+            if v > 0 {
+                lines.push(format!("\t{key} {op} {v}"));
+            }
+        }
+        if kind.level != Level::Gizle {
+            let look = kind.look.clone().unwrap_or_else(|| Look::of(kind.level));
+            lines.extend(look.lines().iter().map(|l| format!("\t{l}")));
+        }
     }
     lines.push(END.into());
     // A byte order mark has to stay the first thing in the file.
@@ -323,8 +423,8 @@ pub fn files(folder: &Path) -> Vec<FilterFile> {
 }
 
 pub fn read(path: &Path) -> Result<String> {
-    let bytes = std::fs::read(path).with_context(|| format!("{} okunamadı", path.display()))?;
-    String::from_utf8(bytes).ok().context("filtre dosyasının kodlaması tanınmadı (UTF-8 değil)")
+    let bytes = std::fs::read(path).with_context(|| tf!("{} okunamadı", "{} could not be read", path.display()))?;
+    String::from_utf8(bytes).ok().context(tr("filtre dosyasının kodlaması tanınmadı (UTF-8 değil)", "the encoding of the filter file is unknown (not UTF-8)"))
 }
 
 /// Copies kept of a file: name and when each was made, newest first.
@@ -347,7 +447,7 @@ pub fn backups(path: &Path, folder: &Path) -> Vec<(String, u64)> {
 /// Puts a kept copy back in place of the file, keeping the file as it was among the copies.
 pub fn restore(path: &Path, folder: &Path, name: &str) -> Result<()> {
     let list = backups(path, folder);
-    let Some((name, _)) = list.iter().find(|b| b.0 == name) else { bail!("bu yedek bulunamadı") };
+    let Some((name, _)) = list.iter().find(|b| b.0 == name) else { bail!("{}", tr("bu yedek bulunamadı", "this copy was not found")) };
     let (old, now) = (std::fs::read(folder.join(name))?, std::fs::read(path)?);
     if !list.iter().any(|b| std::fs::read(folder.join(&b.0)).is_ok_and(|b| b == now)) {
         let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -360,13 +460,16 @@ pub fn restore(path: &Path, folder: &Path, name: &str) -> Result<()> {
 fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
     let part = path.with_extension("filter-yeni");
     std::fs::write(&part, bytes)?;
-    std::fs::rename(&part, path).with_context(|| format!("{} yazılamadı", path.display()))
+    std::fs::rename(&part, path).with_context(|| tf!("{} yazılamadı", "{} could not be written", path.display()))
 }
 
 /// Writes the rules after saving a copy of the file as it was.
 pub fn save(path: &Path, rules: &Rules, backups: &Path) -> Result<()> {
     if rules.keys().any(|b| b.is_empty() || b.contains(['"', '\n', '\r'])) {
-        bail!("eşya adı geçersiz");
+        bail!("{}", tr("eşya adı geçersiz", "invalid item name"));
+    }
+    if rules.values().any(|r| r.look.as_ref().is_some_and(|l| !l.fair())) {
+        bail!("{}", tr("görünüş geçersiz", "invalid look"));
     }
     let old = read(path)?;
     let new = with_rules(&old, rules);
@@ -375,7 +478,7 @@ pub fn save(path: &Path, rules: &Rules, backups: &Path) -> Result<()> {
     }
     // What the author wrote must come out unchanged.
     if with_rules(&new, &Rules::new()) != with_rules(&old, &Rules::new()) {
-        bail!("filtre güvenle değiştirilemedi, dosyaya dokunulmadı");
+        bail!("{}", tr("filtre güvenle değiştirilemedi, dosyaya dokunulmadı", "the filter could not be changed safely, the file was not touched"));
     }
     std::fs::create_dir_all(backups)?;
     let stem = path.file_stem().unwrap_or_default().to_string_lossy();
@@ -404,7 +507,7 @@ mod tests {
         std::fs::write(&file, F).unwrap();
         // A file whose name only starts the same is not a copy of this one.
         std::fs::write(kept.join("a-b-5.filter"), "x").unwrap();
-        save(&file, &Rules::from([("Divine Orb".to_string(), Level::Gizle)]), &kept).unwrap();
+        save(&file, &Rules::from([("Divine Orb".to_string(), Level::Gizle.into())]), &kept).unwrap();
         let edited = std::fs::read_to_string(&file).unwrap();
         assert!(edited != F);
         let list = backups(&file, &kept);
@@ -438,7 +541,7 @@ mod tests {
 
     #[test]
     fn own_section_comes_and_goes_without_touching_the_rest() {
-        let rules = Rules::from([("Orb of Alchemy".into(), Level::Vurgula), ("Divine Orb".into(), Level::Gizle), ("Chaos Orb".into(), Level::Goster)]);
+        let rules = Rules::from([("Orb of Alchemy".into(), Level::Vurgula.into()), ("Divine Orb".into(), Level::Gizle.into()), ("Chaos Orb".into(), Level::Goster.into())]);
         let t = with_rules(F, &rules);
         assert_eq!(own_rules(&t), rules);
         let b = parse(&t);
@@ -458,16 +561,35 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let (file, copies) = (dir.join("a.filter"), dir.join("yedek"));
         std::fs::write(&file, F).unwrap();
-        let mut rules = Rules::from([("Chaos Orb".into(), Level::Gizle)]);
+        let mut rules = Rules::from([("Chaos Orb".into(), Level::Gizle.into())]);
         save(&file, &rules, &copies).unwrap();
-        rules.insert("Divine Orb".into(), Level::Goster);
+        rules.insert("Divine Orb".into(), Level::Goster.into());
         save(&file, &rules, &copies).unwrap();
         assert_eq!(own_rules(&read(&file).unwrap()), rules);
         let kept: Vec<_> = std::fs::read_dir(&copies).unwrap().flatten().collect();
         assert_eq!((kept.len(), std::fs::read_to_string(kept[0].path()).unwrap().as_str()), (1, F));
-        assert!(save(&file, &Rules::from([("a\"b".into(), Level::Gizle)]), &copies).is_err());
+        assert!(save(&file, &Rules::from([("a\"b".into(), Level::Gizle.into())]), &copies).is_err());
         save(&file, &Rules::new(), &copies).unwrap();
         assert_eq!(std::fs::read_to_string(&file).unwrap(), F);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn thresholds_and_looks_survive_the_file() {
+        let look = Look { size: 33, sound: 6, beam: "Pink".into(), ..Look::of(Level::Goster) };
+        let rules = Rules::from([
+            ("Orb of Alchemy".into(), Rule { stack: 5, ..Level::Gizle.into() }),
+            ("Divine Orb".into(), Rule { look: Some(look.clone()), ..Level::Goster.into() }),
+            ("Chaos Orb".into(), Rule { stack: 2, quality: 10, ..Level::Vurgula.into() }),
+        ]);
+        let t = with_rules(F, &rules);
+        assert_eq!(own_rules(&t), rules);
+        let b = parse(&t);
+        let of = |stack: f64| judge(&b, &Drop { stack, ..Drop::of_base("Orb of Alchemy", false) });
+        // Small stacks are hidden by us, larger ones are left to the filter.
+        assert!(of(4.0).own == Some(Level::Gizle) && of(5.0).own.is_none());
+        assert_eq!(judge(&b, &Drop::of_base("Divine Orb", false)).style["PlayAlertSound"], "6 300");
+        let bad = Rules::from([("Divine Orb".to_string(), Rule { look: Some(Look { size: 99, ..look }), ..Default::default() })]);
+        assert!(save(Path::new("yok"), &bad, Path::new("yok")).unwrap_err().to_string().contains("görünüş"));
     }
 }
