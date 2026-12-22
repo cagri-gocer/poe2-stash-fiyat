@@ -11,7 +11,7 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 ## What does it do for you?
 
-- **Point at an item in the game and press `Ctrl+D`:** its likely price, mod tiers and DPS show up next to it.
+- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Pick modifiers, change their min/max and search again right there.
 - **See how many divines your stash is worth:** it counts your public tabs and writes the prices over the items in the game.
 - **Sell with less typing:** an incoming offer becomes a card over the game; invite, open trade, say thanks.
 - **Keep track of your maps:** maps per hour, average time, deaths.
@@ -48,7 +48,7 @@ Two game settings are needed: the game language must be **English**, and the dis
 
 | Key | What it does |
 |---|---|
-| `Ctrl+D` | Price of the item under the cursor |
+| `Ctrl+D` | Price, listings and filters for the item under the cursor (`Esc` closes) |
 | `Ctrl+Shift+D` | Brings the window to the front |
 | `Ctrl+Shift+W` | Opens the item's wiki page |
 | `Ctrl+Shift+F` | Looks for the item in your stash |

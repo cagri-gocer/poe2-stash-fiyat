@@ -11,7 +11,7 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 ## Ne işine yarar?
 
-- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** ne edeceği, mod tier'ları ve DPS'i eşyanın yanında çıkar.
+- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Modları seçip en az/en çok değerlerini değiştirerek oradan yeniden ararsın.
 - **Stash'in kaç divine, öğren:** public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar.
 - **Satışları kolaylaştır:** gelen teklif oyunun üstünde bir kart olur; davet et, trade aç, teşekkür et.
 - **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler.
@@ -48,7 +48,7 @@ Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya
 
 | Tuş | Ne yapar |
 |---|---|
-| `Ctrl+D` | İmlecin altındaki eşyanın fiyatı |
+| `Ctrl+D` | İmlecin altındaki eşyanın fiyatı, ilanları ve filtreleri (`Esc` kapatır) |
 | `Ctrl+Shift+D` | Pencereyi öne getirir |
 | `Ctrl+Shift+W` | Eşyanın wiki sayfasını açar |
 | `Ctrl+Shift+F` | Eşyayı stash'inde arar |

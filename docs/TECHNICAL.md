@@ -32,6 +32,8 @@ cargo test
 
 **Drawing.** The window, the in-game panels and the hideout scene are drawn on the CPU, without a graphics card, and only when something changes. The hideout itself is modelled and lit in Blender: `sanat/hideout.blend` is the scene, and `blender -b --factory-startup --python sanat/hideout.py -- hepsi` builds it from code and writes one light layer per object into `data/sahne`.
 
+**Shortcuts.** The game reads the keyboard directly, so the `D` of `Ctrl+D` would also walk the character. While the game is in front, the program therefore catches its own shortcuts before the game sees them (`WH_KEYBOARD_LL`, `src/window.rs`). Every other key passes untouched and none is recorded. Some antivirus programs may find this suspicious in an unsigned program.
+
 ## Files
 
 | Place | Contents |

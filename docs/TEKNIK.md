@@ -32,6 +32,8 @@ cargo test
 
 **Çizim.** Pencere, oyun üstü paneller ve hideout sahnesi ekran kartı istemeden işlemcide çizilir ve yalnızca bir şey değişince yenilenir. Hideout'un kendisi Blender'da modellenip ışıklandırılır: sahne `sanat/hideout.blend` dosyasındadır; `blender -b --factory-startup --python sanat/hideout.py -- hepsi` onu koddan kurar ve her nesnenin ışığını ayrı katman olarak `data/sahne` içine yazar.
 
+**Kısayollar.** Oyun klavyeyi doğrudan okuduğu için `Ctrl+D`'deki `D` karakteri de yürütürdü. Bu yüzden oyun öndeyken yalnızca programın kendi kısayolları oyuna ulaşmadan yakalanır (`WH_KEYBOARD_LL`, `src/window.rs`). Diğer tuşlar olduğu gibi geçer, hiçbiri kaydedilmez. Bazı antivirüsler imzasız bir programda bunu şüpheli bulabilir.
+
 ## Dosyalar
 
 | Yer | İçinde |
