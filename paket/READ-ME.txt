@@ -12,6 +12,7 @@ INSTALLATION
 IN THE GAME
 The game must be in English and in "Windowed Fullscreen" or "Windowed" mode.
   Ctrl+D        price of the item under the cursor
+  Alt+E         the same (left to PoE Overlay II while that is running)
   Ctrl+Shift+D  brings the window to the front
   F5            go to your hideout
   F2 (hold)     command wheel
@@ -28,6 +29,8 @@ COUNTING YOUR STASH
 GOOD TO KNOW
 - Prices of rares are estimates. The site accepts few questions, so counting
   takes about 2 minutes per rare; it goes on while the program is open.
+- It catches only its own shortcuts and does not record your keys.
+  As it is not signed, some antivirus programs may warn about it.
 - It never touches the game's memory. Your account name goes only to
   pathofexile.com.
 - GGG does not approve third-party tools; you use it at your own risk.

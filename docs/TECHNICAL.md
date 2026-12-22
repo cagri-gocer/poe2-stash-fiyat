@@ -20,7 +20,7 @@ cargo test
 
 **Reading.** No game memory is read and no image recognition is used. Public tabs come from the official trade site with tab name, position and size. A single item is read through the game's own `Ctrl+C`.
 
-**Prices.** poe.ninja for currency, runes, essences, omens, gems and uniques (every 30 minutes). Everything else through a `pathofexile.com/trade2` search: the cheapest listings with similar mods, without the outliers.
+**Prices.** poe.ninja for currency, runes, essences, omens, gems and uniques (every 30 minutes). Everything else through a `pathofexile.com/trade2` search: the cheapest listings with similar mods, without the outliers. Checking a stackable item with `Ctrl+D` also asks the site's bulk exchange.
 
 **Rate limits.** The site's `X-Rate-Limit` headers are followed. So is a second limit found by measuring: a store of about 25 requests that refills at about 1.6 a minute. Order: price checks, your own searches, then counting and watches.
 
