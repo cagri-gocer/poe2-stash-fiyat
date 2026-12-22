@@ -13,6 +13,7 @@ pub mod intro;
 pub mod kept;
 pub mod kit;
 pub mod maps;
+pub mod lookup;
 pub mod market;
 pub mod mods;
 pub mod notes;

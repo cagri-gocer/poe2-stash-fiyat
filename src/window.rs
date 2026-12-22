@@ -4,6 +4,8 @@ use crate::layout::Screen;
 use anyhow::{bail, Result};
 use std::cell::RefCell;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::{Mutex, Once};
 use tiny_skia::Pixmap;
 use windows_sys::w;
 use windows_sys::Win32::Foundation::*;
@@ -39,6 +41,10 @@ pub enum PanelEvent {
     Button(i32, i32, bool),
     /// Notches, upwards positive.
     Wheel(f32),
+    /// A letter typed while the panel has the keyboard.
+    Char(char),
+    /// A virtual key and whether Ctrl and Shift were held.
+    Key(u16, bool, bool),
 }
 
 thread_local! {
@@ -86,6 +92,11 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             PanelEvent::Button(at.0, at.1, false)
         }
         WM_MOUSEWHEEL => PanelEvent::Wheel((wp >> 16 & 0xffff) as i16 as f32 / 120.0),
+        WM_CHAR => match char::from_u32(wp as u32).filter(|c| !c.is_control()) {
+            Some(c) => PanelEvent::Char(c),
+            None => return 0,
+        },
+        WM_KEYDOWN => PanelEvent::Key(wp as u16, down(VK_CONTROL), down(VK_SHIFT)),
         _ => return overlay_proc(h, msg, wp, lp),
     };
     PANEL_EVENTS.with_borrow_mut(|all| {
@@ -169,6 +180,16 @@ impl Overlay {
         }
     }
 
+    /// Gives the panel the keyboard, for typing into it.
+    pub fn take_keys(&self) {
+        unsafe { SetForegroundWindow(self.hwnd) };
+    }
+
+    /// Whether what is typed goes to this window.
+    pub fn has_keys(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.hwnd }
+    }
+
     /// Blocks for the next timer tick or hotkey; `None` on quit.
     pub fn next(&self) -> Option<Event> {
         unsafe {
@@ -178,6 +199,7 @@ impl Overlay {
                     WM_TIMER => return Some(Event::Tick),
                     WM_HOTKEY => return Some(Event::Hotkey(m.wParam)),
                     _ => {
+                        TranslateMessage(&m);
                         DispatchMessageW(&m);
                         if PANEL_EVENTS.with_borrow(|e| !e.is_empty()) {
                             return Some(Event::Panel);
@@ -257,12 +279,71 @@ impl Overlay {
     /// Registers a hotkey; `false` if another program owns it.
     pub fn register(&self, id: usize, key: Key) -> bool {
         // MOD_NOREPEAT: holding the key must not turn one press into many.
-        unsafe { RegisterHotKey(self.hwnd, id as i32, key.mods | MOD_NOREPEAT, key.vk) != 0 }
+        let ours = unsafe { RegisterHotKey(self.hwnd, id as i32, key.mods | MOD_NOREPEAT, key.vk) != 0 };
+        // Escape is taken only from the game, so it does not matter who else listens for it.
+        let ours = ours || key == ESCAPE;
+        if ours {
+            keep_from_game(self.hwnd, id, key);
+        }
+        ours
     }
 
     pub fn unregister(&self, id: usize) {
         unsafe { UnregisterHotKey(self.hwnd, id as i32) };
+        KEPT.lock().unwrap().retain(|k| k.1 != id);
     }
+}
+
+/// The shortcuts the game must not see: window, id and key.
+static KEPT: Mutex<Vec<(isize, usize, Key)>> = Mutex::new(vec![]);
+/// The key of a shortcut that is held and was kept from the game; 0 for none.
+static HELD: AtomicU32 = AtomicU32::new(0);
+
+/// A registered shortcut still reaches the game, which reads the keyboard directly: the D of Ctrl+D
+/// would walk the character and close the stash. So its key is caught first while the game is in front.
+fn keep_from_game(hwnd: HWND, id: usize, key: Key) {
+    static HOOK: Once = Once::new();
+    KEPT.lock().unwrap().push((hwnd as isize, id, key));
+    // On a thread of its own, so that drawing never delays the keyboard.
+    HOOK.call_once(|| {
+        std::thread::spawn(|| unsafe {
+            if SetWindowsHookExW(WH_KEYBOARD_LL, Some(caught), GetModuleHandleW(null()), 0).is_null() {
+                return;
+            }
+            let mut m: MSG = std::mem::zeroed();
+            while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {}
+        });
+    });
+}
+
+/// Which shortcut a pressed key completes.
+fn shortcut(all: &[(isize, usize, Key)], vk: u32, mods: u32) -> Option<(isize, usize)> {
+    all.iter().find(|(_, _, k)| k.vk == vk && k.mods == mods).map(|k| (k.0, k.1))
+}
+
+/// Looks only for our own shortcuts; every other key passes untouched and nothing is kept.
+unsafe extern "system" fn caught(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let pass = || CallNextHookEx(null_mut(), code, wp, lp);
+    if code != HC_ACTION as i32 {
+        return pass();
+    }
+    let vk = (*(lp as *const KBDLLHOOKSTRUCT)).vkCode;
+    if !matches!(wp as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+        // The game never saw it go down.
+        return if HELD.compare_exchange(vk, 0, SeqCst, SeqCst).is_ok() { 1 } else { pass() };
+    }
+    if HELD.load(SeqCst) == vk {
+        return 1;
+    }
+    let mods = [(VK_CONTROL, MOD_CONTROL), (VK_SHIFT, MOD_SHIFT), (VK_MENU, MOD_ALT)];
+    let mods = mods.iter().filter(|m| down(m.0)).fold(0, |a, m| a | m.1);
+    let Some((hwnd, id)) = KEPT.try_lock().ok().and_then(|all| shortcut(&all, vk, mods)) else { return pass() };
+    if game_window() != Some(GetForegroundWindow()) {
+        return pass();
+    }
+    HELD.store(vk, SeqCst);
+    PostMessageW(hwnd as HWND, WM_HOTKEY, id, 0);
+    1
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -270,6 +351,9 @@ pub struct Key {
     mods: u32,
     vk: u32,
 }
+
+/// Escape alone; not something a player can choose as a shortcut.
+pub const ESCAPE: Key = Key { mods: 0, vk: VK_ESCAPE as u32 };
 
 /// Parses names such as "F6" or "Shift+F6".
 pub fn parse_key(s: &str) -> Result<Key> {
@@ -314,7 +398,19 @@ pub fn game() -> Option<(Screen, bool)> {
         if GetClientRect(hwnd, &mut r) == 0 || ClientToScreen(hwnd, &mut o) == 0 || r.bottom == 0 {
             return None;
         }
-        Some((Screen { x: o.x, y: o.y, w: r.right, h: r.bottom }, GetForegroundWindow() == hwnd))
+        // Typing into one of our panels is still playing.
+        let front = GetForegroundWindow();
+        Some((Screen { x: o.x, y: o.y, w: r.right, h: r.bottom }, front == hwnd || is_panel(front)))
+    }
+}
+
+/// Whether a window is one of this program's panels.
+fn is_panel(h: HWND) -> bool {
+    unsafe {
+        let (mut pid, mut name) = (0, [0u16; 32]);
+        GetWindowThreadProcessId(h, &mut pid);
+        let n = GetClassNameW(h, name.as_mut_ptr(), name.len() as i32).max(0) as usize;
+        pid == GetCurrentProcessId() && String::from_utf16_lossy(&name[..n]) == "StashFiyatPanel"
     }
 }
 
@@ -391,7 +487,7 @@ pub fn button_down() -> bool {
 
 /// Whether the main key of a shortcut is held.
 pub fn held(k: &Key) -> bool {
-    down(k.vk as VIRTUAL_KEY)
+    HELD.load(SeqCst) == k.vk || down(k.vk as VIRTUAL_KEY)
 }
 
 pub fn ctrl_down() -> bool {
@@ -569,6 +665,16 @@ pub fn alert(text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_whole_shortcuts_are_kept_from_the_game() {
+        let all = [(1, 7, parse_key("Ctrl+D").unwrap()), (1, 8, parse_key("F2").unwrap())];
+        assert_eq!(shortcut(&all, b'D' as u32, MOD_CONTROL), Some((1, 7)));
+        assert_eq!(shortcut(&all, 0x71, 0), Some((1, 8)));
+        // Walking, and other shortcuts with the same letter.
+        assert_eq!(shortcut(&all, b'D' as u32, 0), None);
+        assert_eq!(shortcut(&all, b'D' as u32, MOD_CONTROL | MOD_SHIFT), None);
+    }
 
     #[test]
     fn keys() {

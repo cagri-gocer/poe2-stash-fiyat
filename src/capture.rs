@@ -108,6 +108,11 @@ pub fn write_file(path: &std::path::Path) -> bool {
 
 /// Presses the keys together and releases them in reverse order.
 pub fn press(keys: &[u16]) -> bool {
+    press_for(keys, Duration::ZERO)
+}
+
+/// Like [`press`], with the keys held for a while in between.
+fn press_for(keys: &[u16], hold: Duration) -> bool {
     let key = |vk: u16, up: bool| INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
@@ -120,9 +125,21 @@ pub fn press(keys: &[u16]) -> bool {
             },
         },
     };
-    let seq: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).chain(keys.iter().rev().map(|k| key(*k, true))).collect();
-    unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) == seq.len() as u32 }
+    let send = |seq: &[INPUT]| unsafe { SendInput(seq.len() as u32, seq.as_ptr(), size_of::<INPUT>() as i32) == seq.len() as u32 };
+    let down: Vec<INPUT> = keys.iter().map(|k| key(*k, false)).collect();
+    let up: Vec<INPUT> = keys.iter().rev().map(|k| key(*k, true)).collect();
+    if hold.is_zero() {
+        return send(&[down, up].concat());
+    }
+    let pressed = send(&down);
+    std::thread::sleep(hold);
+    // Released even if not all of it arrived: a key must never stay down.
+    send(&up) && pressed
 }
+
+/// How long the game needs to see a key held: a few pictures even at 40 per second. When Alt comes and
+/// goes within one picture the game misses the release and leaves the item's box on the screen.
+const SEEN: Duration = Duration::from_millis(80);
 
 pub fn modifiers_down() -> bool {
     [VK_CONTROL, VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetAsyncKeyState(*k as i32) } < 0)
@@ -158,18 +175,23 @@ pub enum Copied {
 /// Copies the hovered item and puts the user's previous clipboard text back.
 /// `detailed` asks for the view with modifier tiers, falling back to the plain one.
 pub fn copy_hovered(detailed: bool) -> Copied {
-    // Shift or Alt still held from the shortcut would make the game see another combination.
-    for _ in 0..60 {
-        if ![VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetAsyncKeyState(*k as i32) } < 0) {
+    // Keys still held from the shortcut would mix with ours: the game then takes our Alt for a tap
+    // on its own and pins the item's box to the screen, and the letter walks the character.
+    for _ in 0..80 {
+        if !modifiers_down() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
+    }
+    // A number may still have the keyboard in the search panel.
+    if !crate::window::focus_game() {
+        return Copied::Nothing;
     }
     let before = read_text();
     let ways: &[&[u16]] = if detailed { &[&[VK_CONTROL, VK_MENU, b'C' as u16], &[VK_CONTROL, b'C' as u16]] } else { &[&[VK_CONTROL, b'C' as u16]] };
     for keys in ways {
         let seq = unsafe { GetClipboardSequenceNumber() };
-        if !press(keys) {
+        if !press_for(keys, SEEN) {
             return Copied::Blocked;
         }
         for _ in 0..25 {

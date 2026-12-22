@@ -92,6 +92,8 @@ pub struct State {
     checks: u64,
     /// Where the quick result is shown over the game.
     pub card: Option<(i32, i32)>,
+    /// The search panel over the game is open.
+    pub lookup: bool,
     pub toast: Option<(Vec<String>, Instant)>,
     pub highlight: Option<Highlight>,
     pub worth: Vec<Worth>,
@@ -522,6 +524,7 @@ impl App {
                 desk: Desk { book: Arc::new(search::Book::load(&cfg.cache("arama-defteri.json"))), ..Desk::default() },
                 ask: None,
                 card: None,
+                lookup: false,
                 toast: None,
                 highlight: None,
                 worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
@@ -567,6 +570,7 @@ impl App {
         if let Some(c) = v["bakis"].as_object() {
             if let Some(item) = c["metin"].as_str().and_then(crate::item::parse_clipboard) {
                 s.check = Some(Check::scene(item, &v["bakis"]));
+                s.lookup = true;
             }
         }
         if v["arama"].is_object() {
@@ -603,7 +607,8 @@ impl App {
     pub fn check(&self, item: Item, at: Option<(i32, i32)>) {
         let note = filter_note(&item);
         let mut s = self.lock();
-        s.card = at;
+        s.lookup = at.is_some() && crate::ui::lookup::wanted();
+        s.card = at.filter(|_| !s.lookup);
         s.check = None;
         s.job = Some(Job::New(Box::new(item), note));
         s.version += 1;

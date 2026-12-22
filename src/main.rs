@@ -101,6 +101,8 @@ const FIND_KEY: usize = 103;
 /// The wheels, in the order of the settings; fewer than fifty.
 const WHEEL_KEYS: usize = 150;
 const REPLAY_KEY: usize = 104;
+/// Escape, ours only while the search panel is open: it closes the panel and leaves the stash.
+const CLOSE_KEY: usize = 105;
 const MACRO_KEYS: usize = 200;
 /// One for each of `deals::Step::ALL`.
 const OFFER_KEYS: usize = 1000;
@@ -169,7 +171,11 @@ fn run(quiet: bool) -> Result<()> {
         let in_game = game.is_some_and(|(_, f)| f);
         let focused = game.is_some() && (in_game || in_window);
         // Hotkeys are claimed only while the game or our window has focus, so other programs keep theirs.
-        let wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game);
+        let mut wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game);
+        // A field being typed into needs Escape itself.
+        if in_game && !panels.typing() && app.lock().lookup {
+            wanted.push((CLOSE_KEY, window::ESCAPE, "Esc".into()));
+        }
         let now: Vec<(usize, window::Key)> = wanted.iter().map(|(i, k, _)| (*i, *k)).collect();
         if now != registered {
             registered.iter().for_each(|(i, _)| overlay.unregister(*i));
@@ -203,6 +209,7 @@ fn run(quiet: bool) -> Result<()> {
                 shell::front();
             }
             Event::Hotkey(CHECK_KEY) => aside(&app, &busy, |app| read_for_check(app, window::cursor())),
+            Event::Hotkey(CLOSE_KEY) => app.lock().lookup = false,
             Event::Hotkey(WIKI_KEY) => aside(&app, &busy, |app| {
                 if hovered(app).is_some_and(|i| !window::open(&i.wiki())) {
                     app.lock().tell(lang::t("Tarayıcı açılamadı", "The browser could not be opened"));
@@ -247,14 +254,16 @@ fn run(quiet: bool) -> Result<()> {
         if wheel_open && !wheels.is_open() {
             overlay.pace(TICK);
         }
+        let typing = panels.typing();
         panels.tick(&screen, screen.h as f32 / 1440.0);
 
         let mut s = app.lock();
         s.expire_message();
-        let (ctrl, esc) = (window::ctrl_down(), window::escape_down());
+        // Escape first leaves the field being typed into.
+        let (ctrl, esc) = (window::ctrl_down(), window::escape_down() && !typing);
         let k = screen.h as f32 / 1440.0;
         if in_game && esc && !esc_was_down && !wheel_open {
-            (s.card, s.toast, s.highlight) = (None, None, None);
+            (s.card, s.toast, s.highlight, s.lookup) = (None, None, None, false);
             if s.calibrating.take().is_some() {
                 s.version += 1;
             } else if s.prefs.esc_gizler && s.visible {

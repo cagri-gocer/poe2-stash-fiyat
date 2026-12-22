@@ -905,7 +905,7 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
 }
 
 /// Damage or defence of a listed item and its modifiers.
-fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
+pub fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
     let main = ["Damage", "Armour", "Evasion", "Energy Shield", "per Second"];
     let mut line: Vec<String> = l.props.iter().filter(|(k, _)| main.iter().any(|m| k.contains(m))).map(|(k, v)| format!("{k} {v}")).collect();
     if !wide && l.ilvl > 0 {

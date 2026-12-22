@@ -138,7 +138,7 @@ pub fn hash(v: impl std::hash::Hash) -> u64 {
 
 /// The panels the program brings, in the order the settings list them. Pinned notes come on top (`pins`).
 pub fn all() -> Vec<Box<dyn Panel>> {
-    vec![Box::new(super::offers::Offers::default()), Box::new(super::maps::Recap::default()), Box::new(super::guide::Road::default()), Box::new(super::maps::Farewell::default())]
+    vec![Box::new(super::lookup::Lookup::default()), Box::new(super::offers::Offers::default()), Box::new(super::maps::Recap::default()), Box::new(super::guide::Road::default()), Box::new(super::maps::Farewell::default())]
 }
 
 const TALLEST: f32 = 1000.0;
@@ -168,6 +168,27 @@ struct Shown {
     key: Option<u64>,
     asked: Option<Instant>,
     on: bool,
+    /// A field of the panel has the keyboard instead of the game.
+    typing: bool,
+}
+
+/// What a key means to a text field.
+fn typed(vk: u16, ctrl: bool, shift: bool) -> Option<Event> {
+    let key = match vk {
+        0x08 => Key::Backspace,
+        0x09 => Key::Tab,
+        0x0d => Key::Enter,
+        0x1b => Key::Escape,
+        0x23 => Key::End,
+        0x24 => Key::Home,
+        0x25 => Key::ArrowLeft,
+        0x27 => Key::ArrowRight,
+        0x2e => Key::Delete,
+        0x41 if ctrl => Key::A,
+        0x56 if ctrl => return crate::capture::read_text().map(Event::Paste),
+        _ => return None,
+    };
+    Some(Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers { ctrl, command: ctrl, shift, ..Modifiers::NONE } })
 }
 
 /// What pressing the head of a panel does.
@@ -199,6 +220,7 @@ impl Shown {
             key: None,
             asked: None,
             on: false,
+            typing: false,
         }
     }
 
@@ -207,6 +229,16 @@ impl Shown {
             w.hide();
         }
         (self.made, self.drag, self.inside) = (None, None, false);
+        self.stop_typing();
+        if std::mem::take(&mut self.typing) {
+            window::focus_game();
+        }
+    }
+
+    fn stop_typing(&self) {
+        if let Some(c) = &self.ctx {
+            c.memory_mut(|m| m.stop_text_input());
+        }
     }
 
     /// Draws the panel into the canvas, which gets exactly its size. `k`: pixels per point.
@@ -214,6 +246,8 @@ impl Shown {
         let ctx = self.ctx.get_or_insert_with(|| {
             let c = Context::default();
             setup(&c);
+            // A second pass over the same press would do everything twice.
+            c.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
             super::images::Images::install(&c, world.app.cfg.cache("simge"), true);
             c
         });
@@ -273,6 +307,11 @@ impl Shown {
         let Some(hwnd) = self.window.as_ref().map(|w| w.id()) else { return };
         let k = k * at.scale.clamp(0.6, 2.0);
 
+        // A click into the game ends the typing.
+        if self.typing && !self.window.as_ref().is_some_and(|w| w.has_keys()) {
+            self.typing = false;
+            self.stop_typing();
+        }
         // The mouse, from the panel's own window.
         let (cx, cy) = window::cursor();
         let local = pos2((cx - self.at.x) as f32, (cy - self.at.y) as f32);
@@ -281,6 +320,11 @@ impl Shown {
             self.events.push(match e {
                 PanelEvent::Move(x, y) => Event::PointerMoved(point(x, y)),
                 PanelEvent::Button(x, y, pressed) => Event::PointerButton { pos: point(x, y), button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE },
+                PanelEvent::Char(c) => Event::Text(c.into()),
+                PanelEvent::Key(vk, ctrl, shift) => match typed(vk, ctrl, shift) {
+                    Some(e) => e,
+                    None => continue,
+                },
                 PanelEvent::Wheel(y) => Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: Modifiers::NONE },
             });
         }
@@ -309,6 +353,13 @@ impl Shown {
             // Presses and what they change show in the same picture.
             head = self.paint(world, &at, k);
             self.made = Some(want);
+            let typing = self.ctx.as_ref().is_some_and(|c| c.wants_keyboard_input());
+            if typing != std::mem::replace(&mut self.typing, typing) {
+                match &self.window {
+                    Some(w) if typing => w.take_keys(),
+                    _ => _ = window::focus_game(),
+                }
+            }
             if self.inside {
                 self.asked = None; // a press may have changed what there is to show
             }
@@ -446,6 +497,11 @@ impl Panels {
     pub fn hide(&mut self) {
         self.all.iter_mut().for_each(Shown::hide);
     }
+
+    /// Whether a field of a panel has the keyboard.
+    pub fn typing(&self) -> bool {
+        self.all.iter().any(|s| s.typing)
+    }
 }
 
 /// Size, visibility and the like of one panel that is on.
@@ -505,7 +561,10 @@ pub fn picture(app: &Arc<App>, id: &str, press: Option<&str>) -> anyhow::Result<
     let at = Place { small: small || place(&*s.panel).small, ..s.panel.first() };
     s.panel.key(&world).context("panelde gösterilecek bir şey yok")?;
     s.inside = press.is_some();
-    s.paint(&world, &at, 1.0);
+    // Things that measure themselves need a few pictures to settle.
+    for _ in 0..4 {
+        s.paint(&world, &at, 1.0);
+    }
     if let Some(label) = press {
         let names: Vec<(String, Rect, bool)> = s.ctx.as_ref().and_then(|c| c.data(|d| d.get_temp(Id::new("adlar")))).unwrap_or_default();
         let pos = names.iter().find(|n| n.0.starts_with(label)).with_context(|| format!("\"{label}\" yok: {names:?}"))?.1.center();

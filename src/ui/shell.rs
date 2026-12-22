@@ -274,8 +274,8 @@ impl Shell {
         if !o.shown {
             o.shown = true;
             if self.quiet {
-                o.window.set_minimized(true);
-                o.window.set_visible(true);
+                // To the taskbar without taking the keyboard from the game.
+                unsafe { ShowWindow(self.shared.window.load(Ordering::SeqCst) as HWND, SW_SHOWMINNOACTIVE) };
                 return;
             }
             o.window.set_visible(true);
