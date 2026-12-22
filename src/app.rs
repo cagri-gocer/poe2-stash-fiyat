@@ -574,7 +574,12 @@ impl App {
         s.scope = Scope::All;
         if let Some(c) = v["bakis"].as_object() {
             if let Some(item) = c["metin"].as_str().and_then(crate::item::parse_clipboard) {
-                s.check = Some(Check::scene(item, &v["bakis"]));
+                // With the site's names if they are at hand, so that the search shown is a real one.
+                let names = std::fs::read(self.cfg.cache("modlar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
+                s.check = Some(match names {
+                    Some(n) => Check::scene_with(item, &v["bakis"], &Stats::from_json(&n)),
+                    None => Check::scene(item, &v["bakis"]),
+                });
                 s.lookup = true;
             }
         }

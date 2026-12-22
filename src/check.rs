@@ -245,13 +245,18 @@ pub fn kind_of(item: &Item) -> Kind {
     Kind { category, weapon: is("weapon"), armour: is("armour") && category != Some("armour.quiver") }
 }
 
+/// Small whole numbers that are no percentage, such as +3 to the level of skills.
+fn is_level(v: f64, text: &str) -> bool {
+    v.abs() <= 10.0 && v.fract() == 0.0 && !text.contains('%')
+}
+
 /// The least value to look for, `part` percent below the item's own.
 fn least(r: &Row, percent: f64) -> Option<f64> {
     let v = r.value?;
     // Counts and small whole numbers (+3 to skill level) either match or they do not.
-    let counted = ["rune_sockets", "gem_level", "ilvl"].iter().any(|k| r.id.ends_with(k));
-    let whole = v.abs() <= 10.0 && v.fract() == 0.0 && !r.id.starts_with("pseudo.") && !r.id.starts_with("alan:");
-    Some(if counted || whole { v } else { round(v - v.abs() * percent / 100.0) })
+    let counted = ["rune_sockets", "gem_level", "ilvl", "quality"].iter().any(|k| r.id.ends_with(k));
+    let level = !r.id.starts_with("pseudo.") && !r.id.starts_with("alan:") && is_level(v, &r.text);
+    Some(if counted || level { v } else { round(v - v.abs() * percent / 100.0) })
 }
 
 /// Sets the rows for one of the ready-made searches; `first` are the rows as they were chosen for the item.
@@ -338,9 +343,14 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     if let Some(v) = item.number("Spirit") {
         out.push(field("equipment_filters", "spirit", "Spirit", v, modded));
     }
-    let sockets = item.prop("Sockets").map_or(0, |s| s.split_whitespace().filter(|p| *p == "S").count());
-    if sockets > 0 {
-        out.push(Row { min: Some(sockets as f64), ..field("equipment_filters", "rune_sockets", t("Rune yuvası", "Rune sockets"), sockets as f64, false) });
+    // There to be filled in, even where the item has none.
+    if k.weapon || k.armour || sockets(item) > 0.0 {
+        let v = sockets(item);
+        out.push(Row { min: Some(v), ..field("equipment_filters", "rune_sockets", t("Rune yuvası", "Rune sockets"), v, false) });
+    }
+    if k.weapon || k.armour {
+        let v = item.number("Quality").unwrap_or(0.0);
+        out.push(Row { min: Some(v), ..field("type_filters", "quality", t("Kalite", "Quality"), v, false) });
     }
     for (name, key, text) in [
         ("Item Rarity", "map_iir", "Item Rarity"),
@@ -397,7 +407,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             && !feeds_property(&m.text, k.weapon && item.dps().is_some(), k.armour)
             && !JUNK.iter().any(|j| low.contains(j))
             && !weak_tier;
-        let whole = f.value.is_some_and(|v| v.abs() <= 10.0 && v.fract() == 0.0);
+        let whole = f.value.is_some_and(|v| is_level(v, &m.text));
         out.push(Row {
             id: f.id,
             text: m.text.clone(),
@@ -412,7 +422,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     }
     if modded && !out.iter().any(|r| r.on) {
         // Nothing stood out: the item's own modifiers are all there is to go by.
-        for r in out.iter_mut().filter(|r| r.kind == "explicit" || r.kind == "ozellik" && !r.id.ends_with("ilvl")) {
+        for r in out.iter_mut().filter(|r| r.kind == "explicit" || r.kind == "ozellik" && !["ilvl", "quality", "rune_sockets"].iter().any(|k| r.id.ends_with(k))) {
             r.on = true;
         }
     }
@@ -527,6 +537,7 @@ fn site_order(rows: &[Row], o: &Options) -> Option<String> {
         Sort::Mod(id) => {
             rows.iter().find(|r| r.on && r.id == *id)?;
             match id.strip_prefix("alan:").and_then(|p| p.split_once('/')) {
+                Some((_, "rune_sockets" | "quality")) => None,
                 Some(("equipment_filters" | "type_filters", name)) => Some(name.into()),
                 Some(_) => None,
                 None => (!id.starts_with("pseudo.")).then(|| format!("stat.{id}")),
@@ -560,6 +571,11 @@ fn sums<'a>(mods: impl Iterator<Item = &'a str>) -> (Option<f64>, Option<f64>) {
     (res, life)
 }
 
+/// Rune sockets, filled or not.
+fn sockets(item: &Item) -> f64 {
+    item.prop("Sockets").map_or(0, |s| s.split_whitespace().filter(|p| *p == "S").count()) as f64
+}
+
 /// How the site sees the numbers of equipment: as if it had 20% quality.
 fn quality(item: &Item) -> f64 {
     1.2 / (1.0 + item.number("Quality").unwrap_or(0.0).min(20.0) / 100.0)
@@ -575,7 +591,10 @@ fn parse_time(s: &str) -> Option<u64> {
 pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     let (x, p) = (&l["listing"], &l["listing"]["price"]);
     let (amount, currency) = (p["amount"].as_f64()?, p["currency"].as_str()?);
-    let it = item::parse_api(&l["item"]);
+    let mut it = item::parse_api(&l["item"]);
+    if let Some(s) = l["item"]["sockets"].as_array().filter(|s| !s.is_empty() && it.prop("Sockets").is_none()) {
+        it.props.push(("Sockets".into(), vec!["S"; s.len()].join(" ")));
+    }
     Some(Listing {
         amount,
         unit: amount,
@@ -786,6 +805,9 @@ impl Listing {
             "map_rare_monsters" => i.number("Monster Rarity"),
             "map_bonus" => i.number("Waystone Drop Chance"),
             "gem_level" => i.number("Level"),
+            // Not mentioned means none, as long as anything is known of the item.
+            "quality" => i.number("Quality").or((!i.props.is_empty()).then_some(0.0)),
+            "rune_sockets" => (!i.props.is_empty()).then(|| sockets(&i)),
             _ => None,
         };
         v.map(round)
@@ -827,10 +849,21 @@ impl Check {
         }
     }
 
-    /// A finished check with made-up listings.
+    /// A finished check with made-up listings. The lines to search for come from the item's text as in a
+    /// real one; "satirlar" of older scene files is not looked at. "aranmadi": not searched yet;
+    /// "eski": the price is from an earlier search; "kalan": how many more listings there are.
     #[cfg(any(debug_assertions, test))]
     pub fn scene(item: Item, v: &Value) -> Check {
-        let rows: Vec<Row> = serde_json::from_value(v["satirlar"].clone()).unwrap_or_default();
+        let own = |m: &item::Mod| json!({ "id": format!("{}.{}", m.kind, data::template(&m.text).0), "text": data::template(&m.text).0 });
+        let stats = Stats::from_json(&json!({ "result": [{ "entries": item.mods.iter().map(own).collect::<Vec<_>>() }] }));
+        Check::scene_with(item, v, &stats)
+    }
+
+    /// Like [`Check::scene`], with the site's own names for the modifiers.
+    #[cfg(any(debug_assertions, test))]
+    pub fn scene_with(item: Item, v: &Value, stats: &Stats) -> Check {
+        let first = rows(&item, stats);
+        let (rows, options) = apply(&item, &first, Preset::default(), 10.0);
         let text = |v: &Value| v.as_str().unwrap_or("").to_string();
         let listing = |l: &Value| Listing {
             amount: l["amount"].as_f64().unwrap_or(1.0),
@@ -850,34 +883,45 @@ impl Check {
             whisper: text(&l["whisper"]),
         };
         let listings: Vec<Listing> = v["ilanlar"].as_array().into_iter().flatten().map(listing).collect();
-        Check {
+        let total = v["toplam"].as_u64().unwrap_or(0);
+        let bulk = v["takas"].as_str().map(str::to_string);
+        // The site gives at most a hundred, and the exchange all at once.
+        let more = v["kalan"].as_u64().unwrap_or(total.min(100).saturating_sub(listings.len() as u64));
+        let more = if bulk.is_some() || listings.is_empty() { 0 } else { more };
+        let searched = !v["aranmadi"].as_bool().unwrap_or(false);
+        let mut c = Check {
             id: 1,
             at: unix_now(),
-            options: options(&item, &rows),
-            first: rows.clone(),
+            options,
+            first,
             rows,
             past: serde_json::from_value(v["gecmis"].clone()).unwrap_or_default(),
             market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99, rough: false }),
             estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8, rough: false }),
             prices: listings.iter().filter_map(|l| l.divine).take(10).collect(),
             listings,
-            total: v["toplam"].as_u64().unwrap_or(0),
-            link: Some("https://www.pathofexile.com/trade2/search/poe2".into()),
+            total,
+            link: searched.then(|| "https://www.pathofexile.com/trade2/search/poe2".into()),
             warnings: serde_json::from_value(v["uyari"].clone()).unwrap_or_default(),
             watched: true,
             filter: None,
             busy: v["mesgul"].as_bool().unwrap_or(false),
             error: v["hata"].as_str().map(Into::into),
             loosened: v["gevsek"].as_bool().unwrap_or(false),
-            rest: vec![],
+            rest: (0..more).map(|n| format!("sahne{n}")).collect(),
             loading: false,
             asked: Value::Null,
             start: Value::Null,
             shown: None,
-            bulk: v["takas"].as_str().map(str::to_string),
+            bulk,
             seen: unix_now(),
             item,
+        };
+        if searched && !v["eski"].as_bool().unwrap_or(false) {
+            c.asked = c.asks(&c.rows, &c.options);
+            (c.start, c.shown) = (c.asked.clone(), Some(c.question()));
         }
+        c
     }
 
     /// Whether listings on the trade site say more than the market snapshot.
@@ -1028,18 +1072,57 @@ impl Check {
 
     /// The note for this item's own stack; none when no right one can be written.
     pub fn note(&self, r: Rates, fixed: bool) -> Option<Note> {
-        let text = note(self.best()?.divine, r, fixed)?;
-        Some(Note { text, pieces: self.item.stack.max(1), amount: 1, currency: "exalted" })
+        let divine = self.best()?.divine;
+        if self.item.stack > 1 {
+            return stack_note(divine, self.item.stack, r, fixed).filter(|_| STACK_NOTES);
+        }
+        // "1 exalted" would ask for more than it is worth.
+        if divine * r.exalted < 1.0 - 1e-9 && r.exalted > 0.0 {
+            return None;
+        }
+        let (amount, currency) = whole_price(divine, r)?;
+        Some(Note { text: note(divine, r, fixed)?, pieces: 1, amount, currency })
     }
 
     /// Whether the price shown answers this search; a change of order alone keeps it.
-    pub fn answers(&self, _rows: &[Row], _o: &Options) -> bool {
-        true
+    /// The market's price belongs to the item, whatever is searched for.
+    pub fn answers(&self, rows: &[Row], o: &Options) -> bool {
+        match self.best() {
+            Some(b) if self.estimate != Some(b) => return true,
+            None if self.asked.is_null() => return true,
+            _ => {}
+        }
+        self.asks(rows, o) == self.asked
+    }
+
+    /// The question to the site without its order.
+    fn asks(&self, rows: &[Row], o: &Options) -> Value {
+        match &self.bulk {
+            Some(want) => bulk_query(want, o)["query"].take(),
+            None => query(&self.item, rows, o)["query"].take(),
+        }
     }
 
     /// Price of one piece (divine) for a quick sale, and whether a cheaper, doubtful listing was left out.
+    /// A listing far below the next one is more likely bait or a slip than a price to match.
     pub fn quick(&self) -> Option<(f64, bool)> {
-        None
+        /// Up to this much dearer, the next listing backs the one before it. A first guess.
+        const GAP: f64 = 1.35;
+        let mut v: Vec<f64> = self.prices.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
+        v.sort_by(f64::total_cmp);
+        if v.len() < 3 {
+            return None;
+        }
+        let low = self.span()?.low;
+        // What the span leaves out as too cheap is no price to match either.
+        let mid = v[v.len() / 2];
+        let mut at = v.iter().take_while(|x| **x < mid * 0.4).count();
+        for _ in 0..2 {
+            if v.get(at + 1).is_some_and(|next| *next > v[at] * GAP) {
+                at += 1;
+            }
+        }
+        Some((v[at].min(low), at > 0))
     }
 
     pub fn best(&self) -> Option<Price> {
@@ -1048,7 +1131,14 @@ impl Check {
 
     /// Short text for the clipboard or chat.
     pub fn summary(&self, r: Rates) -> String {
+        let n = self.item.stack;
         match self.best() {
+            Some(p) if n > 1 => {
+                let ex = |v: f64| crate::render::amount(v * r.exalted);
+                let all = p.divine * n as f64;
+                let total = if all >= 1.0 { format!("{} div / {} ex", crate::render::amount(all), ex(all)) } else { format!("{} ex", ex(all)) };
+                tf!("{n} {}: {total} (tanesi {} ex)", "{n} {}: {total} ({} ex each)", self.item.label(), ex(p.divine))
+            }
             Some(p) => format!("{}: {} div / {} ex", self.item.label(), crate::render::amount(p.divine), crate::render::amount(p.divine * r.exalted)),
             None => tf!("{}: benzer ilan yok", "{}: nothing similar for sale", self.item.label()),
         }
@@ -1100,6 +1190,51 @@ pub fn span(mut v: Vec<f64>, loosened: bool) -> Option<Span> {
 
 /// The note that gives an item in the stash its price: whole numbers in the unit people use.
 pub fn note(divine: f64, r: Rates, fixed: bool) -> Option<String> {
+    let (n, unit) = whole_price(divine, r)?;
+    Some(format!("{} {n} {unit}", tag(fixed)))
+}
+
+fn tag(fixed: bool) -> &'static str {
+    if fixed { "~price" } else { "~b/o" }
+}
+
+/// Whether stacks get a note. Off until tried in the game: (1) whether a fraction such as
+/// "~price 3/5 exalted" is listed with a price at all, and (2) whether a plain "~price 5 exalted" on a
+/// stack means each piece, as [`stack_note`] takes it, or the whole stack.
+const STACK_NOTES: bool = false;
+
+/// A note for a stack: a plain number for each piece where that comes close, else the nearest
+/// "total/pieces" the stack allows.
+fn stack_note(divine: f64, stack: u32, r: Rates, fixed: bool) -> Option<Note> {
+    if !(divine.is_finite() && divine > 0.0) {
+        return None;
+    }
+    let note = |pieces: u32, amount: f64, currency| {
+        let n = if pieces == 1 { format!("{amount}") } else { format!("{amount}/{pieces}") };
+        Some(Note { text: format!("{} {n} {currency}", tag(fixed)), pieces, amount: amount as u32, currency })
+    };
+    let ex = divine * r.exalted;
+    for (each, currency) in [(divine, "divine"), (ex, "exalted")] {
+        let whole = each.round();
+        if whole >= 1.0 && (each / whole - 1.0).abs() < 0.06 {
+            return note(1, whole, currency);
+        }
+    }
+    let (each, currency) = if divine * stack as f64 >= 1.0 - 1e-9 || r.exalted <= 0.0 { (divine, "divine") } else { (ex, "exalted") };
+    if each * (stack as f64) < 1.0 - 1e-9 {
+        return None;
+    }
+    let off = |n: u32| {
+        let total = (each * n as f64).round();
+        if total < 1.0 { f64::INFINITY } else { (total / n as f64 / each - 1.0).abs() }
+    };
+    // Of equally near ones the first, which has the fewest pieces.
+    let n = (1..=stack.min(5000)).min_by(|a, b| off(*a).total_cmp(&off(*b)))?;
+    note(n, (each * n as f64).round(), currency)
+}
+
+/// A price for one thing as a whole number of the unit people use.
+fn whole_price(divine: f64, r: Rates) -> Option<(u32, &'static str)> {
     if !(divine.is_finite() && divine > 0.0) {
         return None;
     }
@@ -1111,7 +1246,7 @@ pub fn note(divine: f64, r: Rates, fixed: bool) -> Option<String> {
     } else {
         (ex.round().max(1.0), "exalted")
     };
-    Some(format!("{} {n} {unit}", if fixed { "~price" } else { "~b/o" }))
+    Some((n as u32, unit))
 }
 
 #[cfg(test)]
@@ -1435,6 +1570,149 @@ mod tests {
         let mut c = regal(1);
         c.take_offers(found.iter(), "", &market);
         assert_eq!(c.estimate.map(|e| (e.divine, e.samples)), Some((4.0, 5)));
+    }
+
+    const R: Rates = Rates { exalted: 200.0, chaos: 30.0 };
+
+    #[test]
+    fn a_stack_note_is_never_worth_more_than_the_stack() {
+        let n = |ex: f64, stack| stack_note(ex / 200.0, stack, R, true).map(|n| (n.text, n.pieces, n.amount));
+        let is = |text: &str, pieces, amount| Some((text.to_string(), pieces, amount));
+        assert_eq!(n(0.61, 7), is("~price 3/5 exalted", 5, 3));
+        assert_eq!(n(5.0, 7), is("~price 5 exalted", 1, 5));
+        assert_eq!(n(4.99, 100), is("~price 5 exalted", 1, 5));
+        // 58 make a divine.
+        for stack in [58, 100] {
+            assert_eq!(n(200.0 / 58.0, stack), is("~price 1/58 divine", 58, 1));
+        }
+        let few = stack_note(1.0 / 58.0, 57, R, false).unwrap();
+        assert_eq!(few.currency, "exalted");
+        assert!(few.pieces <= 57 && few.text.starts_with("~b/o ") && (few.amount as f64 / few.pieces as f64 / (200.0 / 58.0) - 1.0).abs() < 0.01);
+        // The whole stack does not come to one exalted.
+        assert_eq!(n(0.1, 7), None);
+        assert_eq!((n(f64::NAN, 7), n(0.0, 7), n(-1.0, 7)), (None, None, None));
+    }
+
+    #[test]
+    fn notes_are_only_written_where_they_are_right() {
+        let mut c = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "tahmin": 0.15, "ilanlar": [{}] }));
+        assert_eq!(c.note(R, true), Some(Note { text: "~price 30 exalted".into(), pieces: 1, amount: 30, currency: "exalted" }));
+        c.estimate = Some(Price { divine: 0.004, samples: 8, rough: false });
+        assert_eq!(c.note(R, true), None);
+        let mut c = regal(7);
+        c.market = Some(Price { divine: 0.025, samples: 99, rough: false });
+        // Until both forms were tried in the game.
+        assert_eq!(c.note(R, true).is_some(), STACK_NOTES);
+        c.item.stack = 1;
+        assert_eq!(c.note(R, false).unwrap().text, "~b/o 5 exalted");
+    }
+
+    #[test]
+    fn an_old_price_is_known_as_such() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut c = Check::scene(i.clone(), &json!({ "tahmin": 0.2, "ilanlar": [{}] }));
+        let (rows, o) = (c.rows.clone(), c.options.clone());
+        assert!(c.answers(&rows, &o));
+        assert!(c.answers(&rows, &Options { sira: Sort::Seviye, ..o.clone() }));
+        assert!(!c.answers(&rows, &Options { corrupted: "evet".into(), ..o.clone() }));
+        let mut other = rows.clone();
+        other.iter_mut().find(|r| r.on).unwrap().min = Some(1.0);
+        assert!(!c.answers(&other, &o));
+        // A line that is off is not part of the question.
+        let mut off = rows.clone();
+        off.iter_mut().find(|r| !r.on).unwrap().min = Some(1.0);
+        assert!(c.answers(&off, &o));
+        // The new search failed: the lines are the new ones, the price is not.
+        c.rows = other;
+        c.error = Some("x".into());
+        assert!(!c.answers(&c.rows, &c.options));
+        // A price list does not depend on the search.
+        c.estimate = None;
+        c.market = Some(Price { divine: 1.0, samples: 99, rough: false });
+        assert!(c.answers(&c.rows, &c.options));
+        assert!(!Check::scene(i, &json!({ "tahmin": 0.2, "eski": true })).answers(&rows, &o));
+        // The same for the exchange.
+        let mut c = regal(7);
+        c.asked = c.asks(&c.rows, &c.options);
+        c.estimate = Some(Price { divine: 0.1, samples: 8, rough: false });
+        assert!(c.answers(&c.rows, &c.options));
+        assert!(!c.answers(&c.rows, &Options { odeme: "chaos".into(), ..c.options.clone() }));
+    }
+
+    #[test]
+    fn a_quick_sale_does_not_follow_bait() {
+        let q = |v: &[f64]| {
+            let mut c = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({}));
+            c.prices = v.to_vec();
+            c.quick()
+        };
+        assert_eq!(q(&[24.0, 30.0, 33.0, 35.0, 40.0]), Some((24.0, false)));
+        assert_eq!(q(&[20.0, 30.0, 31.0, 32.0, 40.0]), Some((30.0, true)));
+        // Two steps up, but not past where most of them begin.
+        assert_eq!(q(&[14.0, 20.0, 30.0, 31.0, 32.0, 33.0]), Some((20.0, true)));
+        // Two that back each other, both far too cheap.
+        assert_eq!(q(&[10.0, 11.0, 30.0, 31.0, 32.0]), Some((30.0, true)));
+        // Never above where most of them begin.
+        let (v, _) = q(&[10.0, 14.0, 20.0, 28.0, 29.0]).unwrap();
+        assert!(v <= span(vec![10.0, 14.0, 20.0, 28.0, 29.0], false).unwrap().low);
+        assert_eq!((q(&[1.0, 2.0]), q(&[])), (None, None));
+    }
+
+    #[test]
+    fn quality_and_sockets_can_always_be_asked_for() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let r = rows(&i, &stats());
+        let get = |r: &[Row], id: &str| r.iter().find(|r| r.id.ends_with(id)).map(|r| (r.min, r.on));
+        assert_eq!((get(&r, "/quality"), get(&r, "/rune_sockets")), (Some((Some(0.0), false)), Some((Some(0.0), false))));
+        let fine = parse_clipboard(&BOOTS.replace("Energy Shield: 120", "Quality: +18% (augmented)\nEnergy Shield: 120").replace("Item Level: 80", "Sockets: S S \n--------\nItem Level: 80")).unwrap();
+        // As it is, not a tenth below, in every way of searching.
+        for preset in [Preset::Hizli, Preset::Genis] {
+            let r = apply(&fine, &rows(&fine, &stats()), preset, 10.0).0;
+            assert_eq!((get(&r, "/quality"), get(&r, "/rune_sockets")), (Some((Some(18.0), false)), Some((Some(2.0), false))));
+        }
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Rare\nX Y\nGold Ring\n--------\nItem Level: 80\n").unwrap();
+        assert_eq!(get(&rows(&ring, &stats()), "/quality"), None);
+        let row = |id: &str| r.iter().find(|r| r.id.ends_with(id)).unwrap().clone();
+        let l = sale(1.0, &[("Energy Shield", "100"), ("Quality", "+20%"), ("Sockets", "S S")], &[]);
+        assert_eq!((l.value_of(&row("/quality")), l.value_of(&row("/rune_sockets"))), (Some(20.0), Some(2.0)));
+        let l = sale(1.0, &[("Energy Shield", "100")], &[]);
+        assert_eq!((l.value_of(&row("/quality")), l.value_of(&row("/rune_sockets"))), (Some(0.0), Some(0.0)));
+        assert_eq!(sale(1.0, &[], &[]).value_of(&row("/quality")), None);
+    }
+
+    #[test]
+    fn small_percentages_are_loosened_and_levels_are_not() {
+        let stats = Stats::from_json(&json!({"result":[{"entries":[{"id":"explicit.chaos","text":"#% to Chaos Resistance"},{"id":"explicit.lvl","text":"# to Level of all Minion Skills"}]}]}));
+        let i = parse_clipboard("Item Class: Rings\nRarity: Rare\nX Y\nGold Ring\n--------\nItem Level: 80\n--------\n+10% to Chaos Resistance\n+3 to Level of all Minion Skills\n").unwrap();
+        let min = |r: &[Row]| (r.iter().find(|r| r.id == "explicit.chaos").unwrap().min, r.iter().find(|r| r.id == "explicit.lvl").unwrap().min);
+        let first = rows(&i, &stats);
+        assert_eq!(min(&first), (Some(9.0), Some(3.0)));
+        assert_eq!(min(&apply(&i, &first, Preset::Hizli, 10.0).0), (Some(9.0), Some(3.0)));
+    }
+
+    #[test]
+    fn a_summary_says_how_many() {
+        let mut c = regal(7);
+        c.market = Some(Price { divine: 0.00305, samples: 99, rough: false });
+        assert_eq!(c.summary(R), "7 Regal Orb: 4.3 ex (tanesi 0.61 ex)");
+        c.item.stack = 1;
+        assert_eq!(c.summary(R), "Regal Orb: <0.01 div / 0.61 ex");
+    }
+
+    #[test]
+    fn a_scene_is_built_like_a_real_check() {
+        let text = "Item Class: Rings\nRarity: Rare\nX Y\nAmethyst Ring\n--------\nItem Level: 81\n--------\n{ Prefix Modifier \"Robust\" (Tier: 3) — Life }\n+92(80-99) to maximum Life\n{ Suffix Modifier \"of the Volcano\" (Tier: 2) — Elemental, Fire, Resistance }\n+36(36-40)% to Fire Resistance\n";
+        let old = json!([{"id":"explicit.xElle","text":"Elle","kind":"toplam","tier":null,"roll":0.6,"value":1,"min":1,"max":null,"on":true}]);
+        let sold = json!({ "divine": 0.1, "mods": [["+88 to maximum Life", "P3"], ["+36% to Fire Resistance", "S2"], ["+31% to Lightning Resistance", "S3"]] });
+        let c = Check::scene(parse_clipboard(text).unwrap(), &json!({ "satirlar": old, "tahmin": 0.16, "toplam": 231, "ilanlar": [sold] }));
+        assert!(c.rows.iter().all(|r| r.text != "Elle") && c.rows.iter().any(|r| r.id.ends_with("/ilvl")));
+        let row = |id: &str| c.rows.iter().find(|r| r.id.contains(id)).unwrap();
+        assert_eq!(c.listings[0].value_of(row("pseudo_total_elemental_resistance")), Some(67.0));
+        let rolls: Vec<_> = c.rows.iter().filter_map(|r| r.roll).map(|r| (r * 100.0).round()).collect();
+        assert_eq!(rolls, [63.0, 0.0]);
+        assert!(c.answers(&c.rows, &c.options) && c.rest.len() == 99);
+        let c = Check::scene(c.item.clone(), &json!({ "aranmadi": true, "piyasa": 0.4 }));
+        assert!(c.link.is_none() && c.rest.is_empty() && c.answers(&c.rows, &c.options));
     }
 
     #[test]
