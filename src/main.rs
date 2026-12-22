@@ -23,6 +23,7 @@ mod render;
 mod report;
 mod stash;
 mod ui;
+mod update;
 mod window;
 
 use anyhow::{Context, Result};
@@ -43,7 +44,9 @@ fn main() {
         window::attach_console();
     }
     let res = match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
-        [] => run(),
+        [] => run(false),
+        // Windows starts it this way: the window waits in the taskbar.
+        ["sessiz"] => run(true),
         ["fiyatla", file] => price_file(file),
         ["onizle", out] => preview(out),
         #[cfg(debug_assertions)]
@@ -63,7 +66,7 @@ fn main() {
     };
     if let Err(e) = res {
         eprintln!("Hata: {e:#}");
-        if args.is_empty() {
+        if matches!(args.iter().map(String::as_str).collect::<Vec<_>>()[..], [] | ["sessiz"]) {
             window::alert(&format!("{e:#}"));
         }
         std::process::exit(1);
@@ -83,12 +86,13 @@ const MACRO_KEYS: usize = 200;
 /// The quick answer goes away once the cursor has moved this far (at 1440p).
 const CARD_REACH: f32 = 110.0;
 
-fn run() -> Result<()> {
+fn run(quiet: bool) -> Result<()> {
     if !window::only_copy() {
         shell::front();
         return Ok(());
     }
     let cfg = Config::load()?;
+    update::remember_crashes(cfg.cache("hata.txt"));
     let t = &cfg.tuslar;
     // `on_key` relies on this order.
     let keys: Vec<(String, window::Key)> = [
@@ -112,7 +116,7 @@ fn run() -> Result<()> {
     let renderer = Renderer::new()?;
     let app = start(cfg);
     let beside = window::game().map_or_else(window::monitor, |g| g.0);
-    let mut window = shell::open(app.clone(), &beside);
+    let mut window = shell::open(app.clone(), &beside, quiet);
 
     let busy = Arc::new(AtomicBool::new(false));
     ui::hud::load(app.cfg.cache("paneller.json"));
@@ -384,6 +388,9 @@ fn start(cfg: Config) -> Arc<App> {
     let watcher = app.clone();
     std::thread::spawn(move || watcher.watch_log());
     app.first_look();
+    if app.lock().prefs.guncelleme {
+        update::look();
+    }
     app
 }
 

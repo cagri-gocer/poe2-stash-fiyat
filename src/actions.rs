@@ -101,6 +101,7 @@ pub fn point_at(app: &App, tab: &str, x: u32, y: u32) {
 /// Fills in the last whisperer and writes the line into the game.
 pub fn run_macro(app: &App, m: &Macro) -> Done {
     let mut text = m.metin.clone();
+    text = text.replace("{last}", "{son}");
     if text.contains("{son}") {
         let who = app.log().last_whisper.clone().ok_or("Henüz sana yazan olmadı")?;
         text = text.replace("{son}", &who);
@@ -110,7 +111,7 @@ pub fn run_macro(app: &App, m: &Macro) -> Done {
 
 /// Opens an address in the user's own browser; only sites the program links to.
 pub fn open_site(address: &str) -> Done {
-    let ok = ["https://www.pathofexile.com/", "https://poe2db.tw/", "https://www.poe2wiki.net/", "https://poe.ninja/"];
+    let ok = ["https://www.pathofexile.com/", "https://poe2db.tw/", "https://www.poe2wiki.net/", "https://poe.ninja/", "https://github.com/cagri-gocer/"];
     let clean = ok.iter().any(|p| address.starts_with(p)) && !address.chars().any(|c| c.is_control() || c == '"');
     if clean && crate::window::open(address) { Ok(()) } else { Err("Adres açılamadı".into()) }
 }

@@ -1,4 +1,4 @@
-use crate::lang::Lang;
+use crate::lang::{t, Lang};
 use crate::layout::TabKind;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -154,21 +154,41 @@ pub enum Strip {
     Sag,
 }
 
+/// The macros everybody starts with: both names, key and line.
+const MACROS: [(&str, &str, &str, &str); 5] = [
+    ("Hideout'a dön", "To the hideout", "F5", "/hideout"),
+    ("Son yazanı davet et", "Invite last whisper", "", "/invite {son}"),
+    ("Son yazana teşekkür", "Thank last whisper", "", "@{son} thanks, have fun!"),
+    ("Karakter ekranı", "Character screen", "", "/exit"),
+    ("Rahatsız etmeyin", "Do not disturb", "", "/dnd"),
+];
+
 fn macros() -> Vec<Macro> {
-    let m = |ad: &str, tus: &str, metin: &str| Macro { ad: ad.into(), tus: tus.into(), arama: false, metin: metin.into() };
-    vec![
-        m("Hideout'a dön", "F5", "/hideout"),
-        m("Son yazanı davet et", "", "/invite {son}"),
-        m("Son yazana teşekkür", "", "@{son} thanks, have fun!"),
-        m("Karakter ekranı", "", "/exit"),
-        m("Rahatsız etmeyin", "", "/dnd"),
-    ]
+    let one = |m: &(&str, &str, &str, &str)| Macro { ad: t(m.0, m.1).into(), tus: m.2.into(), arama: false, metin: m.3.into() };
+    MACROS.iter().map(one).collect()
+}
+
+/// Names we gave follow the language; names the player gave stay.
+pub fn rename_macros(all: &mut [Macro]) {
+    for m in all {
+        if let Some(d) = MACROS.iter().find(|d| d.0 == m.ad || d.1 == m.ad) {
+            m.ad = t(d.0, d.1).into();
+        }
+    }
 }
 
 /// Choices made in the window, kept between runs.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Prefs {
     pub dil: Lang,
+    /// The introduction was gone through.
+    pub tanitim: bool,
+    /// Size of everything in the window.
+    pub olcek: f32,
+    /// Ask GitHub for a newer version at the start.
+    pub guncelleme: bool,
+    /// "http://host:port"; empty for none. Used from the next start on.
+    pub vekil: String,
     /// Keep the window above the game.
     pub ustte: bool,
     pub kisayollar: bool,
@@ -199,6 +219,10 @@ impl Prefs {
     pub fn load(cfg: &Config) -> Prefs {
         let first = Prefs {
             dil: Lang::Oto,
+            tanitim: false,
+            olcek: 1.0,
+            guncelleme: true,
+            vekil: String::new(),
             ustte: true,
             kisayollar: false,
             esc_gizler: cfg.esc_gizler,

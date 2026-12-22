@@ -11,6 +11,7 @@ use windows_sys::Win32::Graphics::Gdi::*;
 use windows_sys::Win32::System::Com::CoTaskMemFree;
 use windows_sys::Win32::System::Console::{AttachConsole, ATTACH_PARENT_PROCESS};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::SystemInformation::GetLocalTime;
 use windows_sys::Win32::System::Threading::*;
 use windows_sys::Win32::UI::HiDpi::*;
@@ -402,6 +403,63 @@ pub fn only_copy() -> bool {
         let h = CreateMutexW(null(), 0, w!("Local\\StashFiyatTekKopya"));
         h.is_null() || GetLastError() != ERROR_ALREADY_EXISTS
     }
+}
+
+/// "10.0.26100"
+pub fn windows_version() -> String {
+    let get = |name: *const u16| unsafe {
+        let (mut buf, mut len) = ([0u16; 64], 128u32);
+        let key = w!("SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion");
+        let ok = RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_SZ, null_mut(), buf.as_mut_ptr() as _, &mut len) == 0;
+        if ok { String::from_utf16_lossy(&buf[..(len as usize / 2).saturating_sub(1)]) } else { "?".into() }
+    };
+    format!("{} ({})", get(w!("CurrentBuildNumber")), get(w!("DisplayVersion")))
+}
+
+const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_NAME: *const u16 = w!("StashFiyat");
+
+/// Whether Windows starts the program when the user signs in.
+pub fn starts_with_windows() -> bool {
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, RUN, RUN_NAME, RRF_RT_REG_SZ, null_mut(), null_mut(), null_mut()) == 0 }
+}
+
+/// Only the user's own list of programs is changed. While trying things out nothing is.
+pub fn start_with_windows(on: bool) -> bool {
+    if trial().is_some() {
+        println!("Windows ile başlat: {on}");
+        return true;
+    }
+    unsafe {
+        if !on {
+            return RegDeleteKeyValueW(HKEY_CURRENT_USER, RUN, RUN_NAME) == 0;
+        }
+        let Ok(exe) = std::env::current_exe() else { return false };
+        let line: Vec<u16> = format!("\"{}\" sessiz", exe.display()).encode_utf16().chain([0]).collect();
+        RegSetKeyValueW(HKEY_CURRENT_USER, RUN, RUN_NAME, REG_SZ, line.as_ptr() as _, line.len() as u32 * 2) == 0
+    }
+}
+
+/// Lets the user pick a file; `kinds` as "name\0*.ext\0".
+pub fn pick_file(kinds: &str) -> Option<std::path::PathBuf> {
+    if trial().is_some() {
+        return None;
+    }
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    let kinds: Vec<u16> = kinds.encode_utf16().chain([0, 0]).collect();
+    let mut buf = [0u16; 1024];
+    unsafe {
+        let mut o: OPENFILENAMEW = std::mem::zeroed();
+        o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        o.hwndOwner = GetForegroundWindow();
+        (o.lpstrFilter, o.lpstrFile, o.nMaxFile) = (kinds.as_ptr(), buf.as_mut_ptr(), 1024);
+        o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if GetOpenFileNameW(&mut o) == 0 {
+            return None;
+        }
+    }
+    let n = buf.iter().position(|c| *c == 0)?;
+    Some(String::from_utf16_lossy(&buf[..n]).into())
 }
 
 /// Whether Windows itself is set to Turkish.

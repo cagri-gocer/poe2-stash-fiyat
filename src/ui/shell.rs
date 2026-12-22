@@ -81,15 +81,15 @@ fn last_place(file: &std::path::Path, screens: &[Screen]) -> Option<Screen> {
 }
 
 /// Opens the window next to where the stash is.
-pub fn open(app: Arc<App>, beside: &Screen) -> Handle {
+pub fn open(app: Arc<App>, beside: &Screen, quiet: bool) -> Handle {
     let shared = Arc::new(Shared::default());
     let (mine, at) = (shared.clone(), place(beside));
     std::thread::spawn(move || {
-        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, at, &mine)));
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(app, at, &mine, quiet)));
         match r {
             Ok(Ok(())) => {}
-            Ok(Err(e)) => crate::window::alert(&format!("Pencere açılamadı: {e:#}")),
-            Err(_) => crate::window::alert("Pencerede beklenmedik bir hata oldu. Programı yeniden aç."),
+            Ok(Err(e)) => crate::window::alert(&tf!("Pencere açılamadı: {e:#}", "The window could not be opened: {e:#}")),
+            Err(_) => crate::window::alert(crate::lang::t("Pencerede beklenmedik bir hata oldu. Programı yeniden aç.", "Something unexpected went wrong in the window. Please start the program again.")),
         }
         mine.closed.store(true, Ordering::SeqCst);
     });
@@ -118,6 +118,8 @@ impl Handle {
 struct Shell {
     ui: Ui,
     at: Screen,
+    /// Start in the taskbar.
+    quiet: bool,
     shared: Arc<Shared>,
     proxy: EventLoopProxy<Duration>,
     open: Option<Opened>,
@@ -134,11 +136,12 @@ struct Opened {
     shown: bool,
 }
 
-fn run(app: Arc<App>, at: Screen, shared: &Arc<Shared>) -> Result<()> {
+fn run(app: Arc<App>, at: Screen, shared: &Arc<Shared>, quiet: bool) -> Result<()> {
     let events = EventLoop::<Duration>::with_user_event().with_any_thread(true).with_dpi_aware(false).build()?;
     let mut shell = Shell {
         ui: Ui::new(app),
         at,
+        quiet,
         shared: shared.clone(),
         proxy: events.create_proxy(),
         open: None,
@@ -267,6 +270,11 @@ impl Shell {
         present(self.shared.window.load(Ordering::SeqCst) as HWND, &self.canvas);
         if !o.shown {
             o.shown = true;
+            if self.quiet {
+                o.window.set_minimized(true);
+                o.window.set_visible(true);
+                return;
+            }
             o.window.set_visible(true);
             o.window.focus_window();
             present(self.shared.window.load(Ordering::SeqCst) as HWND, &self.canvas);

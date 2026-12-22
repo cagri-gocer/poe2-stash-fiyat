@@ -9,6 +9,7 @@ pub mod guide;
 pub mod home;
 pub mod hud;
 pub mod images;
+pub mod intro;
 pub mod kept;
 pub mod kit;
 pub mod maps;
@@ -201,6 +202,7 @@ pub struct Ui {
     pub guide: guide::Page,
     pub notes: notes::Page,
     pub settings: settings::Page,
+    pub intro: intro::Intro,
 }
 
 /// Filter and market barely change, so the audit is repeated only this often by itself.
@@ -210,6 +212,8 @@ impl Ui {
     pub fn new(app: Arc<App>) -> Ui {
         let ctx = Context::default();
         setup(&ctx);
+        // The size is chosen in the settings.
+        ctx.options_mut(|o| o.zoom_with_keyboard = false);
         art::warm();
         images::Images::install(&ctx, app.cfg.cache("simge"), true);
         let d = Arc::new(Live::of(&app));
@@ -244,6 +248,7 @@ impl Ui {
             guide: Default::default(),
             notes: Default::default(),
             settings: Default::default(),
+            intro: Default::default(),
         }
     }
 
@@ -387,6 +392,7 @@ impl Ui {
             }
         }
         let ctx = self.ctx.clone();
+        ctx.set_zoom_factor(self.d.prefs.olcek.clamp(0.75, 2.0));
         ctx.run(raw, |ctx| self.draw(ctx))
     }
 
@@ -426,6 +432,9 @@ impl Ui {
                 });
             });
         });
+        if home {
+            intro::show(self, ctx);
+        }
         find::show(self, ctx);
         self.typing = ctx.wants_keyboard_input();
     }

@@ -5,6 +5,8 @@ use super::Ui;
 use crate::actions;
 use crate::app::Scope;
 use crate::config::{Macro, Strip, View as Shown};
+use crate::lang::{t, Lang};
+use crate::update;
 use egui::*;
 
 #[derive(Default)]
@@ -15,11 +17,14 @@ pub struct Page {
     account: Option<String>,
     /// The macros while one of their texts is being changed.
     draft: Option<Vec<Macro>>,
+    autostart: Option<bool>,
+    /// The proxy while it is being typed.
+    proxy: Option<String>,
 }
 
 /// Leaves the page: no box waits for a key, and a half typed macro is kept.
 pub fn flush(u: &mut Ui) {
-    u.settings.catching = false;
+    (u.settings.catching, u.settings.autostart) = (false, None);
     if let Some(m) = u.settings.draft.take().filter(|m| *m != u.d.prefs.makrolar) {
         u.set(|p| p.makrolar = m);
     }
@@ -27,13 +32,148 @@ pub fn flush(u: &mut Ui) {
 
 pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     u.settings.catching = false;
+    section(ui, |ui| look(u, ui));
     section(ui, |ui| window(u, ui));
-    section(ui, |ui| strip(u, ui));
+    section(ui, |ui| {
+        h2(ui, t("Oyun içi paneller", "In-game panels"));
+        muted(ui, t("Oyunun üstünde dururlar. Başlığından tutup sürükle; kilide basınca yerinde kalır ve tıklamaların oyuna geçer.", "They stay over the game. Drag one by its title; press the lock to fix it in place and let clicks through to the game."));
+        ui.add_space(3.0);
+        super::hud::settings(ui);
+        ui.add_space(12.0);
+        strip(u, ui);
+    });
     section(ui, |ui| {
         ui.scope(|ui| keys(u, ui));
         ui.add_space(14.0);
         macros(u, ui);
     });
+    section(ui, |ui| program(u, ui));
+}
+
+fn look(u: &mut Ui, ui: &mut egui::Ui) {
+    h2(ui, t("Dil ve boyut", "Language and size"));
+    ui.add_space(3.0);
+    ui.spacing_mut().item_spacing.y = APART;
+    chips(ui, |ui| {
+        for (l, name) in [(Lang::Oto, t("Windows'un dili", "As Windows")), (Lang::Tr, "Türkçe"), (Lang::En, "English")] {
+            if pill(ui, name, u.d.prefs.dil == l).clicked() {
+                crate::lang::choose(l);
+                u.set(|p| {
+            p.dil = l;
+            crate::config::rename_macros(&mut p.makrolar);
+        });
+            }
+        }
+    });
+    chips(ui, |ui| {
+        for k in [0.85, 1.0, 1.15, 1.3, 1.5] {
+            let n = (k * 100.0_f32).round();
+            if pill(ui, &tf!("%{n}", "{n}%"), (u.d.prefs.olcek - k).abs() < 0.01).clicked() {
+                u.set(|p| p.olcek = k);
+            }
+        }
+    });
+}
+
+/// Start, updates, backup and help.
+fn program(u: &mut Ui, ui: &mut egui::Ui) {
+    h2(ui, t("Program", "Program"));
+    ui.add_space(3.0);
+    ui.spacing_mut().item_spacing.y = APART;
+    row(ui, |ui| {
+        say(ui, format!("Stash Fiyat {}", env!("CARGO_PKG_VERSION")));
+        if let Some(v) = update::newer() {
+            badge(ui, &tf!("{v} çıktı", "{v} is out"), true);
+        }
+        if link(ui, t("Sürümler", "Releases")).clicked() {
+            let r = actions::open_site(&format!("{}/releases", update::REPO));
+            u.run(r);
+        }
+    });
+    let mut on = u.d.prefs.guncelleme;
+    if check(ui, &mut on, t("Açılışta yeni sürüm var mı diye bak", "Look for a newer version at the start")).changed() {
+        u.set(|p| p.guncelleme = on);
+    }
+    // Asked once per page visit; the registry does not change by itself.
+    let mut on = *u.settings.autostart.get_or_insert_with(crate::window::starts_with_windows);
+    if check(ui, &mut on, t("Windows açılınca küçültülmüş olarak başla", "Start minimised together with Windows")).changed() {
+        let ok = crate::window::start_with_windows(on);
+        u.settings.autostart = None;
+        u.run(if ok { Ok(()) } else { Err(t("Windows bu ayarı kabul etmedi", "Windows did not accept this setting").into()) });
+    }
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        row(ui, |ui| {
+            say(ui, "Proxy");
+            let mut v = u.settings.proxy.clone().unwrap_or(u.d.prefs.vekil.clone());
+            let f = field(ui, &mut v, "http://127.0.0.1:8080", 230.0);
+            if f.changed() {
+                u.settings.proxy = Some(v.clone());
+            }
+            if f.lost_focus() {
+                let v = v.trim().to_string();
+                if v.is_empty() || ureq::Proxy::new(&v).is_ok() {
+                    u.settings.proxy = None;
+                    u.set(|p| p.vekil = v);
+                } else {
+                    u.run(Err(t("Proxy adresi http://sunucu:port biçiminde olmalı", "The proxy has to look like http://host:port").into()));
+                }
+            }
+        });
+        muted(ui, t("Çoğu kişi boş bırakır. Değişiklik programı yeniden açınca geçerli olur.", "Most people leave it empty. A change counts from the next start on."));
+    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        row(ui, |ui| {
+            if btn(ui, t("Yedek al", "Back up")).clicked() {
+                backup(u);
+            }
+            if btn(ui, t("Yedekten dön", "Restore a backup")).clicked() {
+                restore(u);
+            }
+        });
+        muted(ui, t("Ayarların, notların, aramaların ve kayıtların tek dosyada. Hesap adın içinde değildir.", "Your settings, notes, searches and records in one file. Your account name is not in it."));
+    });
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        row(ui, |ui| {
+            if btn(ui, t("Hata raporunu kopyala", "Copy problem report")).clicked() {
+                ui.ctx().copy_text(update::report(&u.app));
+                u.app.lock().say(t("Rapor panoda. Hata bildirirken yapıştır.", "The report is on the clipboard. Paste it when you report a problem."));
+                u.refresh();
+            }
+            if link(ui, t("Hata bildir", "Report a problem")).clicked() {
+                let r = actions::open_site(&format!("{}/issues/new/choose", update::REPO));
+                u.run(r);
+            }
+        });
+        muted(ui, t("Raporda sürüm, ekran boyutu ve son hata var; hesap adın ve kullanıcı adın çıkarılır.", "The report has the version, screen size and last error; your account and user name are taken out."));
+    });
+}
+
+fn backup(u: &mut Ui) {
+    let (y, m, d) = day_of(crate::window::local_time());
+    let dir = u.app.cfg.dir.join("yedek");
+    let file = dir.join(format!("stash-fiyat-{y}-{m:02}-{d:02}.json"));
+    let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| update::backup(&u.app.cfg.cache(""), &file));
+    if u.run(made.map(|_| ())) {
+        u.app.lock().say(tf!("Yedek alındı: {}", "Backup saved: {}", file.file_name().unwrap_or_default().to_string_lossy()));
+        crate::window::open(&dir.to_string_lossy());
+        u.refresh();
+    }
+}
+
+fn restore(u: &mut Ui) {
+    let Some(f) = crate::window::pick_file(t("Stash Fiyat yedeği\0*.json\0", "Stash Fiyat backup\0*.json\0")) else { return };
+    let r = update::restore(&u.app.cfg.cache(""), &f);
+    if u.run(r.map(|_| ())) {
+        // What is in memory must not be written over the restored files.
+        *u = Ui::new(u.app.clone());
+        u.app.lock().prefs = crate::config::Prefs::load(&u.app.cfg);
+        super::hud::load(u.app.cfg.cache("paneller.json"));
+        u.app.lock().say(t("Yedek geri yüklendi. Hepsinin görünmesi için programı yeniden aç.", "Backup restored. Start the program again to see all of it."));
+        u.refresh();
+    }
 }
 
 /// Space between the lines of a settings section.
@@ -42,20 +182,26 @@ const APART: f32 = 11.0;
 fn window(u: &mut Ui, ui: &mut egui::Ui) {
     let d = u.d.clone();
     let mut p = d.prefs.clone();
-    h2(ui, "Pencere ve stash");
+    h2(ui, t("Pencere ve stash", "Window and stash"));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
-    check(ui, &mut p.ustte, "Bu pencere oyunun üstünde dursun");
-    check(ui, &mut p.esc_gizler, "Oyunda Esc'ye basınca fiyatlar gizlensin");
+    check(ui, &mut p.ustte, t("Bu pencere oyunun üstünde dursun", "Keep this window above the game"));
+    check(ui, &mut p.esc_gizler, t("Oyunda Esc'ye basınca fiyatlar gizlensin", "Hide the prices when Esc is pressed in the game"));
     let mut all = p.gosterim == Shown::Hepsi;
-    if check(ui, &mut all, "Oyunda üç birimi birden yaz (divine, exalted, chaos)").changed() {
+    if check(ui, &mut all, t("Oyunda üç birimi birden yaz (divine, exalted, chaos)", "Write all three currencies in the game (divine, exalted, chaos)")).changed() {
         p.gosterim = if all { Shown::Hepsi } else { Shown::Tek };
     }
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 4.0;
-        check(ui, &mut p.kisayollar, "Klavye kısayolları");
-        let t = &u.app.cfg.tuslar;
-        let what = format!("{}: imlecin altındaki eşyayı oku (public olmayan sekmeler için) · {}: sıradaki sekme · {}: göster/gizle", t.esya_oku, t.sonraki_sekme, t.goster_gizle);
+        check(ui, &mut p.kisayollar, t("Klavye kısayolları", "Stash shortcuts"));
+        let k = &u.app.cfg.tuslar;
+        let what = tf!(
+            "{}: imlecin altındaki eşyayı oku (public olmayan sekmeler için) · {}: sıradaki sekme · {}: göster/gizle",
+            "{}: read the item under the cursor (for tabs that are not public) · {}: next tab · {}: show/hide",
+            k.esya_oku,
+            k.sonraki_sekme,
+            k.goster_gizle
+        );
         ui.horizontal(|ui| {
             ui.add_space(24.0);
             ui.vertical(|ui| muted(ui, what));
@@ -68,30 +214,30 @@ fn window(u: &mut Ui, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 6.0;
         row(ui, |ui| {
             let ready = d.calibrating || (d.scope == Scope::Tab && d.game);
-            if ui.add_enabled_ui(ready, |ui| btn(ui, if d.calibrating { "Vazgeç" } else { "Fiyatların yerini ayarla" })).inner.clicked() {
+            if ui.add_enabled_ui(ready, |ui| btn(ui, if d.calibrating { t("Vazgeç", "Cancel") } else { t("Fiyatların yerini ayarla", "Align the prices") })).inner.clicked() {
                 actions::calibrate(&u.app);
                 u.refresh();
             }
-            if d.calibrated && link(ui, "Varsayılan yere dön").clicked() {
+            if d.calibrated && link(ui, t("Varsayılan yere dön", "Back to the usual place")).clicked() {
                 actions::forget_calibration(&u.app);
                 u.refresh();
             }
         });
         if d.calibrating {
-            text(ui, "Oyuna geç. İmleci ızgaranın sol üst köşesine getirip Ctrl'ye, sonra sağ alt köşesine getirip yine Ctrl'ye bas.", SMALL, MOLTEN);
+            text(ui, t("Oyuna geç. İmleci ızgaranın sol üst köşesine getirip Ctrl'ye, sonra sağ alt köşesine getirip yine Ctrl'ye bas.", "Go to the game. Put the cursor on the top left corner of the grid and press Ctrl, then on the bottom right corner and press Ctrl again."), SMALL, MOLTEN);
         } else {
-            muted(ui, "Fiyatlar eşyaların üzerine tam oturmuyorsa kullan. Önce bir sekme seç, oyun açık olsun.");
+            muted(ui, t("Fiyatlar eşyaların üzerine tam oturmuyorsa kullan. Önce bir sekme seç, oyun açık olsun.", "Use this if the prices do not sit right on the items. Choose a tab first and have the game open."));
         }
     });
     row(ui, |ui| {
-        say(ui, "Hesap");
+        say(ui, t("Hesap", "Account"));
         let mut name = u.settings.account.clone().unwrap_or(d.account.clone());
         let f = field(ui, &mut name, "Isim#1234", 200.0);
         let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         if f.changed() {
             u.settings.account = Some(name.clone());
         }
-        if btn(ui, "Değiştir").clicked() || enter {
+        if btn(ui, t("Değiştir", "Change")).clicked() || enter {
             let r = actions::set_account(&u.app, &name);
             if u.run(r) {
                 u.settings.account = None;
@@ -103,11 +249,11 @@ fn window(u: &mut Ui, ui: &mut egui::Ui) {
 }
 
 fn strip(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, "Oyun içi şerit");
-    muted(ui, "Oyunun üst kenarında ince bir satır: haritadaki süren, bu oturumdaki harita sayın ve hızın, divine kuru.");
+    h2(ui, t("Oyun içi şerit", "Map strip"));
+    muted(ui, t("Oyunun üst kenarında ince bir satır: haritadaki süren, bu oturumdaki harita sayın ve hızın, divine kuru.", "A thin line at the top of the game: time in the map, maps of this session and your pace, the divine rate."));
     chips(ui, |ui| {
-        for (s, t) in [(Strip::Kapali, "Kapalı"), (Strip::Sol, "Solda"), (Strip::Orta, "Ortada"), (Strip::Sag, "Sağda")] {
-            if pill(ui, t, u.d.prefs.serit == s).clicked() {
+        for (s, label) in [(Strip::Kapali, t("Kapalı", "Off")), (Strip::Sol, t("Solda", "Left")), (Strip::Orta, t("Ortada", "Centre")), (Strip::Sag, t("Sağda", "Right"))] {
+            if pill(ui, label, u.d.prefs.serit == s).clicked() {
                 u.set(|p| p.serit = s);
             }
         }
@@ -115,24 +261,24 @@ fn strip(u: &mut Ui, ui: &mut egui::Ui) {
 }
 
 fn keys(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, "Oyun içi tuşlar");
-    muted(ui, "Kutuya tıklayıp tuşa bas; Backspace tuşu kaldırır. Yalnızca oyun öndeyken çalışırlar ve seçtiğin tuş o sırada oyuna gitmez.");
+    h2(ui, t("Oyun içi tuşlar", "In-game keys"));
+    muted(ui, t("Kutuya tıklayıp tuşa bas; Backspace tuşu kaldırır. Yalnızca oyun öndeyken çalışırlar ve seçtiğin tuş o sırada oyuna gitmez.", "Click a box and press a key; Backspace clears it. They work only while the game is in front, and the game does not get the key then."));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
     let d = u.d.clone();
     let mut on = d.prefs.oyun_tuslari;
-    if check(ui, &mut on, "Oyun içi tuşlar açık").changed() {
+    if check(ui, &mut on, t("Oyun içi tuşlar açık", "In-game keys on")).changed() {
         u.set(|p| p.oyun_tuslari = on);
     }
     type Slot = fn(&mut crate::config::Prefs) -> &mut String;
     let all: [(&str, &str, &String, Slot); 4] = [
-        ("Fiyat bakma tuşu", "İmlecin altındaki eşyanın fiyatına bak", &d.prefs.tus_fiyat, |p| &mut p.tus_fiyat),
-        ("Pencere tuşu", "Bu pencereyi öne getir", &d.prefs.tus_pencere, |p| &mut p.tus_pencere),
-        ("Benzerini bulma tuşu", "İmlecin altındaki eşyanın benzerlerini açık stash'te parlat", &d.prefs.tus_bul, |p| &mut p.tus_bul),
-        ("Bilgi sayfası tuşu", "İmlecin altındaki eşyayı poe2db'de aç", &d.prefs.tus_wiki, |p| &mut p.tus_wiki),
+        (t("Fiyat bakma tuşu", "Price check key"), t("İmlecin altındaki eşyanın fiyatına bak", "Check the price of the item under the cursor"), &d.prefs.tus_fiyat, |p| &mut p.tus_fiyat),
+        (t("Pencere tuşu", "Window key"), t("Bu pencereyi öne getir", "Bring this window to the front"), &d.prefs.tus_pencere, |p| &mut p.tus_pencere),
+        (t("Benzerini bulma tuşu", "Find similar key"), t("İmlecin altındaki eşyanın benzerlerini açık stash'te parlat", "Highlight similar items in the open stash"), &d.prefs.tus_bul, |p| &mut p.tus_bul),
+        (t("Bilgi sayfası tuşu", "Wiki key"), t("İmlecin altındaki eşyayı poe2db'de aç", "Open the item under the cursor on poe2db"), &d.prefs.tus_wiki, |p| &mut p.tus_wiki),
     ];
     for k in doubles(&d.prefs) {
-        text(ui, format!("{k} birden fazla yerde seçili; yalnızca biri çalışır."), SMALL, BAD);
+        text(ui, tf!("{k} birden fazla yerde seçili; yalnızca biri çalışır.", "{k} is chosen in more than one place; only one of them works."), SMALL, BAD);
     }
     for (label, what, now, slot) in all {
         ui.horizontal(|ui| {
@@ -181,7 +327,7 @@ fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<Stri
                 resp.surrender_focus();
             }
             Some(Err(why)) => {
-                u.run(Err(why.into()));
+                u.run(Err(t(why.0, why.1).into()));
             }
             None => {}
         }
@@ -192,8 +338,8 @@ fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<Stri
     let line = if waits { MOLTEN } else if resp.hovered() { VERDIGRIS } else { AXIS };
     ui.painter().rect(r, 3.0, TILE, Stroke::new(1.0_f32, line), StrokeKind::Inside);
     let (shown, ink) = match (waits, now.is_empty()) {
-        (true, _) => ("tuşa bas…", MOLTEN),
-        (_, true) => ("tuş yok", INK2),
+        (true, _) => (t("tuşa bas…", "press a key…"), MOLTEN),
+        (_, true) => (t("tuş yok", "no key"), INK2),
         _ => (now, INK),
     };
     let p = ui.painter().with_clip_rect(r.shrink(2.0).intersect(ui.clip_rect()));
@@ -202,12 +348,12 @@ fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<Stri
     out
 }
 
-const NO_KEY: &str = "Bu tuş kullanılamaz. F1–F24 ya da Ctrl/Alt ile bir harf veya rakam seç";
-const TYPED: &str = "Tek başına harf ya da rakam olmaz, oyunda sohbete yazamazdın. Yanına Ctrl ya da Alt ekle";
-const TAKEN: &str = "Ctrl+A, Ctrl+C ve Ctrl+V oyunda kopyalayıp yapıştırmak için gerekli, başka bir tuş seç";
+const NO_KEY: (&str, &str) = ("Bu tuş kullanılamaz. F1–F24 ya da Ctrl/Alt ile bir harf veya rakam seç", "This key cannot be used. Choose F1–F24, or a letter or digit with Ctrl/Alt");
+const TYPED: (&str, &str) = ("Tek başına harf ya da rakam olmaz, oyunda sohbete yazamazdın. Yanına Ctrl ya da Alt ekle", "Not a letter or digit alone, you could not type it in the game's chat any more. Add Ctrl or Alt");
+const TAKEN: (&str, &str) = ("Ctrl+A, Ctrl+C ve Ctrl+V oyunda kopyalayıp yapıştırmak için gerekli, başka bir tuş seç", "Ctrl+A, Ctrl+C and Ctrl+V are needed for copying and pasting in the game, choose another key");
 
 /// The shortcut in an event, empty to remove it, or why it cannot be one.
-fn caught(e: &Event) -> Option<Result<String, &'static str>> {
+fn caught(e: &Event) -> Option<Result<String, (&'static str, &'static str)>> {
     let (key, m) = match e {
         // These arrive as commands of the window, not as keys.
         Event::Copy | Event::Paste(_) => return Some(Err(TAKEN)),
@@ -234,8 +380,8 @@ fn caught(e: &Event) -> Option<Result<String, &'static str>> {
 }
 
 fn macros(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, "Makrolar");
-    muted(ui, "Her basış oyuna tek satır yazar. {son} sana en son yazan oyuncunun adıdır. \"Arama\" seçiliyse yazı sohbete değil arama kutusuna gider.");
+    h2(ui, t("Makrolar", "Macros"));
+    muted(ui, t("Her basış oyuna tek satır yazar. {son} sana en son yazan oyuncunun adıdır. \"Arama\" seçiliyse yazı sohbete değil arama kutusuna gider.", "Each press writes one line into the game. {last} is the name of the player who whispered last. With \"Search\" chosen the text goes into the search box instead of the chat."));
     let mut all = u.settings.draft.clone().unwrap_or(u.d.prefs.makrolar.clone());
     let (mut typing, mut done, mut gone, mut run) = (false, false, None, None);
     let game = u.d.game;
@@ -244,23 +390,23 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
         ui.push_id(i, |ui| {
             ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, LINE));
             ui.add_space(7.0);
-            let mut words = |ui: &mut egui::Ui, t: &mut String, label: &str, w: f32| {
-                let r = field(ui, t, label, w);
+            let mut words = |ui: &mut egui::Ui, value: &mut String, label: &str, w: f32| {
+                let r = field(ui, value, label, w);
                 typing |= r.has_focus() || r.changed();
                 done |= r.lost_focus();
             };
             let side = 160.0;
             let first = |u: &mut Ui, ui: &mut egui::Ui, m: &mut Macro| {
-                key_box(u, ui, &format!("{} tuşu", if m.ad.is_empty() { "makro" } else { &m.ad }), &m.tus.clone()).map(|k| m.tus = k).is_some()
+                key_box(u, ui, &tf!("{} tuşu", "Key for {}", if m.ad.is_empty() { t("makro", "macro") } else { &m.ad }), &m.tus.clone()).map(|k| m.tus = k).is_some()
             };
             let mut key = false;
             let mut last = |ui: &mut egui::Ui, m: &mut Macro| {
                 ui.spacing_mut().item_spacing.x = 10.0;
-                let turned = check(ui, &mut m.arama, "Arama").changed();
-                if ui.add_enabled_ui(game, |ui| link(ui, "Çalıştır")).inner.on_disabled_hover_text("Path of Exile 2 açık değil").clicked() {
+                let turned = check(ui, &mut m.arama, t("Arama", "Search")).changed();
+                if ui.add_enabled_ui(game, |ui| link(ui, t("Çalıştır", "Run"))).inner.on_disabled_hover_text(t("Path of Exile 2 açık değil", "Path of Exile 2 is not running")).clicked() {
                     run = Some(i);
                 }
-                if link(ui, "Sil").clicked() {
+                if link(ui, t("Sil", "Delete")).clicked() {
                     gone = Some(i);
                 }
                 turned
@@ -269,22 +415,22 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let room = ui.available_width() - KEY_WIDE - side - 30.0;
-                    words(ui, &mut m.ad, "Ad", room * 0.36);
+                    words(ui, &mut m.ad, t("Ad", "Name"), room * 0.36);
                     key |= first(u, ui, m);
-                    words(ui, &mut m.metin, "Yazılacak", room * 0.64);
+                    words(ui, &mut m.metin, t("Yazılacak", "Text"), room * 0.64);
                     key |= last(ui, m);
                 });
             } else {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let room = ui.available_width() - KEY_WIDE - 10.0;
-                    words(ui, &mut m.ad, "Ad", room);
+                    words(ui, &mut m.ad, t("Ad", "Name"), room);
                     key |= first(u, ui, m);
                 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     let room = ui.available_width() - side - 10.0;
-                    words(ui, &mut m.metin, "Yazılacak", room);
+                    words(ui, &mut m.metin, t("Yazılacak", "Text"), room);
                     key |= last(ui, m);
                 });
             }
@@ -295,8 +441,8 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
         all.remove(i);
         done = true;
     }
-    if btn(ui, "Makro ekle").clicked() {
-        all.push(Macro { ad: "Yeni makro".into(), tus: String::new(), arama: false, metin: "/hideout".into() });
+    if btn(ui, t("Makro ekle", "Add macro")).clicked() {
+        all.push(Macro { ad: t("Yeni makro", "New macro").into(), tus: String::new(), arama: false, metin: "/hideout".into() });
         done = true;
     }
     if done {

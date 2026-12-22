@@ -5,6 +5,7 @@ use super::kit::*;
 use super::{images, Ui, View};
 use crate::actions;
 use crate::data;
+use crate::lang::t;
 use crate::price::Market;
 use egui::*;
 
@@ -105,13 +106,13 @@ fn index(u: &Ui) -> Vec<Hit> {
         all.push(Hit { key: lower(&text), text, right, icon: icon.into(), weight, what });
     };
     for v in View::ALL {
-        add(v.title().into(), "sayfa".into(), v.id(), 3.0, Do::Page(v));
+        add(v.title().into(), t("sayfa", "page").into(), v.id(), 3.0, Do::Page(v));
     }
-    for t in d.tabs.tabs.iter().filter(|t| t.count > 0) {
-        add(format!("{} sekmesini say", t.name), format!("{} eşya", t.count), "stash", 2.0, Do::Count(t.name.clone()));
+    for x in d.tabs.tabs.iter().filter(|x| x.count > 0) {
+        add(tf!("{} sekmesini say", "Count tab {}", x.name), tf!("{} eşya", "{} items", x.count), "stash", 2.0, Do::Count(x.name.clone()));
     }
     if !d.account.is_empty() {
-        add("Sekmeleri siteden yenile".into(), String::new(), "stash", 1.0, Do::Reload);
+        add(t("Sekmeleri siteden yenile", "Read the tabs again").into(), String::new(), "stash", 1.0, Do::Reload);
     }
     if d.game {
         for (i, m) in d.prefs.makrolar.iter().enumerate() {
@@ -119,18 +120,18 @@ fn index(u: &Ui) -> Vec<Hit> {
         }
     }
     for a in &u.kept.searches {
-        add(a.ad.clone(), "aramayı kopyala".into(), "regex", 2.0, Do::Copy(a.metin.clone()));
+        add(a.ad.clone(), t("aramayı kopyala", "copy search").into(), "regex", 2.0, Do::Copy(a.metin.clone()));
     }
     for i in &d.items {
         let Some([x, y, ..]) = i.place else { continue };
         let tab = &d.tabs.tabs[i.tab].name;
         let cost = i.total.map_or(String::new(), |t| format!(" · {}", price(Some(t), d)));
         let icon = if i.icon.is_empty() { "stash" } else { &i.icon };
-        add(i.name.clone(), format!("{tab}, {x}. sütun {y}. satır{cost}"), icon, 1.0, Do::Item(tab.clone(), x, y, i.key.clone()));
+        add(i.name.clone(), tf!("{tab}, {x}. sütun {y}. satır{cost}", "{tab}, column {x} row {y}{cost}"), icon, 1.0, Do::Item(tab.clone(), x, y, i.key.clone()));
     }
     for r in &d.recent {
         let cost = r.divine.map_or(String::new(), |t| format!(" · {}", price(Some(t), d)));
-        add(r.name.clone(), format!("son bakılan{cost}"), if r.icon.is_empty() { "fiyat" } else { &r.icon }, 1.0, Do::Recent(r.id));
+        add(r.name.clone(), tf!("son bakılan{cost}", "looked at{cost}"), if r.icon.is_empty() { "fiyat" } else { &r.icon }, 1.0, Do::Recent(r.id));
     }
     // A unique can exist on two bases with very different prices.
     let mut names: HashMap<&str, usize> = HashMap::new();
@@ -143,7 +144,7 @@ fn index(u: &Ui) -> Vec<Hit> {
         add(shown, price(Some(e.divine), d), if e.image.is_empty() { "piyasa" } else { &e.image }, 0.0, Do::Market(e.name.clone()));
     }
     for g in data::tables().groups.keys() {
-        add(format!("{g} modları"), "mod listesi".into(), "modlar", 0.0, Do::Mods(g.clone()));
+        add(tf!("{g} modları", "{g} mods"), t("mod listesi", "mod list").into(), "modlar", 0.0, Do::Mods(g.clone()));
     }
     all
 }
@@ -212,7 +213,7 @@ pub fn show(u: &mut Ui, ctx: &Context) {
         look.show(ui, |ui| {
             ui.set_width(w);
             ui.spacing_mut().item_spacing.y = 0.0;
-            let hint = RichText::new("Eşya, sayfa, makro ya da 2 div + 300 ex").font(display(20.0)).color(INK2);
+            let hint = RichText::new(t("Eşya, sayfa, makro ya da 2 div + 300 ex", "Item, page, macro or 2 div + 300 ex")).font(display(20.0)).color(INK2);
             let r = ui.add(TextEdit::singleline(&mut f.text).id(Id::new("bul yazı")).frame(false).font(display(20.0)).hint_text(hint).margin(Margin::symmetric(18, 14)).desired_width(w - 36.0));
             name(ui, &r, "arama kutusu");
             if std::mem::take(&mut f.fresh) {
@@ -233,15 +234,15 @@ pub fn show(u: &mut Ui, ctx: &Context) {
             if let Some(v) = sum {
                 Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
                     row(ui, |ui| {
-                        for (t, k) in [("divine", 1.0), ("exalted", d.exalted), ("chaos", d.chaos)] {
+                        for (unit, k) in [("divine", 1.0), ("exalted", d.exalted), ("chaos", d.chaos)] {
                             ui.label(RichText::new(num(v * k)).font(display(25.0)).color(MOLTEN));
-                            text(ui, t, BODY, INK);
+                            text(ui, unit, BODY, INK);
                         }
                     });
                 });
             }
             if f.hits.is_empty() && sum.is_none() {
-                empty(ui, "Bir şey bulunamadı. Hesap için \"2 div + 300 ex\" gibi yaz.");
+                empty(ui, t("Bir şey bulunamadı. Hesap için \"2 div + 300 ex\" gibi yaz.", "Nothing found. To calculate, write something like \"2 div + 300 ex\"."));
             }
             let high = (screen.height() * 0.56).min(460.0);
             ScrollArea::vertical().max_height(high).auto_shrink([false, true]).show(ui, |ui| {
@@ -292,8 +293,8 @@ pub fn show(u: &mut Ui, ctx: &Context) {
 fn act(u: &mut Ui, ctx: &Context, what: Do) {
     match what {
         Do::Page(v) => u.go(v),
-        Do::Count(t) => {
-            u.app.select(Some(&t));
+        Do::Count(tab) => {
+            u.app.select(Some(&tab));
             u.go(View::Stash);
         }
         Do::Reload => {
@@ -305,9 +306,9 @@ fn act(u: &mut Ui, ctx: &Context, what: Do) {
                 u.aside(move |app| actions::run_macro(app, &m));
             }
         }
-        Do::Copy(t) => {
-            ctx.copy_text(t);
-            u.app.lock().say("Arama metni kopyalandı");
+        Do::Copy(s) => {
+            ctx.copy_text(s);
+            u.app.lock().say(t("Arama metni kopyalandı", "Search text copied"));
         }
         Do::Item(tab, x, y, _) if u.d.game => u.point_at(&tab, x, y),
         Do::Item(tab, _, _, key) => {

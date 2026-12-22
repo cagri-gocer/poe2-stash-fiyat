@@ -274,6 +274,13 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         light[q.lamp + 1] = if hot == Some(*v) { 1.55 } else if hot.is_some() { base * 0.55 } else { base };
     }
 
+    // The introduction lights the lamps a few at a time.
+    let part = super::intro::light(u);
+    if part < 1.0 {
+        hot = None;
+        light.iter_mut().enumerate().for_each(|(i, l)| *l *= if i as f32 <= part * LAMPS as f32 { 1.0 } else if i == 0 { 0.6 } else { 0.03 });
+    }
+
     let mut p = ui.painter().with_clip_rect(full);
     if let Some((_, t)) = zoom {
         p.set_opacity(1.0 - t);
@@ -291,7 +298,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     {
         let mut p = p.clone();
         p.multiply_opacity(seen);
-        for (v, l) in &live {
+        for (v, l) in live.iter().filter(|_| part >= 1.0) {
             let Some(q) = art::place(*v) else { continue };
             let warm = hot == Some(*v);
             let c = art::accent(*v);
