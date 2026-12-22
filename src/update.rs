@@ -97,7 +97,10 @@ pub fn report(app: &App) -> String {
 // ---- backup ----
 
 /// Files that belong to the player; the rest comes from the sites again.
-const LEFT_OUT: [&str; 8] = ["sekmeler", "yer", "istekler", "fiyat", "leagues", "stats", "items", "static"];
+const LEFT_OUT: [&str; 6] = ["sekmeler", "yer", "istek", "fiyatlar", "ligler", "modlar"];
+
+/// Whoever has the Discord address can write there, so it stays on this computer.
+const SECRET: &str = "/ticaret/discord_adres";
 
 /// Everything the player made, in one file. The account name is not in it.
 pub fn backup(cache: &Path, to: &Path) -> Result<usize, String> {
@@ -105,10 +108,13 @@ pub fn backup(cache: &Path, to: &Path) -> Result<usize, String> {
     for f in std::fs::read_dir(cache).map_err(|e| e.to_string())?.flatten() {
         let name = f.file_name().to_string_lossy().into_owned();
         let Some(stem) = name.strip_suffix(".json") else { continue };
-        if LEFT_OUT.iter().any(|x| stem.starts_with(x)) || f.metadata().map_or(true, |m| m.len() > 20_000_000) {
+        if LEFT_OUT.iter().any(|x| stem == *x) || f.metadata().map_or(true, |m| m.len() > 20_000_000) {
             continue;
         }
-        if let Some(v) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+        if let Some(mut v) = std::fs::read(f.path()).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok()) {
+            if let Some(x) = v.pointer_mut(SECRET) {
+                *x = "".into();
+            }
             all.insert(name, v);
         }
     }
@@ -129,6 +135,11 @@ pub fn restore(cache: &Path, from: &Path) -> Result<usize, String> {
         return Err(bad());
     }
     for (n, v) in files {
+        let mut v = v.clone();
+        if let Some(x) = v.pointer_mut(SECRET) {
+            let here = std::fs::read(cache.join(n)).ok().and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok());
+            *x = here.and_then(|h| h.pointer(SECRET).cloned()).unwrap_or("".into());
+        }
         std::fs::write(cache.join(n), v.to_string()).map_err(|e| e.to_string())?;
     }
     Ok(files.len())
@@ -161,6 +172,12 @@ mod tests {
         std::fs::remove_file(d.join("sayfa.json")).unwrap();
         assert_eq!(restore(&d, &f).unwrap(), 1);
         assert_eq!(std::fs::read_to_string(d.join("sayfa.json")).unwrap(), r#"{"not":"a"}"#);
+        let mine = r#"{"ticaret":{"discord_adres":"gizli"}}"#;
+        std::fs::write(d.join("pencere.json"), mine).unwrap();
+        backup(&d, &f).unwrap();
+        assert!(!std::fs::read_to_string(&f).unwrap().contains("gizli"));
+        restore(&d, &f).unwrap();
+        assert_eq!(std::fs::read_to_string(d.join("pencere.json")).unwrap(), mine);
         std::fs::write(&f, r#"{"stash-fiyat":"1","dosyalar":{"../x.json":1}}"#).unwrap();
         assert!(restore(&d, &f).is_err() && !d.parent().unwrap().join("x.json").exists());
         std::fs::remove_dir_all(d).unwrap();

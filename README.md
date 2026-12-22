@@ -50,6 +50,7 @@ Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya
 | `Ctrl+Shift+W` | Eşyanın wiki sayfasını açar |
 | `Ctrl+Shift+F` | Eşyayı stash'inde arar |
 | `F5` | Hideout'a dön |
+| `Ctrl+Shift+R` | Son saniyeleri video olarak saklar (kayıt açıkken) |
 | `F2` / `F3` / `F4` / `Ctrl+F2` basılı | Komut, stash araması, not ve sayfa çarkları |
 | `Ctrl+K` (pencerede) | Her şeyde ara; `2 div + 300 ex` gibi hesap da yapar |
 
@@ -66,7 +67,7 @@ Hepsi **Ayarlar**'dan değişir ya da kapatılır. Yalnızca oyun öndeyken çal
 | **Piyasa** | poe.ninja fiyatları, 7 günlük değişim, favoriler, fiyat alarmı, para çevirme |
 | **Ticaret** | Teklifler, hazır yanıtlar, sesler, kazanç defteri, istersen Discord bildirimi |
 | **Haritalar** | Oturum özeti, harita yolu, günler, nerede ne kadar zaman geçirdiğin |
-| **Kayıtlar** | Ölüm ve an kayıtları |
+| **Kayıtlar** | Ölünce ya da tuşa basınca son saniyeler video olur (sen açana kadar kapalı) |
 | **Loot filtresi** | Filtrenin gizlediği değerli, gösterdiği ucuz eşyalar; tek tıkla düzeltme |
 | **Regex** | Waystone, tablet, relic ve ekipman için stash arama metni |
 | **Modlar** | Bir eşyaya gelebilen modlar ve tier'ları |

@@ -50,6 +50,7 @@ Two game settings are needed: the game language must be **English**, and the dis
 | `Ctrl+Shift+W` | Opens the item's wiki page |
 | `Ctrl+Shift+F` | Looks for the item in your stash |
 | `F5` | Go to your hideout |
+| `Ctrl+Shift+R` | Saves the last seconds as a video (while recording is on) |
 | Hold `F2` / `F3` / `F4` / `Ctrl+F2` | Wheels for commands, stash searches, notes and pages |
 | `Ctrl+K` (in the window) | Search everything; also does sums such as `2 div + 300 ex` |
 
@@ -64,9 +65,9 @@ All of them can be changed or turned off in **Settings**. They work only while t
 | **Price check** | Price range and how reliable it is, changing the mods searched for, listings, copying a price note |
 | **Item search** | Searching the trade site, saved searches and folders, share codes, a watch for new listings |
 | **Market** | poe.ninja prices, 7-day change, favourites, price alarms, currency converter |
-| **Trade** | Offers, ready answers, sounds, a ledger of what you earned, Discord notices if you want them |
+| **Trades** | Offers, ready answers, sounds, a ledger of what you earned, Discord notices if you want them |
 | **Maps** | Session summary, the trail of your maps, days played, where your time went |
-| **Clips** | Recordings of deaths and moments |
+| **Replays** | Your last seconds saved as a video when you die or press a key (off until you turn it on) |
 | **Loot filter** | Valuable items your filter hides and cheap ones it shows, fixed with one click |
 | **Regex** | Stash search text for waystones, tablets, relics and gear |
 | **Mods** | The mods an item can have, with their tiers |
