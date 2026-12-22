@@ -368,7 +368,7 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
             _ if named => i.base.clone(),
             _ => String::new(),
         };
-        let market = c.market.filter(|_| !c.prices.is_empty()).map_or(String::new(), |m| format!("poe.ninja: {}", page::single(c, m.divine, r.exalted)));
+        let market = c.market.filter(|_| !c.prices.is_empty() && !c.by_market()).map_or(String::new(), |m| format!("poe.ninja: {}", page::single(c, m.divine, r.exalted)));
         cut(ui, pos2(left, at.top() + 30.0), second, if own.is_empty() { &market } else { &own }, 12.5, INK);
         // Not the first letters alone, where the small panel has no room.
         if !own.is_empty() && third > 90.0 {

@@ -46,10 +46,7 @@ pub fn choices(list: &[(&'static str, &'static str, &'static str)]) -> Vec<(Stri
 
 /// The price to go by: listings when there are enough of them, else the market.
 fn best(c: &Check) -> Option<Price> {
-    match (c.estimate, c.market) {
-        (Some(e), m) if m.is_none() || e.samples >= 5 => Some(e),
-        (e, m) => m.or(e),
-    }
+    c.best()
 }
 
 /// "tanesi 4,55 ex" or "60 tanesi 1 ex"
@@ -74,6 +71,9 @@ pub fn single(c: &Check, divine: f64, exalted: f64) -> String {
 
 /// How far to trust the estimate. The word is about the guess, not about the price.
 pub fn trust(c: &Check) -> (&'static str, Color32) {
+    if c.by_market() {
+        return (t("poe.ninja kuru", "poe.ninja rate"), INK2);
+    }
     match c.span().map(|s| s.trust) {
         Some(Trust::High) => (t("tahmin: güvenilir", "estimate: reliable"), GOOD),
         Some(Trust::Some) => (t("tahmin: orta", "estimate: fair"), MOLTEN),
@@ -97,6 +97,9 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
         tf!("Çoğunda 1 {unit}'e {} tane", "Most give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
     };
+    if c.by_market() {
+        return Some(if low >= 1.0 { tf!("Satıcılar {} {unit} istiyor", "Sellers ask {} {unit}", between(about(low), about(high))) } else { tf!("Satıcılarda: {most}", "Sellers: {most}") });
+    }
     Some(match c.quick() {
         Some((v, _)) => {
             let (d, ex) = (v >= 1.0 || exalted <= 0.0, v * exalted);
@@ -137,7 +140,7 @@ fn found(c: &Check, d: &Live) -> String {
     } else {
         let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
         let n = c.listings.len();
-        out.push(tf!("{total} ilanın en ucuz {n} tanesine göre", "From the cheapest {n} of {total} listings"));
+        out.push(if c.by_market() { tf!("{total} ilan", "{total} listings") } else { tf!("{total} ilanın en ucuz {n} tanesine göre", "From the cheapest {n} of {total} listings") });
     }
     if c.loosened {
         out.push(t("Birebir benzeri az olduğu için daha gevşek arandı", "Few exact matches, so it searched more loosely").into());

@@ -982,6 +982,8 @@ impl Check {
         self.link = (!id.is_empty()).then(|| format!("https://www.pathofexile.com/trade2/exchange/poe2/{}/{id}", crate::net::encode(league)));
         (self.total, self.error) = (total, None);
         self.take_offers(found.values(), own, market);
+        // One seller can offer several, and the second question may bring new ones.
+        self.total = total.max(self.listings.len() as u64);
         self.asked = q["query"].clone();
         if first {
             self.start = self.asked.clone();
@@ -1067,7 +1069,7 @@ impl Check {
             Some(id) => self.asked == self.start && !PAY.contains(&id.as_str()),
             None => self.asked == self.start && self.options.onayar != Preset::Taban,
         };
-        self.best().filter(|b| own && self.estimate == Some(*b))
+        self.best().filter(|b| own && (self.by_market() || self.estimate == Some(*b)))
     }
 
     /// The note for this item's own stack; none when no right one can be written.
@@ -1088,7 +1090,7 @@ impl Check {
     /// The market's price belongs to the item, whatever is searched for.
     pub fn answers(&self, rows: &[Row], o: &Options) -> bool {
         match self.best() {
-            Some(b) if self.estimate != Some(b) => return true,
+            Some(b) if self.by_market() || self.estimate != Some(b) => return true,
             None if self.asked.is_null() => return true,
             _ => {}
         }
@@ -1110,7 +1112,7 @@ impl Check {
         const GAP: f64 = 1.35;
         let mut v: Vec<f64> = self.prices.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect();
         v.sort_by(f64::total_cmp);
-        if v.len() < 3 {
+        if v.len() < 3 || self.by_market() {
             return None;
         }
         let low = self.span()?.low;
@@ -1125,7 +1127,16 @@ impl Check {
         Some((v[at].min(low), at > 0))
     }
 
+    /// Currency changes hands on the in-game exchange, and the price list knows its rates. What sellers
+    /// ask for it on the site is up to several times more, so it is no measure of its worth.
+    pub fn by_market(&self) -> bool {
+        self.bulk.is_some() && self.market.is_some()
+    }
+
     pub fn best(&self) -> Option<Price> {
+        if self.by_market() {
+            return self.market;
+        }
         self.estimate.filter(|e| self.market.is_none() || e.samples >= 5).or(self.market).or(self.estimate)
     }
 
@@ -1556,9 +1567,11 @@ mod tests {
         let e = c.estimate.unwrap();
         assert_eq!((e.samples, (e.divine * 200.0 * 100.0).round()), (7, 405.0));
         assert_eq!(c.prices.len(), 8);
-        // The panel and the stash go by it, for one piece; the price list stays to compare with.
+        // Sellers ask more than the exchange pays, so the price list decides where it knows the item.
         c.market = Some(Price { divine: 0.03, samples: 99, rough: false });
-        assert_eq!((c.best(), c.verdict()), (Some(e), Some(e)));
+        assert!(c.quick().is_none() && c.answers(&c.rows, &Options { odeme: "chaos".into(), ..c.options.clone() }));
+        assert_eq!((c.best(), c.verdict()), (c.market, c.market));
+        assert!(e.divine > 0.0);
         c.bulk = Some("divine".into());
         assert_eq!(c.verdict(), None);
     }
