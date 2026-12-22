@@ -1136,6 +1136,8 @@ pub fn traits(ui: &mut egui::Ui, l: &Listing, own: &std::collections::HashMap<St
     if !line.is_empty() {
         muted(ui, line.join(" · "));
     }
+    // Lines as close as those without a comparison.
+    let tall = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 0.0);
     for (t, tier) in &l.mods {
         let m = Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None, range: None };
         let Some((by, ink)) = versus(t, own) else {
@@ -1144,11 +1146,11 @@ pub fn traits(ui: &mut egui::Ui, l: &Listing, own: &std::collections::HashMap<St
         };
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            ui.spacing_mut().interact_size.y = 0.0;
             mod_line(ui, &m);
             text(ui, by, SMALL, ink).on_hover_text(crate::lang::t("Senin eşyana göre", "Compared with your item"));
         });
     }
+    ui.spacing_mut().interact_size.y = tall;
 }
 
 /// Golden light around a box.
