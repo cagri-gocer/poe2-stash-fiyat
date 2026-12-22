@@ -696,8 +696,58 @@ impl App {
         s.version += 1;
     }
 
-    /// Prices and searches go on in this league; "" for the site's newest one.
-    pub fn set_league(&self, _id: &str) {}
+    /// Prices and searches go on in this league; "" for the one of the settings file or the site's newest.
+    pub fn set_league(&self, id: &str) {
+        let mut s = self.lock();
+        s.prefs.lig = id.into();
+        s.prefs.save(&self.cfg);
+        let next = league_of(id, &self.cfg.lig, &s.leagues);
+        // Before the first answer of the site the worker chooses by itself.
+        if let Some(next) = next.filter(|l| !s.league.is_empty() && *l != s.league) {
+            self.leave(&mut s, next);
+        }
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    /// Drops everything that belongs to the league left behind; the worker brings the rest.
+    fn leave(&self, s: &mut State, next: String) {
+        s.league = next;
+        s.activity = Some(tr("piyasa verisi yükleniyor", "loading market prices").into());
+        (s.market, s.highlight, s.pending, s.recheck) = (None, None, None, None);
+        s.prices.clear();
+        // Tabs are listed by league, and so are their prices.
+        s.reload = !s.account.is_empty();
+        s.pages.truncate(1);
+        s.hidden.clear();
+        (s.current, s.scope, s.notice, s.tabs_loaded, s.tabs_at) = (0, Scope::Nothing, None, None, None);
+        let _ = std::fs::remove_file(self.cfg.cache("sekmeler.json"));
+        s.recent.iter_mut().for_each(|r| r.short.divine = None);
+        if let Ok(b) = serde_json::to_vec(&s.recent) {
+            let _ = std::fs::write(self.cfg.cache("bakilan.json"), b);
+        }
+        // The item on show is looked up anew.
+        if let Some(c) = s.check.take() {
+            if !matches!(s.job, Some(Job::New(..))) {
+                s.job = Some(Job::New(Box::new(c.item), c.filter));
+            }
+        } else if !matches!(s.job, Some(Job::New(..))) {
+            s.job = None;
+        }
+        if s.desk.found.as_ref().is_some_and(|f| f.search.league.is_empty()) {
+            s.desk.found = None;
+            if s.ask == Some(Ask::More) {
+                (s.ask, s.desk.busy) = (None, false);
+            }
+        }
+        // What a watch has seen there says nothing about what is new here.
+        for w in &mut Arc::make_mut(&mut s.desk.book).saved {
+            if w.search.league.is_empty() {
+                (w.watch.seen, w.watch.last, w.watch.quiet) = (vec![], 0, 0);
+            }
+        }
+        self.save_book(&s.desk.book);
+    }
 
     /// Searches with these lines; `false` when nothing can come of it. Asked for exactly what is on show,
     /// the player wants it fresh; anything else that comes down to the same question costs no request.
@@ -1039,6 +1089,19 @@ impl App {
     }
 }
 
+/// The league to play in: the one chosen in the window as long as the site lists it, else the one of
+/// the settings file, else the site's newest. `None` while the leagues are unknown.
+fn league_of(chosen: &str, file: &str, all: &[String]) -> Option<String> {
+    let named = |l: &&str| !l.is_empty() && *l != "auto";
+    let chosen = Some(chosen).filter(|l| named(l) && (all.is_empty() || all.iter().any(|a| a == l)));
+    chosen.or(Some(file).filter(named)).map(str::to_string).or(all.first().cloned())
+}
+
+/// Earlier prices are kept by league and item.
+fn past_key(league: &str, item: &Item) -> String {
+    format!("{league}\t{}", item.price_key())
+}
+
 enum Answer {
     Found(Found),
     Brought(Search),
@@ -1058,17 +1121,23 @@ pub struct Worker<'a> {
     loaded: Instant,
     memory: crate::check::Memory,
     bulk: crate::check::Bulk,
+    /// The market of another league could not be read; when to try again.
+    again: Option<Instant>,
 }
 
 impl<'a> Worker<'a> {
     pub fn start(app: &'a App) -> Result<Worker<'a>> {
         let mut net = Net::remembering(app.cfg.cache("istek.json"));
-        let league = if app.cfg.lig == "auto" {
-            let v = net.trade_data("leagues", &app.cfg.cache("ligler.json"))?;
-            let first = v["result"].as_array().into_iter().flatten().find(|l| l["realm"] == "poe2");
-            first.and_then(|l| l["id"].as_str()).context(tr("lig listesi okunamadı", "the list of leagues could not be read"))?.to_string()
-        } else {
-            app.cfg.lig.clone()
+        let list = net.trade_data("leagues", &app.cfg.cache("ligler.json"));
+        let leagues: Vec<String> = match &list {
+            Ok(v) => v["result"].as_array().into_iter().flatten().filter(|l| l["realm"] == "poe2").filter_map(|l| Some(l["id"].as_str()?.to_string())).collect(),
+            Err(_) => vec![],
+        };
+        let chosen = app.lock().prefs.lig.clone();
+        let league = match (league_of(&chosen, &app.cfg.lig, &leagues), list) {
+            (Some(l), _) => l,
+            (None, Err(e)) => return Err(e),
+            _ => return Err(anyhow::anyhow!(tr("lig listesi okunamadı", "the list of leagues could not be read"))),
         };
         let stats = Stats::from_json(&net.trade_data("stats", &app.cfg.cache("modlar.json"))?);
         // Without it stackables keep the price list's word, so a refusal is no reason to stop.
@@ -1082,9 +1151,23 @@ impl<'a> Worker<'a> {
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
+        // Kept without their league until 0.5: they are from the one last played.
+        let file = app.cfg.cache("fiyat-gecmisi.json");
+        let past = read_past(&file);
+        if past.keys().any(|k| !k.contains('\t')) {
+            let of = if disk.league.is_empty() { &league } else { &disk.league };
+            let past: HashMap<String, _> = past.into_iter().map(|(k, v)| (if k.contains('\t') { k } else { format!("{of}\t{k}") }, v)).collect();
+            std::fs::write(file, serde_json::to_vec(&past)?)?;
+        }
         app.update(|s| {
+            s.leagues = leagues;
+            // The program was closed in another one, or that one is over.
+            if !disk.league.is_empty() && disk.league != league {
+                app.leave(s, league.clone());
+            }
             s.market = Some(market.clone());
             s.activity = None;
+            // One chosen while this was loading is moved to in the first step.
             s.league = league.clone();
             if s.ring() {
                 s.prefs.save(&app.cfg);
@@ -1094,16 +1177,68 @@ impl<'a> Worker<'a> {
                 s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
             }
         });
-        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default(), bulk })
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default(), bulk, again: None })
+    }
+
+    /// Changes the shared state, unless the player has moved to another league meanwhile: then what
+    /// was found out here is of no use any more.
+    fn tell(&self, f: impl FnOnce(&mut State)) {
+        self.app.update(|s| {
+            if s.league == self.league {
+                f(s);
+            }
+        });
+    }
+
+    /// Follows the player into another league. `Some`: how long to wait before trying again.
+    fn follow(&mut self) -> Option<Duration> {
+        let next = {
+            let mut s = self.app.lock();
+            // Chosen before the leagues were known.
+            if let Some(l) = league_of(&s.prefs.lig, &self.app.cfg.lig, &s.leagues).filter(|l| *l != s.league) {
+                self.app.leave(&mut s, l);
+            }
+            (s.league != self.league || s.market.is_none()).then(|| s.league.clone())?
+        };
+        if let Some(left) = self.again.map(|t| t.saturating_duration_since(Instant::now())).filter(|d| !d.is_zero()) {
+            return Some(left);
+        }
+        match Market::load(&self.net, &next) {
+            Ok(m) => {
+                self.settle(next, m);
+                None
+            }
+            Err(e) => {
+                eprintln!("{next}: {e:#}");
+                self.again = Some(Instant::now() + Duration::from_secs(30));
+                self.set_activity(Some(tf!("{next} fiyatları okunamadı, 30 sn sonra yeniden denenecek: {e}", "prices of {next} could not be read, trying again in 30 s: {e}")));
+                Some(Duration::from_secs(1))
+            }
+        }
+    }
+
+    fn settle(&mut self, league: String, market: Market) {
+        (self.league, self.market, self.loaded, self.again) = (league, Arc::new(market), Instant::now(), None);
+        self.memory = Default::default();
+        self.tell(|s| {
+            s.market = Some(self.market.clone());
+            s.activity = None;
+            if s.ring() {
+                s.prefs.save(&self.app.cfg);
+            }
+        });
     }
 
     /// Does one unit of work and returns how long to idle before the next.
     pub fn step(&mut self) -> Duration {
+        if let Some(wait) = self.follow() {
+            return wait;
+        }
         if self.loaded.elapsed() > MARKET_TTL {
             match Market::load(&self.net, &self.league) {
                 Ok(m) => {
                     self.market = Arc::new(m);
-                    self.app.update(|s| {
+                    self.tell(|s| {
                         s.market = Some(self.market.clone());
                         if s.ring() {
                             s.prefs.save(&self.app.cfg);
@@ -1157,7 +1292,7 @@ impl<'a> Worker<'a> {
                 Outcome::Failed(Instant::now())
             }
         };
-        self.app.update(|s| {
+        self.tell(|s| {
             s.prices.insert(item.price_key(), outcome);
         });
         if !matches!(outcome, Outcome::Failed(_)) {
@@ -1170,6 +1305,9 @@ impl<'a> Worker<'a> {
     fn check(&mut self) -> Option<Duration> {
         let mut c = {
             let mut s = self.app.lock();
+            if s.league != self.league {
+                return Some(Duration::ZERO); // changed meanwhile; the next round starts there
+            }
             if let Some(Job::New(item, note)) = s.job.take_if(|j| matches!(j, Job::New(..))) {
                 s.checks += 1;
                 let marked = self.app.unwanted(&item);
@@ -1201,7 +1339,7 @@ impl<'a> Worker<'a> {
         };
         let first = c.link.is_none();
         if more.is_none() && self.memory.recall(&mut c, first, fresh, unix_now()) {
-            self.app.lock().job = None;
+            self.tell(|s| s.job = None);
             self.finish(c);
             return Some(Duration::ZERO);
         }
@@ -1216,6 +1354,9 @@ impl<'a> Worker<'a> {
         }
         let own = {
             let mut s = self.app.lock();
+            if s.league != self.league {
+                return Some(Duration::ZERO); // changed meanwhile; the next round starts there
+            }
             s.job = None;
             s.account.clone()
         };
@@ -1225,7 +1366,7 @@ impl<'a> Worker<'a> {
             if res.is_ok() {
                 self.memory.grow(&c);
             }
-            self.app.update(|s| {
+            self.tell(|s| {
                 // Listings of another item or an older search are of no use.
                 if let Some(now) = s.check.as_mut().filter(|n| n.id == c.id && !n.busy && n.link.as_ref() == Some(&link)) {
                     now.loading = false;
@@ -1250,7 +1391,7 @@ impl<'a> Worker<'a> {
     /// Shows the answer, and puts its price on the item in the stash.
     fn finish(&self, mut c: Check) {
         let known = c.verdict().filter(|_| c.error.is_none());
-        self.app.update(|s| {
+        self.tell(|s| {
             if let Some(p) = known {
                 s.prices.insert(c.item.price_key(), Outcome::Priced(p, c.seen + TRADE_TTL));
             }
@@ -1269,7 +1410,7 @@ impl<'a> Worker<'a> {
     /// Earlier answers for the same item.
     fn prices_of(&self, item: &Item) -> Vec<(u64, f64)> {
         let mut all = read_past(&self.app.cfg.cache("fiyat-gecmisi.json"));
-        all.remove(&item.price_key()).unwrap_or_default()
+        all.remove(&past_key(&self.league, item)).unwrap_or_default()
     }
 
     /// Keeps the answer, one an hour, so the item's price can be followed.
@@ -1277,7 +1418,7 @@ impl<'a> Worker<'a> {
         let Some(p) = c.best() else { return };
         let file = self.app.cfg.cache("fiyat-gecmisi.json");
         let mut all = read_past(&file);
-        let list = all.entry(c.item.price_key()).or_default();
+        let list = all.entry(past_key(&self.league, &c.item)).or_default();
         if list.last().is_some_and(|l| c.at < l.0 + 3600) {
             list.pop();
         }
@@ -1303,7 +1444,7 @@ impl<'a> Worker<'a> {
         }
         self.set_activity(None);
         let res = self.answer(&ask);
-        self.app.update(|s| {
+        self.tell(|s| {
             if s.ask.as_ref() != Some(&ask) {
                 return; // the user wants something else by now
             }
@@ -1376,6 +1517,9 @@ impl<'a> Worker<'a> {
                 return;
             }
         };
+        if self.app.lock().league != self.league {
+            return;
+        }
         let (new, rests) = self.app.book(|b| b.get(id).map_or((vec![], false), |s| (s.watch.take(&ids, unix_now()), !s.watch.on)));
         if rests {
             self.app.lock().say(tf!("\"{name}\" nöbeti durdu: uzun zamandır yeni ilan yok", "Stopped watching \"{name}\": nothing new for a long time"));
@@ -1423,6 +1567,9 @@ impl<'a> Worker<'a> {
     /// Notes the value of the whole stash once every item has an answer.
     fn note_worth(&self) {
         let mut s = self.app.lock();
+        if s.league != self.league {
+            return;
+        }
         let recent = s.worth.last().is_some_and(|w| w.league == self.league && unix_now() < w.at + WORTH_EVERY);
         if recent || s.tabs_loaded.is_none() || s.pages.len() < 2 {
             return;
@@ -1466,7 +1613,7 @@ impl<'a> Worker<'a> {
             }
         });
         let blocked = self.net.tabs_delay() > Duration::from_secs(2);
-        app.update(|s| {
+        self.tell(|s| {
             if s.account != account {
                 return; // changed meanwhile; the next round reads the new one
             }
@@ -1522,6 +1669,9 @@ impl<'a> Worker<'a> {
     /// Fills in everything the market snapshot already knows.
     fn price_instantly(&self) {
         let mut s = self.app.lock();
+        if s.league != self.league {
+            return;
+        }
         let until = unix_now() + MARKET_TTL.as_secs();
         let found: Vec<_> = s
             .pages
@@ -1540,7 +1690,11 @@ impl<'a> Worker<'a> {
     fn save(&self) {
         let now = unix_now();
         let mut cache = DiskCache { league: self.league.clone(), ..Default::default() };
-        for (k, o) in &self.app.lock().prices {
+        let s = self.app.lock();
+        if s.league != self.league {
+            return;
+        }
+        for (k, o) in &s.prices {
             match o {
                 Outcome::Priced(p, until) if now < *until => _ = cache.prices.insert(k.clone(), (*p, *until)),
                 Outcome::NoListing(until) if now < *until => _ = cache.unlisted.insert(k.clone(), *until),
@@ -1631,11 +1785,68 @@ mod tests {
         let market: Arc<Market> = Arc::default();
         app.lock().market = Some(market.clone());
         app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
-        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default(), bulk: Default::default() };
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        app.lock().league = "L".into();
         let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
         (c.estimate, c.market) = (Some(listed), Some(list));
         worker.finish(c);
         assert!(matches!(app.lock().label(&ring), Label::Priced(p) if p == listed));
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn the_league_is_the_players_choice() {
+        let all = ["New", "HC New", "Standard"].map(String::from);
+        let of = |chosen, file| league_of(chosen, file, &all).unwrap();
+        assert_eq!((of("", "auto"), of("Standard", "auto"), of("HC New", "Standard"), of("", "Standard")), ("New".into(), "Standard".into(), "HC New".into(), "Standard".into()));
+        // One that is over; one only the settings file knows, such as a private league.
+        assert_eq!((of("Old", "auto"), of("", "Ours (PL1)")), ("New".into(), "Ours (PL1)".into()));
+        assert_eq!((league_of("", "auto", &[]), league_of("Standard", "auto", &[])), (None, Some("Standard".into())));
+    }
+
+    #[test]
+    fn nothing_of_the_old_league_is_left() {
+        let app = test_app("lig");
+        let ring = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let price = Price { divine: 9.0, samples: 40, rough: false };
+        let market: Arc<Market> = Arc::default();
+        let mut worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "A".into(), market: market.clone(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
+        c.estimate = Some(price);
+        {
+            let mut s = app.lock();
+            (s.league, s.leagues, s.market) = ("A".into(), vec!["A".into(), "B".into()], Some(market));
+            s.adopt(vec![tab("t1")]);
+            worker.remember(&mut s, &c);
+            s.check = Some(c.clone());
+        }
+        worker.finish(c.clone());
+        worker.note_price(&c);
+        assert!(app.lock().prices.len() == 1 && app.lock().recent[0].short.divine.is_some());
+        // The one already played changes nothing.
+        app.set_league("A");
+        assert!(app.lock().prices.len() == 1 && app.lock().market.is_some());
+
+        app.set_league("B");
+        {
+            let s = app.lock();
+            assert_eq!((s.league.as_str(), s.prefs.lig.as_str(), s.prices.len(), s.pages.len()), ("B", "B", 0, 1));
+            assert!(s.market.is_none() && s.check.is_none() && s.recent[0].short.divine.is_none());
+            assert!(matches!(s.job, Some(Job::New(..))));
+        }
+        // An answer that was on its way comes too late.
+        worker.finish(c.clone());
+        assert!(app.lock().prices.is_empty() && app.lock().check.is_none());
+        assert_eq!(worker.check(), Some(Duration::ZERO));
+        assert!(app.lock().job.is_some());
+
+        worker.memory.keep(&c, true);
+        worker.settle("B".into(), Market::rates(&[("divine", 1.0)]));
+        assert!(app.lock().market.is_some());
+        assert!(worker.memory.is_empty());
+        assert!(worker.prices_of(&ring).is_empty());
+        worker.league = "A".into();
+        assert_eq!(worker.prices_of(&ring).len(), 1);
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 

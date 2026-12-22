@@ -834,6 +834,11 @@ impl Memory {
         }
     }
 
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Takes over the listings fetched later.
     pub fn grow(&mut self, c: &Check) {
         if let Some((_, k)) = self.0.iter_mut().find(|(_, k)| k.link == c.link) {
