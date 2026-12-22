@@ -65,8 +65,16 @@ pub enum Level {
 }
 
 const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
-const BEGIN: &str = "#==== STASH FIYAT BASLANGIC ====";
-const END: &str = "#==== STASH FIYAT BITIS ====";
+/// The lines around our own part of a file, Turkish and English. Both are known whatever language is
+/// chosen, and must stay as they are: files out there have them.
+const MARKS: [(&str, &str); 2] = [("#==== STASH FIYAT BASLANGIC ====", "#==== STASH FIYAT BITIS ===="), ("#==== STASH FIYAT START ====", "#==== STASH FIYAT END ====")];
+const LEVELS: [(Level, [&str; 2]); 3] = [(Level::Vurgula, ["vurgula", "highlight"]), (Level::Goster, ["goster", "show"]), (Level::Gizle, ["gizle", "hide"])];
+
+/// The level one of our blocks names.
+fn level_of(note: &str) -> Option<Level> {
+    let word = note.strip_prefix("Stash Fiyat: ")?;
+    LEVELS.iter().find(|(_, w)| w.contains(&word)).map(|(l, _)| *l)
+}
 
 fn words(s: &str) -> (Vec<String>, String) {
     let (mut out, mut rest) = (Vec::new(), s.trim());
@@ -181,10 +189,7 @@ pub fn judge(blocks: &[Block], d: &Drop) -> Verdict {
             v.style.insert(k.clone(), w.join(" "));
         }
         (v.shown, v.line, v.note) = (b.show, Some(b.line), b.note.clone());
-        v.own = [("vurgula", Level::Vurgula), ("goster", Level::Goster), ("gizle", Level::Gizle)]
-            .into_iter()
-            .find(|(n, _)| b.note.strip_prefix("Stash Fiyat: ") == Some(n))
-            .map(|(_, l)| l);
+        v.own = level_of(&b.note);
         if !b.goes_on {
             break;
         }
@@ -316,8 +321,8 @@ impl Look {
 pub type Rules = BTreeMap<String, Rule>;
 
 fn own_section(text: &str) -> Option<(usize, usize)> {
-    let from = text.find(BEGIN)?;
-    let end = from + text[from..].find(END)? + END.len();
+    let (from, last) = MARKS.iter().filter_map(|(a, b)| Some((text.find(a)?, b))).min()?;
+    let end = from + text[from..].find(last)? + last.len();
     let rest = &text[end..];
     let newline = if rest.starts_with("\r\n") { 2 } else { rest.starts_with('\n') as usize };
     Some((from, end + newline))
@@ -327,11 +332,7 @@ pub fn own_rules(text: &str) -> Rules {
     let Some((a, b)) = own_section(text) else { return Rules::new() };
     let mut out = Rules::new();
     for b in parse(&text[a..b]) {
-        let level = match b.note.strip_prefix("Stash Fiyat: ") {
-            Some("vurgula") => Level::Vurgula,
-            Some("goster") => Level::Goster,
-            _ => Level::Gizle,
-        };
+        let level = level_of(&b.note).unwrap_or(Level::Gizle);
         let least = |key: &str| b.conditions.iter().find(|c| c.key == key).and_then(|c| c.values.first()?.parse().ok()).unwrap_or(0);
         let look = Some(Look::read(&b)).filter(|l| level != Level::Gizle && *l != Look::of(level));
         let rule = Rule { level, stack: least("StackSize"), quality: least("Quality"), look };
@@ -342,6 +343,10 @@ pub fn own_rules(text: &str) -> Rules {
 
 /// The file with our section replaced; an empty rule set removes the section.
 pub fn with_rules(text: &str, rules: &Rules) -> String {
+    written(text, rules, crate::lang::en())
+}
+
+fn written(text: &str, rules: &Rules, english: bool) -> String {
     let rest = match own_section(text) {
         Some((a, b)) => format!("{}{}", &text[..a], &text[b..]),
         None => text.to_string(),
@@ -350,7 +355,10 @@ pub fn with_rules(text: &str, rules: &Rules) -> String {
         return rest;
     }
     let nl = if rest.contains("\r\n") { "\r\n" } else { "\n" };
-    let mut lines = vec![BEGIN.to_string(), "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil.".into()];
+    // Without Turkish letters: the game reads these files in its own way.
+    let about = if english { "# Written by the Stash Fiyat program. To remove it delete everything between the two marker lines." } else { "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil." };
+    let (first, last) = MARKS[english as usize];
+    let mut lines = vec![first.to_string(), about.into()];
     // Things with the same rule share one block; highlights come first.
     let mut kinds: Vec<&Rule> = vec![];
     for r in rules.values() {
@@ -360,11 +368,8 @@ pub fn with_rules(text: &str, rules: &Rules) -> String {
     }
     kinds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     for kind in kinds {
-        let (word, name) = match kind.level {
-            Level::Vurgula => ("Show", "vurgula"),
-            Level::Goster => ("Show", "goster"),
-            Level::Gizle => ("Hide", "gizle"),
-        };
+        let word = if kind.level == Level::Gizle { "Hide" } else { "Show" };
+        let name = LEVELS.iter().find(|(l, _)| *l == kind.level).map_or("", |(_, w)| w[english as usize]);
         let names: Vec<String> = rules.iter().filter(|(_, r)| *r == kind).map(|(b, _)| format!("\"{b}\"")).collect();
         lines.push(format!("{word} # Stash Fiyat: {name}"));
         lines.push(format!("\tBaseType == {}", names.join(" ")));
@@ -379,7 +384,7 @@ pub fn with_rules(text: &str, rules: &Rules) -> String {
             lines.extend(look.lines().iter().map(|l| format!("\t{l}")));
         }
     }
-    lines.push(END.into());
+    lines.push(last.into());
     // A byte order mark has to stay the first thing in the file.
     let (mark, rest) = match rest.strip_prefix('\u{feff}') {
         Some(r) => ("\u{feff}", r),
@@ -553,6 +558,21 @@ mod tests {
         let marked = with_rules(&format!("\u{feff}{F}"), &rules);
         assert!(marked.starts_with('\u{feff}') && marked.matches('\u{feff}').count() == 1);
         assert_eq!(with_rules(&marked, &Rules::new()), format!("\u{feff}{F}"));
+    }
+
+    #[test]
+    fn a_file_written_in_one_language_is_read_in_the_other() {
+        let rules: Rules = [("Divine Orb", Level::Vurgula), ("Regal Orb", Level::Goster), ("Gold Ring", Level::Gizle)].into_iter().map(|(n, l)| (n.to_string(), Rule::from(l))).collect();
+        let text = "Show\n\tClass == \"Rings\"\n";
+        for (from, to) in [(false, true), (true, false)] {
+            let old = written(text, &rules, from);
+            assert_eq!(own_rules(&old), rules);
+            let new = written(&old, &rules, to);
+            assert_eq!(new, written(text, &rules, to));
+            assert_eq!((new.matches("#====").count(), own_rules(&new) == rules), (2, true));
+            assert_eq!(written(&new, &Rules::new(), to).trim_start(), text);
+        }
+        assert!(written(text, &rules, true).contains("Show # Stash Fiyat: highlight"));
     }
 
     #[test]
