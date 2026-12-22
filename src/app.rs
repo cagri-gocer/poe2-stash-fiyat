@@ -1032,6 +1032,7 @@ pub struct Worker<'a> {
     league: String,
     market: Arc<Market>,
     loaded: Instant,
+    memory: crate::check::Memory,
 }
 
 impl<'a> Worker<'a> {
@@ -1066,7 +1067,7 @@ impl<'a> Worker<'a> {
                 s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
             }
         });
-        Ok(Worker { app, net, stats, league, market, loaded: Instant::now() })
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default() })
     }
 
     /// Does one unit of work and returns how long to idle before the next.
@@ -1171,6 +1172,11 @@ impl<'a> Worker<'a> {
             _ => None,
         };
         let first = c.link.is_none();
+        if more.is_none() && self.memory.recall(&mut c, first, unix_now()) {
+            self.app.lock().job = None;
+            self.finish(c);
+            return Some(Duration::ZERO);
+        }
         let wait = self.net.ask_delay(if more.is_some() { 1 } else { 3 });
         if !wait.is_zero() {
             self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site rate limit, price search in {}", clock(wait))));
@@ -1184,6 +1190,9 @@ impl<'a> Worker<'a> {
         self.set_activity(None);
         if let Some(link) = more {
             let res = c.more(&mut self.net, &self.market, &own);
+            if res.is_ok() {
+                self.memory.grow(&c);
+            }
             self.app.update(|s| {
                 // Listings of another item or an older search are of no use.
                 if let Some(now) = s.check.as_mut().filter(|n| n.id == c.id && !n.busy && n.link.as_ref() == Some(&link)) {
@@ -1200,6 +1209,7 @@ impl<'a> Worker<'a> {
         c.error = res.err().map(|e| format!("{e:#}"));
         if c.error.is_none() {
             self.note_price(&c);
+            self.memory.keep(&c, first);
         }
         self.finish(c);
         Some(Duration::ZERO)
@@ -1567,7 +1577,7 @@ mod tests {
         let market: Arc<Market> = Arc::default();
         app.lock().market = Some(market.clone());
         app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
-        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now() };
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default() };
         let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
         (c.estimate, c.market) = (Some(listed), Some(list));
         worker.finish(c);

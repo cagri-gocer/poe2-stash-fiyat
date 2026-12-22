@@ -187,7 +187,8 @@ pub struct Check {
     asked: Value,
     /// The first search for the item, before anything was changed by hand.
     start: Value,
-    /// When the site was asked.
+    /// The question on show, and when the site was asked it.
+    shown: Option<Value>,
     pub seen: u64,
 }
 
@@ -572,6 +573,53 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     })
 }
 
+/// Answers of the last minutes, so that going back to a filter costs no request.
+#[derive(Default)]
+pub struct Memory(Vec<(bool, Check)>);
+
+impl Memory {
+    const KEPT: u64 = 120;
+
+    /// Fills the check from an earlier answer to the same question. Asking again for what is already
+    /// on show means the player wants it fresh.
+    pub fn recall(&mut self, c: &mut Check, first: bool, now: u64) -> bool {
+        self.0.retain(|(_, k)| now.saturating_sub(k.seen) < Self::KEPT);
+        let question = Some(c.question());
+        if c.shown == question {
+            return false;
+        }
+        // A loosened answer changed its filters, which belong to that very item.
+        let fits = |(f, k): &&(bool, Check)| k.shown == question && if k.loosened { first && k.item == c.item } else { *f || !first };
+        let Some((_, k)) = self.0.iter().rev().find(fits).cloned() else { return false };
+        if k.loosened {
+            (c.rows, c.options) = (k.rows, k.options);
+        }
+        if first {
+            c.start = k.asked.clone();
+        }
+        (c.listings, c.rest, c.total, c.link, c.loosened) = (k.listings, k.rest, k.total, k.link, k.loosened);
+        (c.estimate, c.prices, c.asked, c.shown, c.seen) = (k.estimate, k.prices, k.asked, k.shown, k.seen);
+        (c.error, c.loading) = (None, false);
+        true
+    }
+
+    pub fn keep(&mut self, c: &Check, first: bool) {
+        if c.shown.is_some() {
+            self.0.retain(|(_, k)| k.shown != c.shown);
+            let excess = (self.0.len() + 1).saturating_sub(12);
+            self.0.drain(..excess);
+            self.0.push((first, c.clone()));
+        }
+    }
+
+    /// Takes over the listings fetched later.
+    pub fn grow(&mut self, c: &Check) {
+        if let Some((_, k)) = self.0.iter_mut().find(|(_, k)| k.link == c.link) {
+            (k.listings, k.rest) = (c.listings.clone(), c.rest.clone());
+        }
+    }
+}
+
 /// The listings that are not the user's own.
 fn theirs(got: &[Value], own: &str, market: &Market) -> Vec<Listing> {
     got.iter().filter(|l| own.is_empty() || l["listing"]["account"]["name"] != own).filter_map(|l| listing(l, market)).collect()
@@ -668,6 +716,7 @@ impl Check {
             prices: vec![],
             asked: Value::Null,
             start: Value::Null,
+            shown: None,
             seen: 0,
         }
     }
@@ -715,6 +764,7 @@ impl Check {
             loading: false,
             asked: Value::Null,
             start: Value::Null,
+            shown: None,
             seen: unix_now(),
             item,
         }
@@ -727,7 +777,8 @@ impl Check {
 
     /// Runs the search. `loosen`: drop conditions until something is found.
     pub fn run(&mut self, net: &mut Net, market: &Market, league: &str, own: &str, loosen: bool) -> Result<()> {
-        (self.loosened, self.loading) = (false, false);
+        let question = self.question();
+        (self.loosened, self.loading, self.shown) = (false, false, None);
         self.rest.clear();
         let mut found = net.search(league, &query(&self.item, &self.rows, &self.options))?;
         for step in 0..2 {
@@ -757,7 +808,7 @@ impl Check {
         }
         self.judge(asked);
         self.arrange();
-        self.seen = unix_now();
+        (self.shown, self.seen) = (Some(question), unix_now());
         Ok(())
     }
 
@@ -806,6 +857,11 @@ impl Check {
     /// Span and trust of the estimate.
     pub fn span(&self) -> Option<Span> {
         span(self.prices.clone(), self.loosened)
+    }
+
+    /// Everything that decides what comes back.
+    fn question(&self) -> Value {
+        json!([query(&self.item, &self.rows, &self.options), format!("{:?}", self.options.sira)])
     }
 
     /// The price for the item itself, for its label in the stash: from listings, and from the search as
@@ -1043,6 +1099,44 @@ mod tests {
         c.arrange();
         assert_eq!(c.prices, [1.0, 2.0, 3.0]);
         assert_eq!(c.listings.iter().map(|l| l.divine.unwrap()).collect::<Vec<_>>(), [3.0, 1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_question_asked_before_is_answered_from_memory() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let fresh = || {
+            let mut c = Check::scene(i.clone(), &json!({ "ilanlar": [] }));
+            c.rows = rows(&i, &stats());
+            c.options = options(&i, &c.rows);
+            c
+        };
+        let mut c = fresh();
+        c.listings = vec![sale(4.0, &[], &[])];
+        c.link = Some("a".into());
+        (c.shown, c.seen) = (Some(c.question()), 1000);
+        let mut m = Memory::default();
+        m.keep(&c, true);
+        // Asked again as it stands: the player wants it fresh.
+        assert!(!m.recall(&mut c.clone(), false, 1010));
+        // Another question, and back.
+        let mut other = c.clone();
+        other.options.fiyat = "divine".into();
+        assert!(!m.recall(&mut other, false, 1010));
+        other.shown = Some(other.question());
+        other.listings.clear();
+        other.options.fiyat.clear();
+        assert!(m.recall(&mut other, false, 1010));
+        assert_eq!((other.listings.len(), other.seen), (1, 1000));
+        // The same item looked at anew.
+        assert!(m.recall(&mut fresh(), true, 1100));
+        assert!(!m.recall(&mut fresh(), true, 1120));
+        // Filters loosened for one item are not put on another.
+        c.loosened = true;
+        m.keep(&c, true);
+        assert!(m.recall(&mut fresh(), true, 1010));
+        let mut twin = fresh();
+        twin.item.item_level = 81;
+        assert!(!m.recall(&mut twin, true, 1010));
     }
 
     #[test]
