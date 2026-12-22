@@ -342,8 +342,7 @@ pub fn check_card(c: &crate::check::Check, r: Rates, key: &str, doing: Option<&s
         }
         None => out.push(Line::new(c.error.clone().unwrap_or(t("Benzer ilan bulunamadı", "Nothing similar for sale").into()), RED, 16.0).ruled()),
     }
-    let known: Vec<f64> = c.listings.iter().take(10).filter_map(|l| l.divine).collect();
-    if let Some(x) = crate::check::span(known, c.loosened) {
+    if let Some(x) = c.span() {
         use crate::check::Trust;
         let (word, colour) = match x.trust {
             Trust::High => (t("güvenilir", "reliable"), [150, 226, 170]),

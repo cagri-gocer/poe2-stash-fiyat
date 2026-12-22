@@ -141,6 +141,12 @@ fn press_for(keys: &[u16], hold: Duration) -> bool {
 /// goes within one picture the game misses the release and leaves the item's box on the screen.
 const SEEN: Duration = Duration::from_millis(80);
 
+/// The player still holds Alt from the shortcut, and nothing else that would mix with ours.
+fn only_alt_down() -> bool {
+    let down = |k: u16| (unsafe { GetAsyncKeyState(k as i32) }) < 0;
+    down(VK_MENU) && !down(VK_CONTROL) && !down(VK_SHIFT)
+}
+
 pub fn modifiers_down() -> bool {
     [VK_CONTROL, VK_SHIFT, VK_MENU].iter().any(|k| unsafe { GetAsyncKeyState(*k as i32) } < 0)
 }
@@ -177,8 +183,11 @@ pub enum Copied {
 pub fn copy_hovered(detailed: bool) -> Copied {
     // Keys still held from the shortcut would mix with ours: the game then takes our Alt for a tap
     // on its own and pins the item's box to the screen, and the letter walks the character.
+    // Alt alone is part of what we send anyway, and letting go of it first would be such a tap.
+    let mut held = false;
     for _ in 0..80 {
-        if !modifiers_down() {
+        held = detailed && only_alt_down();
+        if held || !modifiers_down() {
             break;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -188,7 +197,13 @@ pub fn copy_hovered(detailed: bool) -> Copied {
         return Copied::Nothing;
     }
     let before = read_text();
-    let ways: &[&[u16]] = if detailed { &[&[VK_CONTROL, VK_MENU, b'C' as u16], &[VK_CONTROL, b'C' as u16]] } else { &[&[VK_CONTROL, b'C' as u16]] };
+    let ways: &[&[u16]] = if held {
+        &[&[VK_CONTROL, b'C' as u16], &[VK_CONTROL, VK_MENU, b'C' as u16]]
+    } else if detailed {
+        &[&[VK_CONTROL, VK_MENU, b'C' as u16], &[VK_CONTROL, b'C' as u16]]
+    } else {
+        &[&[VK_CONTROL, b'C' as u16]]
+    };
     for keys in ways {
         let seq = unsafe { GetClipboardSequenceNumber() };
         if !press_for(keys, SEEN) {
