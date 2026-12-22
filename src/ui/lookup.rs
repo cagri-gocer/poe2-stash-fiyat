@@ -213,7 +213,7 @@ impl hud::Panel for Lookup {
         let Some(c) = c else {
             let (name, r) = waiting.unwrap_or((t("Eşyaya bakılıyor", "Looking at the item").into(), Rarity::Other));
             let at = band(ui, r, 44.0);
-            cut(ui, at.min + vec2(14.0, 9.0), at.width() - 28.0, &name, 19.0, rarity(r));
+            title(ui, at.min + vec2(12.0, 9.0), at.width() - 28.0, &name, rarity(r));
             muted(ui, doing.unwrap_or(t("Eşyaya bakılıyor…", "Looking at the item…").into()));
             return;
         };
@@ -233,18 +233,21 @@ impl hud::Panel for Lookup {
         }
         let mut search = presets(ui, w, &c, x);
         search |= self.filters(ui, w, &c);
-        let alone = w.app.may_search_alone();
+        // The trial has no site to ask, so there is always room.
+        let alone = !c.busy && (w.app.may_search_alone() || actions::trial());
         let (go, sure) = self.options(ui, &c, alone);
         search |= go;
         if let Some(x) = &mut self.draft {
-            ui.horizontal(|ui| {
-                ui.set_height(18.0);
-                state(ui, &c, doing);
-                if x.undo.is_some() && link(ui, t("Gevşetmeyi geri al", "Undo loosening")).clicked() {
-                    x.take_back();
-                    search = true;
-                }
-            });
+            // Of a fixed height: what stands here must not move the listings.
+            let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+            let mut ui = ui.new_child(UiBuilder::new().max_rect(at).layout(Layout::right_to_left(Align::Center)));
+            if x.undo.is_some() && link(&mut ui, t("Gevşetmeyi geri al", "Undo loosening")).clicked() {
+                x.take_back();
+                search = true;
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, &c, doing));
+        }
+        if let Some(x) = &mut self.draft {
             search |= columns_head(ui, &c, x);
         }
         search |= self.listings(ui, w, &c, rates, alone);
@@ -262,8 +265,9 @@ impl hud::Panel for Lookup {
             (self.more, self.open) = (0, None);
             let (rows, options) = x.sent();
             w.app.check_again(rows, options);
-        } else if let (Some(s), true, false) = (wait, alone, typing) {
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(s + 0.02));
+        } else if let (Some(s), false) = (wait, typing) {
+            // Without room for a search the button is lit, and it is looked again now and then.
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if alone { s + 0.02 } else { s.max(3.0) }));
         }
     }
 }
@@ -291,6 +295,14 @@ fn band(ui: &mut Ui, r: Rarity, height: f32) -> Rect {
         p.hline(at.x_range(), y, Stroke::new(1.0_f32, fade(ink, 0.55)));
     }
     at
+}
+
+/// The item's name where it cannot be pressed.
+fn title(ui: &Ui, at: Pos2, room: f32, s: &str, ink: Color32) {
+    let mut job = text::LayoutJob::simple_singleline(s.into(), display(20.0), ink);
+    job.wrap = text::TextWrapping::truncate_at_width(room);
+    let g = ui.painter().layout_job(job);
+    ui.painter().galley(at, g, ink);
 }
 
 /// The sign before everything that can be in the search: a cut stone, set when it is.
@@ -341,7 +353,7 @@ fn head(ui: &mut Ui, c: &Check, o: &mut Options, r: Rates) {
     let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
     let Some(kind) = kind else {
         // Nothing but the thing itself can be meant.
-        cut(ui, pos2(left, at.top() + if named { 5.0 } else { 12.0 }), room, i.label(), 20.0, ink);
+        title(ui, pos2(left, at.top() + if named { 5.0 } else { 12.0 }), room, i.label(), ink);
         if named {
             cut(ui, pos2(left, at.top() + 29.0), room, &i.base, 13.0, INK2);
         }
@@ -356,7 +368,7 @@ fn head(ui: &mut Ui, c: &Check, o: &mut Options, r: Rates) {
         y += 27.0;
     } else if named {
         // A rare's name is made up at random, so there is nothing to search by.
-        cut(ui, pos2(left, y), room, &i.name, 20.0, ink);
+        title(ui, pos2(left, y), room, &i.name, ink);
         let spot = Rect::from_min_size(pos2(left, y), vec2(room, 24.0));
         ui.interact(spot, ui.id().with("ad"), Sense::hover()).on_hover_text(t("Rare isimleri rastgeledir, aranmaz", "Rare names are random and cannot be searched"));
         y += 27.0;
@@ -446,10 +458,10 @@ fn kind_name(category: &str) -> String {
 fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates) -> f32 {
     let p = ui.painter();
     let worth = c.best().map(|b| b.divine * c.item.stack.max(1) as f64);
-    let big = p.layout_no_wrap(if c.busy && worth.is_none() { "…".into() } else { cost(worth, r) }, display(26.0), MOLTEN);
+    let about = if c.best().is_some_and(|b| b.approx()) { "~" } else { "" };
+    let big = p.layout_no_wrap(if c.busy && worth.is_none() { "…".into() } else { format!("{about}{}", cost(worth, r)) }, display(26.0), MOLTEN);
     let edge = at.right() - 14.0;
-    let known: Vec<f64> = c.listings.iter().take(10).filter_map(|l| l.divine).collect();
-    let (word, ink) = match check::span(known, c.loosened).map(|s| s.trust) {
+    let (word, ink) = match c.span().map(|s| s.trust) {
         Some(Trust::High) => (t("güvenilir", "reliable"), GOOD),
         Some(Trust::Some) => (t("idare eder", "fair"), MOLTEN),
         Some(Trust::Low) => (t("zayıf tahmin", "weak guess"), AMBER),
@@ -626,7 +638,7 @@ impl Lookup {
                 // Golden only when it is needed: nothing searched yet, or a change that waits for the player.
                 let first = c.link.is_none();
                 let label = if first && c.listings.is_empty() { t("İlanları getir", "Show listings") } else if edited { t("Ara", "Search") } else { t("Yenile", "Refresh") };
-                let lit = first || edited && (!alone || ui.ctx().wants_keyboard_input());
+                let lit = first || edited && !c.busy && (!alone || ui.ctx().wants_keyboard_input());
                 let r = ui.add_enabled_ui(!c.busy, |ui| if lit { main_btn(ui, label) } else { btn(ui, label) }).inner;
                 sure = r.clicked();
             });
@@ -648,7 +660,7 @@ impl Lookup {
         let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
-            if c.busy && self.more == 0 {
+            if c.busy {
                 // Still readable, but not the answer to what is chosen now.
                 ui.set_opacity(0.45);
             }
@@ -663,7 +675,7 @@ impl Lookup {
             if c.rest.is_empty() {
                 return false;
             }
-            let label = if self.more == c.listings.len() && c.busy { t("Devamı geliyor…", "Loading more…").to_string() } else { tf!("Devamını getir ({} ilan daha)", "Load more ({} to go)", c.rest.len()) };
+            let label = if c.loading { t("Devamı geliyor…", "Loading more…").to_string() } else { tf!("Devamını getir ({} ilan daha)", "Load more ({} to go)", c.rest.len()) };
             let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
             name(ui, &resp, "devamı");
             ui.painter().text(at.center(), Align2::CENTER_CENTER, label, body(13.0), if resp.hovered() { MOLTEN } else { INK2 });
@@ -672,7 +684,7 @@ impl Lookup {
         // Reaching the end asks once by itself; should that fail, pressing the line asks again.
         let end = out.state.offset.y > 0.0 && out.state.offset.y + out.inner_rect.height() > out.content_size.y - 40.0;
         let wants = out.inner || end && alone && self.more != c.listings.len();
-        if wants && !c.busy && !c.rest.is_empty() && w.app.check_more() {
+        if wants && !c.busy && !c.loading && !c.rest.is_empty() && w.app.check_more() {
             self.more = c.listings.len();
         }
         false
@@ -828,7 +840,11 @@ fn state(ui: &mut Ui, c: &Check, doing: Option<String>) {
     } else if !c.listings.is_empty() {
         let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
         let more = if c.loosened { t(" · birebiri az, daha gevşek arandı", " · few exact ones, searched more loosely") } else { "" };
-        muted(ui, tf!("{total} ilandan {} tanesi{more}", "{} of {total} listings{more}", c.listings.len()));
+        // An answer from memory says so.
+        let age = crate::app::unix_now().saturating_sub(c.seen);
+        let age = if age >= 60 { format!(" · {}", old(Some(age))) } else { String::new() };
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
+        muted(ui, tf!("{total} ilandan {} tanesi{age}{more}", "{} of {total} listings{age}{more}", c.listings.len()));
     } else if c.link.is_some() {
         muted(ui, t("0 ilan", "0 listings"));
     }
