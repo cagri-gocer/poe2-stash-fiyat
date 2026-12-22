@@ -1,6 +1,8 @@
 //! Ayarlar: pencere, oyun içi şerit, tuşlar, makrolar ve hesap.
 
+use super::check::{choices, SALE};
 use super::kit::*;
+use super::lookup::{LISTED, MONEY};
 use super::Ui;
 use crate::actions;
 use crate::app::Scope;
@@ -33,6 +35,7 @@ pub fn flush(u: &mut Ui) {
 pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     u.settings.catching = false;
     section(ui, |ui| look(u, ui));
+    section(ui, |ui| searches(u, ui));
     section(ui, |ui| window(u, ui));
     section(ui, |ui| {
         panels(u, ui);
@@ -46,6 +49,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     });
     section(ui, |ui| super::wheel::settings(u, ui, key_box));
     section(ui, |ui| program(u, ui));
+    section(ui, privacy);
 }
 
 /// The name in front of a row of choices.
@@ -81,6 +85,62 @@ fn look(u: &mut Ui, ui: &mut egui::Ui) {
             }
         }
     });
+}
+
+/// The league, and what every price check starts with.
+fn searches(u: &mut Ui, ui: &mut egui::Ui) {
+    h2(ui, t("Lig ve fiyat araması", "League and price search"));
+    ui.add_space(3.0);
+    ui.spacing_mut().item_spacing.y = APART;
+    let leagues = u.app.lock().leagues.clone();
+    if !leagues.is_empty() {
+        row(ui, |ui| {
+            before(ui, t("Lig", "League"));
+            let newest = t("Kendiliğinden: en yeni lig", "By itself: the newest league");
+            let all: Vec<(String, &str)> = std::iter::once((String::new(), newest)).chain(leagues.iter().map(|l| (l.clone(), l.as_str()))).collect();
+            // A league that is over is no longer in the list, and the newest one is used.
+            let mut now = Some(u.d.prefs.lig.clone()).filter(|l| leagues.contains(l)).unwrap_or_default();
+            if combo(ui, "lig", &all, &mut now) {
+                u.app.set_league(&now);
+                u.refresh();
+            }
+        });
+    }
+    let mut p = u.d.prefs.clone();
+    row(ui, |ui| {
+        before(ui, t("Arama", "Search"));
+        combo(ui, "satış türü", &choices(&SALE), &mut p.fiyat_durum);
+        combo(ui, "ilan yaşı", &choices(&LISTED), &mut p.fiyat_sure);
+        combo(ui, "para birimi", &choices(&MONEY), &mut p.fiyat_para);
+    });
+    if p != u.d.prefs {
+        u.set(|now| (now.fiyat_durum, now.fiyat_sure, now.fiyat_para) = (p.fiyat_durum, p.fiyat_sure, p.fiyat_para));
+    }
+    muted(ui, t("Her fiyat araması böyle başlar; panelde o arama için değiştirebilirsin.", "Every price search starts like this; in the panel you can change it for that search."));
+}
+
+/// What leaves this computer, and where it goes.
+fn privacy(ui: &mut egui::Ui) {
+    h2(ui, t("Gizlilik", "Privacy"));
+    muted(ui, t("Dışarı yalnızca bunlar gider. Şifre ya da site çerezi istenmez, kullanım istatistiği toplanmaz.", "Only this leaves your computer. No password or site cookie is asked for, no usage statistics are collected."));
+    ui.add_space(3.0);
+    let all = [
+        ("pathofexile.com", t("Aradığın eşyanın adı, tabanı, modları ve lig; stash'ini okumak için hesap adın", "Name, base and mods of the item you search for, and the league; your account name, to read your stash")),
+        ("poe.ninja", t("Lig adı; fiyat listesi gelir", "The name of the league; the price list comes back")),
+        (t("Resim sunucusu", "Picture servers"), t("Eşya resimlerinin adresleri", "The addresses of item pictures")),
+        ("github.com", t("Yeni sürüm sorusu; yukarıdan kapatılır", "The question for a new version; switched off above")),
+        ("Discord", t("Yalnız sen açarsan, kendi kanalına: alıcının adı, eşya, fiyat ve notu", "Only if you turn it on, to your own channel: the buyer's name, the item, the price and their note")),
+    ];
+    ui.spacing_mut().item_spacing.y = 5.0;
+    for (place, what) in all {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(vec2(130.0, 18.0), Layout::left_to_right(Align::Min), |ui| {
+                ui.set_min_width(130.0);
+                say(ui, place);
+            });
+            ui.add(Label::new(RichText::new(what).font(body(SMALL)).color(INK2)).wrap());
+        });
+    }
 }
 
 /// Start, updates, backup and help.

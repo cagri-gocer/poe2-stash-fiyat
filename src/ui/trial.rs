@@ -25,6 +25,7 @@ use super::{Ui, View};
 use crate::app::App;
 use anyhow::{bail, Context, Result};
 use egui::*;
+use crate::app::unix_now;
 use std::sync::Arc;
 
 struct Trial {
@@ -158,6 +159,13 @@ impl Trial {
             "sahne" => {
                 let v = serde_json::from_slice(&std::fs::read(rest).with_context(|| rest.to_string())?)?;
                 self.ui.app.scene(&v);
+                {
+                    let mut s = self.ui.app.lock();
+                    s.leagues = serde_json::from_value(v["ligler"].clone()).unwrap_or_default();
+                    // So many of the items looked at are news.
+                    let new = v["taze"].as_u64().unwrap_or(0) as usize;
+                    s.recent.iter_mut().rev().take(new).for_each(|r| r.short.at = unix_now());
+                }
                 if let Some(c) = &mut self.ui.app.lock().check {
                     // How old the answer is.
                     let v = &v["bakis"];

@@ -13,6 +13,7 @@ pub mod intro;
 pub mod kept;
 pub mod kit;
 pub mod maps;
+pub mod looked;
 pub mod lookup;
 pub mod market;
 pub mod mods;
@@ -82,6 +83,11 @@ impl View {
         View::Notes,
         View::Settings,
     ];
+
+    /// What most open every day.
+    pub const MAIN: [View; 9] = [View::Tree, View::Stash, View::Check, View::Search, View::Market, View::Trades, View::Maps, View::Regex, View::Settings];
+    /// What stands behind "more" in the menu; the hideout and the search still lead there.
+    pub const MORE: [View; 5] = [View::Guide, View::Filter, View::Mods, View::Clips, View::Notes];
 
     /// Name of its sign and picture, also used by the trial driver.
     pub fn id(self) -> &'static str {
@@ -614,11 +620,18 @@ impl Ui {
     /// The things of the hideout, small, one below the other.
     fn menu(&mut self, ui: &mut egui::Ui, narrow: bool) {
         let offers = self.d.trades.iter().filter(|t| t.incoming && !t.done).count();
-        let step = ((ui.available_height() - 4.0) / View::ALL.len() as f32).clamp(38.0, 58.0);
+        // Folded, it still names the page one is on.
+        let (open, here) = (self.d.prefs.menu_acik, self.view);
+        let rest = View::MORE.into_iter().filter(|v| open || *v == here);
+        let step = ((ui.available_height() - 4.0) / (View::MAIN.len() + 1 + rest.clone().count()) as f32).clamp(38.0, 58.0);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let mut next = None;
+        let (mut next, mut fold) = (None, false);
         ScrollArea::vertical().id_salt("menu").show(ui, |ui| {
-            for v in View::ALL {
+            for v in View::MAIN.map(Some).into_iter().chain([None]).chain(rest.map(Some)) {
+                let Some(v) = v else {
+                    fold = more(ui, step, narrow, open);
+                    continue;
+                };
                 let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), step), Sense::click());
                 name(ui, &resp, &format!("menü {}", v.title()));
                 let p = ui.painter();
@@ -653,6 +666,9 @@ impl Ui {
         if let Some(v) = next {
             self.go(v);
         }
+        if fold {
+            self.set(|p| p.menu_acik = !open);
+        }
     }
 
     fn keys(&mut self, ctx: &Context) {
@@ -685,6 +701,24 @@ impl Ui {
     }
 }
 
+/// The line of the menu that shows or hides the seldom used pages; `true` when pressed.
+fn more(ui: &mut egui::Ui, step: f32, narrow: bool, open: bool) -> bool {
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), step), Sense::click());
+    name(ui, &resp, "menü daha fazla");
+    let label = if open { t("Daha az", "Less") } else { t("Daha fazla", "More") };
+    let ink = if resp.hovered() || resp.has_focus() { INK } else { INK2 };
+    let (p, c) = (ui.painter(), pos2(r.left() + 23.0, r.center().y));
+    let d = if open { -3.0 } else { 3.0 };
+    p.line(vec![c + vec2(-6.0, -d), c + vec2(0.0, d), c + vec2(6.0, -d)], Stroke::new(1.6_f32, ink));
+    if !narrow {
+        p.text(pos2(c.x + 30.0, c.y), Align2::LEFT_CENTER, label, body(BODY), ink);
+    }
+    focus_ring(ui, &resp, r.shrink(2.0), 3.0);
+    let resp = hand(resp);
+    let resp = if narrow { resp.on_hover_text(label) } else { resp };
+    resp.clicked()
+}
+
 /// A number in a small round box.
 pub fn count(p: &Painter, c: Pos2, n: usize, fill: Color32) {
     let g = p.layout_no_wrap(n.to_string(), body(12.0), COAL);
@@ -696,4 +730,15 @@ pub fn count(p: &Painter, c: Pos2, n: usize, fill: Color32) {
 /// Seconds since a unix time.
 pub fn ago(at: u64) -> u64 {
     unix_now().saturating_sub(at)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_has_every_page_once() {
+        let all: std::collections::HashSet<View> = View::MAIN.into_iter().chain(View::MORE).collect();
+        assert!(all.len() == View::ALL.len() && View::MAIN.len() + View::MORE.len() == View::ALL.len());
+    }
 }

@@ -125,6 +125,17 @@ impl Draft {
     }
 }
 
+fn lately(s: &crate::app::State) -> Vec<crate::looked::Seen> {
+    crate::looked::lately(&s.recent, crate::app::unix_now(), 180)
+}
+
+/// Whether every check of this kind of item starts with what is chosen now; true for stackables too,
+/// which have nothing of the sort.
+fn usual(c: &Check, o: &Options, p: &crate::config::Prefs) -> bool {
+    let preset = p.fiyat_onayar.get(check::family(&c.item)).copied().unwrap_or_default();
+    c.bulk.is_some() || (preset, &p.fiyat_durum, &p.fiyat_sure, &p.fiyat_para) == (o.onayar, &o.durum, &o.sure, &o.fiyat)
+}
+
 /// Whether the site did not answer because it was asked too often.
 fn limit(error: &str) -> bool {
     error.contains("hız sınırı") || error.contains("limit")
@@ -178,7 +189,7 @@ pub fn wanted() -> bool {
 const CORRUPT: [(&str, &str, &str); 3] = [("", "Corrupted: fark etmez", "Corrupted: any"), ("hayir", "Corrupted değil", "Not corrupted"), ("evet", "Yalnız corrupted", "Only corrupted")];
 const RARITY: [(&str, &str, &str); 5] = [("", "Rarity: hepsi", "Any rarity"), ("normal", "Normal", "Normal"), ("magic", "Magic", "Magic"), ("rare", "Rare", "Rare"), ("nonunique", "Unique hariç", "Any non-unique")];
 const UNIQUE: [(&str, &str, &str); 2] = [("", "Rarity: hepsi", "Any rarity"), ("unique", "Unique", "Unique")];
-const LISTED: [(&str, &str, &str); 10] = [
+pub const LISTED: [(&str, &str, &str); 10] = [
     ("", "Ne zaman olursa", "Listed any time"),
     ("1hour", "Son 1 saat", "Last hour"),
     ("3hours", "Son 3 saat", "Last 3 hours"),
@@ -190,7 +201,7 @@ const LISTED: [(&str, &str, &str); 10] = [
     ("1month", "Son 1 ay", "Last month"),
     ("2months", "Son 2 ay", "Last 2 months"),
 ];
-const MONEY: [(&str, &str, &str); 5] = [
+pub const MONEY: [(&str, &str, &str); 5] = [
     ("", "Her para birimi", "Any currency"),
     ("exalted_divine", "Exalted ya da divine", "Exalted or divine"),
     ("exalted", "Yalnız exalted", "Only exalted"),
@@ -236,13 +247,15 @@ impl hud::Panel for Lookup {
     fn key(&mut self, w: &World) -> Option<u64> {
         self.app.get_or_insert_with(|| w.app.clone());
         let s = w.app.lock();
-        s.lookup.then(|| hud::hash((s.version, s.check.as_ref().map(|c| (c.id, c.busy, c.listings.len())), &s.activity, crate::lang::en())))
+        // Three minutes later they are no longer news.
+        let seen: Vec<u64> = lately(&s).iter().map(|x| x.id).collect();
+        s.lookup.then(|| hud::hash((seen, s.version, s.check.as_ref().map(|c| (c.id, c.busy, c.listings.len())), &s.activity, crate::lang::en())))
     }
 
     fn draw(&mut self, ui: &mut Ui, w: &World, small: bool) {
-        let (version, c, waiting, rates, doing) = {
+        let (seen, version, c, waiting, rates, doing) = {
             let s = w.app.lock();
-            (s.version, s.check.clone(), s.waiting_item().map(|i| (i.label().to_string(), i.rarity)), s.rates(), s.activity.clone())
+            (lately(&s), s.version, s.check.clone(), s.waiting_item().map(|i| (i.label().to_string(), i.rarity)), s.rates(), s.activity.clone())
         };
         ui.spacing_mut().item_spacing.y = 6.0;
         let Some(c) = c else {
@@ -283,6 +296,20 @@ impl hud::Panel for Lookup {
                 x.take_back();
                 search = true;
             }
+            let o = &x.options;
+            if x.undo.is_none() && !usual(&c, o, &w.app.lock().prefs) {
+                let what = t("Bu tür eşyalar bu hazır ayarla, her arama da bu satış türü, ilan yaşı ve parayla başlar. Ayarlar'dan değişir.", "This kind of item starts with this ready-made search, and every search with this sale, age and currency. Change it in Settings.");
+                if link(&mut ui, t("Hep böyle başla", "Always start so")).on_hover_text(what).clicked() {
+                    let kind = check::family(&c.item).to_string();
+                    let done = actions::set_prefs(&w.app, |p| {
+                        p.fiyat_onayar.insert(kind, o.onayar);
+                        (p.fiyat_durum, p.fiyat_sure, p.fiyat_para) = (o.durum.clone(), o.sure.clone(), o.fiyat.clone());
+                    });
+                    if let Err(e) = done {
+                        w.app.lock().tell(&e);
+                    }
+                }
+            }
             let wrong = check::problem(&x.rows).is_some();
             let waits = x.edited() && !c.busy;
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
@@ -302,6 +329,10 @@ impl hud::Panel for Lookup {
         }
         search |= self.listings(ui, w, &c, rates, alone, fresh);
         foot(ui, w, &c, fresh);
+        if let Some(id) = super::looked::show(ui, &seen, rates) {
+            w.app.check_recent(id);
+            return;
+        }
 
         let now = ui.input(|i| i.time);
         let typing = ui.ctx().wants_keyboard_input();
