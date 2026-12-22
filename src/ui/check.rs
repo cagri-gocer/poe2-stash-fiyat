@@ -88,16 +88,21 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let s = c.span()?;
     let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
     let unit = if k == 1.0 { "div" } else { "ex" };
+    let about = |v: f64| if v >= 10.0 { whole(v) } else { num(v) };
     let between = |a: String, b: String| if a == b { a } else { format!("{a}–{b}") };
     let (low, high) = (s.low * k, s.high * k);
     let most = if low >= 1.0 || !stackable(c) {
-        tf!("Çoğu {} {unit}", "Most {} {unit}", between(num(low), num(high)))
+        tf!("Çoğu {} {unit}", "Most {} {unit}", between(about(low), about(high)))
     } else {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
         tf!("Çoğunda 1 {unit}'e {} tane", "Most give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
     };
     Some(match c.quick() {
-        Some((v, _)) => tf!("{most} · çabuk satmak için {}", "{most} · quick sale {}", single(c, v, exalted)),
+        Some((v, _)) => {
+            let (d, ex) = (v >= 1.0 || exalted <= 0.0, v * exalted);
+            let ask = if !d && ex >= 10.0 { format!("{} ex", whole(ex)) } else { single(c, v, exalted) };
+            tf!("{most} · çabuk satış {ask}", "{most} · quick sale {ask}")
+        }
         None => most,
     })
 }
@@ -591,7 +596,8 @@ fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
         ui.add_space(2.0);
         ui.vertical_centered(|ui| {
             row(ui, |ui| {
-                ui.add_space((ui.available_width() / 2.0 - 190.0).max(0.0));
+                let wide = if c.note(rates, true).is_some() && fresh { 190.0 } else { 65.0 };
+                ui.add_space((ui.available_width() / 2.0 - wide).max(0.0));
                 note_btn(ui, c, rates, fresh, true);
                 if let (Some(n), true) = (c.note(rates, false), fresh) {
                     tip(copy_btn(ui, t("Pazarlıklı", "Negotiable"), &n.text, false), std::slice::from_ref(&n.text));
@@ -957,12 +963,12 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
     list(ui, |ui| {
         pad(ui, |ui| h2(ui, t("Benzer ilanlar", "Similar listings")));
         let table = if wide {
-            Table::new(ui, &[(W::Pt(96.0), false), (W::Pt(58.0), true), (W::Part(1.0), false), (W::Pt(52.0), true), (W::Pt(64.0), true), (W::Pt(130.0), false)])
+            Table::new(ui, &[(W::Pt(96.0), false), (W::Pt(70.0), true), (W::Part(1.0), false), (W::Pt(52.0), true), (W::Pt(64.0), true), (W::Pt(130.0), false)])
         } else {
             Table::new(ui, &[(W::Pt(88.0), false), (W::Part(1.0), false), (W::Pt(108.0), false)])
         };
         table.head(ui, &if wide {
-            vec![t("Fiyat", "Price"), "Divine", t("Özellikler", "Modifiers"), t("Seviye", "Level"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]
+            vec![t("Fiyat", "Price"), t("Değeri", "Worth"), t("Özellikler", "Modifiers"), t("Seviye", "Level"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]
         } else {
             vec![t("Fiyat", "Price"), t("Özellikler", "Modifiers"), t("Satıcı", "Seller")]
         });
@@ -976,7 +982,7 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
                     }
                 }
                 1 => {
-                    say(ui, opt(l.divine));
+                    say(ui, price(l.divine, &u.d));
                 }
                 2 => traits(ui, l, wide),
                 3 => {
@@ -1032,10 +1038,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn bait_is_no_advice() {
-        assert_eq!(quick_sale(&[0.01, 0.033, 0.036], Some(0.034)), 0.033);
-        assert_eq!(quick_sale(&[0.02, 0.033], Some(0.034)), 0.02);
-        assert_eq!((quick_sale(&[0.5], None), quick_sale(&[0.1], Some(1.0))), (0.5, 0.1));
+    fn says_what_most_ask() {
+        let bakis = |json: serde_json::Value| {
+            let item = crate::item::parse_clipboard("Item Class: Stackable Currency\nRarity: Currency\nRegal Orb\n--------\nStack Size: 1/20\n").unwrap();
+            Check::scene(item, &json)
+        };
+        let l = |v: f64| serde_json::json!({ "amount": 1, "currency": "exalted", "divine": v });
+        let c = bakis(serde_json::json!({ "ilanlar": [l(0.1), l(0.1), l(0.12), l(0.13)], "toplam": 4, "tahmin": 0.11 }));
+        assert!(range(&c, 300.0).unwrap().starts_with("Çoğu 30–"), "{:?}", range(&c, 300.0));
+        // Below one the pieces are counted, never the coin split.
+        let c = bakis(serde_json::json!({ "ilanlar": [l(0.001), l(0.001), l(0.0011), l(0.0012)], "toplam": 4, "tahmin": 0.001 }));
+        let line = range(&c, 300.0).unwrap();
+        assert!(line.starts_with("Çoğunda 1 ex'e ") && !line.contains("0,"), "{line}");
+        assert!(range(&bakis(serde_json::json!({})), 300.0).is_none());
+        assert_eq!((single(&c, 0.001, 300.0).as_str(), apiece_line(0.01, 300.0).as_str()), ("10 tanesi 3 ex", "tanesi 3 ex"));
     }
 
     #[test]

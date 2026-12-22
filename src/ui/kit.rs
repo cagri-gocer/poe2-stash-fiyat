@@ -593,6 +593,10 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
     }
     let mut r = ui.add(edit.font(body(13.5)).margin(Margin::symmetric(7, 4)).horizontal_align(Align::Max).desired_width(width - 14.0));
     ui.visuals_mut().widgets.inactive.bg_stroke = old;
+    if quiet && !(hint.is_empty() && value.is_none()) {
+        // A thin line is all that says it can be changed.
+        ui.painter().hline(r.rect.x_range().shrink(6.0), r.rect.bottom() - 4.0, Stroke::new(1.0_f32, AXIS));
+    }
     let typed = r.changed();
     if r.has_focus() || r.lost_focus() {
         ui.data_mut(|d| d.insert_temp(id, t.clone()));
@@ -1136,17 +1140,15 @@ mod tests {
 
     #[test]
     fn a_coin_is_never_split() {
-        crate::lang::with(crate::lang::Lang::En, || {
-            assert_eq!(each(0.0172, "div"), "58 for 1 div");
-            assert_eq!(each(0.61, "ex"), "5 for 3 ex");
-            assert_eq!((each(0.99, "ex").as_str(), each(4.99, "ex").as_str()), ("1 ex", "4.99 ex"));
-            assert_eq!((rate(1.0, 58.0, "divine").as_str(), rate(6.0, 348.0, "divine").as_str()), ("58 for 1 divine", "58 for 1 divine"));
-            assert_eq!(rate(499.0, 100.0, "exalted"), "4.99 exalted");
-            assert_eq!((part(0.0172).as_str(), part(2.5).as_str()), ("1/58", "2.5"));
-            assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33 for 1".into(), "<1".into()));
-            assert_eq!(total(0.0001, 1, false, 300.0).0, "<0.1");
-            assert_eq!(sums(0.5, 300.0, 30.0), ["150 ex", "15 c"]);
-            assert_eq!(stand_in("/invite {son}"), "/invite {last}");
-        });
+        assert_eq!(each(0.0172, "div"), "58 tanesi 1 div");
+        assert_eq!(each(0.61, "ex"), "5 tanesi 3 ex");
+        assert_eq!((each(0.99, "ex").as_str(), each(4.99, "ex").as_str()), ("1 ex", "4,99 ex"));
+        assert_eq!((rate(1.0, 58.0, "divine").as_str(), rate(6.0, 348.0, "divine").as_str()), ("58 tanesi 1 divine", "58 tanesi 1 divine"));
+        assert_eq!(rate(499.0, 100.0, "exalted"), "4,99 exalted");
+        assert_eq!((part(0.0172).as_str(), part(2.5).as_str()), ("1/58", "2,5"));
+        assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33 tanesi 1".into(), "<1".into()));
+        assert_eq!(total(0.0001, 1, false, 300.0).0, "<0,1");
+        assert_eq!(sums(0.5, 300.0, 30.0), ["150 ex", "15 c"]);
+        assert_eq!(stand_in("/invite {son}"), "/invite {son}");
     }
 }

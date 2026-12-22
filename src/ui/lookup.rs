@@ -370,7 +370,8 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
         };
         let market = c.market.filter(|_| !c.prices.is_empty()).map_or(String::new(), |m| format!("poe.ninja: {}", page::single(c, m.divine, r.exalted)));
         cut(ui, pos2(left, at.top() + 30.0), second, if own.is_empty() { &market } else { &own }, 12.5, INK);
-        if !own.is_empty() {
+        // Not the first letters alone, where the small panel has no room.
+        if !own.is_empty() && third > 90.0 {
             cut(ui, pos2(left, at.top() + 46.0), third, &market, 12.5, INK2);
         }
         warnings(ui, c);
@@ -409,7 +410,10 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
     if i.corrupted {
         line.push("corrupted".into());
     }
-    cut(ui, pos2(end + 16.0, y + 0.5), (left + third - end - 16.0).max(10.0), &line.join(" · "), 12.5, INK2);
+    let room = left + third - end - 16.0;
+    if room > 40.0 {
+        cut(ui, pos2(end + 16.0, y + 0.5), room, &line.join(" · "), 12.5, INK2);
+    }
     warnings(ui, c);
 }
 
@@ -799,8 +803,10 @@ fn numbers(ui: &mut Ui, id: u64, rows: &mut [Row]) -> bool {
     ui.horizontal(|ui| {
         ui.set_height(25.0);
         ui.spacing_mut().item_spacing.x = 6.0;
-        for r in rows.iter_mut() {
-            let Some(label) = own_number(&r.id) else { continue };
+        let mut own: Vec<&mut Row> = rows.iter_mut().filter(|r| own_number(&r.id).is_some()).collect();
+        own.sort_by_key(|r| ["/ilvl", "/quality", "/rune_sockets"].iter().position(|e| r.id.ends_with(e)));
+        for r in own {
+            let label = own_number(&r.id).unwrap_or_default();
             let ink = if r.on { INK } else { INK2 };
             let g = ui.painter().layout_no_wrap(label.into(), body(13.0), Color32::PLACEHOLDER);
             let (at, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 25.0), Sense::click());
@@ -960,7 +966,9 @@ fn short(s: &str) -> String {
         w => w,
     };
     let left: Vec<&str> = s.split_whitespace().filter(|w| !skip(w)).map(players).collect();
-    if left.is_empty() { s.into() } else { left.join(" ") }
+    let out = if left.is_empty() { s.to_string() } else { left.join(" ") };
+    let mut all = out.chars();
+    all.next().map_or(String::new(), |f| f.to_uppercase().to_string() + all.as_str())
 }
 
 /// Where the columns begin; the last one ends at the edge.

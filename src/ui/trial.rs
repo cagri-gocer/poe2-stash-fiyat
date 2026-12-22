@@ -159,14 +159,10 @@ impl Trial {
                 let v = serde_json::from_slice(&std::fs::read(rest).with_context(|| rest.to_string())?)?;
                 self.ui.app.scene(&v);
                 if let Some(c) = &mut self.ui.app.lock().check {
-                    // Listings still to come, and how old the answer is.
+                    // How old the answer is.
                     let v = &v["bakis"];
-                    c.rest = (0..v["kalan"].as_u64().unwrap_or(0)).map(|n| n.to_string()).collect();
                     c.loading = v["yukleniyor"].as_bool().unwrap_or(false);
                     c.seen = c.seen.saturating_sub(v["yas"].as_u64().unwrap_or(0));
-                    if v["aranmadi"].as_bool() == Some(true) {
-                        c.link = None;
-                    }
                 }
                 self.settle();
                 self.ui.go(View::Tree);

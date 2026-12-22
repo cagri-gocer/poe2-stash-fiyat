@@ -559,11 +559,19 @@ pub fn settings(ui: &mut egui::Ui) {
 #[cfg(debug_assertions)]
 pub fn picture(app: &Arc<App>, id: &str, steps: Option<&str>) -> anyhow::Result<Canvas> {
     use anyhow::Context as _;
-    // "name:kucuk" shows the compact form.
-    let (id, small) = id.split_once(':').map_or((id, false), |(id, _)| (id, true));
+    // "name:kucuk" shows the compact form, "name:0.94" the size on a 1080p screen at 125%.
+    let mut parts = id.split(':');
+    let id = parts.next().unwrap_or("");
+    let (mut small, mut zoom) = (false, 1.0);
+    for p in parts {
+        match p.parse() {
+            Ok(z) => zoom = z,
+            Err(_) => small = true,
+        }
+    }
     let mut s = Shown::new(all().into_iter().chain(super::pins::panels()).find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
     let at = Place { small: small || place(&*s.panel).small, ..s.panel.first() };
-    let l = Live { world: World::new(app.clone(), Default::default()), at };
+    let l = Live { world: World::new(app.clone(), Default::default()), at, zoom };
     s.panel.key(&l.world).context("panelde gösterilecek bir şey yok")?;
     s.inside = steps.is_some();
     l.settle(&mut s);
@@ -582,6 +590,7 @@ pub fn picture(app: &Arc<App>, id: &str, steps: Option<&str>) -> anyhow::Result<
 struct Live {
     world: World,
     at: Place,
+    zoom: f32,
 }
 
 #[cfg(debug_assertions)]
@@ -590,7 +599,7 @@ impl Live {
         // Time is made up, so that nothing has to be waited for.
         s.born = s.born.checked_sub(Duration::from_millis(100)).unwrap_or(s.born);
         s.events = events;
-        let head = s.paint(&self.world, &self.at, 1.0);
+        let head = s.paint(&self.world, &self.at, self.zoom);
         anyhow::ensure!(!head.close, "panel kapandı");
         Ok(())
     }

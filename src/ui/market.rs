@@ -435,7 +435,7 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
         // Kept together, so the result cannot be torn from its unit.
         ui.horizontal(|ui| {
             text(ui, "=", 18.0, INK2);
-            ui.label(RichText::new(worth.map_or("–".into(), exact)).font(display(22.0)).color(GOOD));
+            ui.label(RichText::new(worth.map_or("–".into(), |v| if v < 1.0 { part(v) } else { exact(v) })).font(display(22.0)).color(GOOD));
         });
         thing(u, ui, m, 1);
         if link(ui, tr("Ters çevir", "Swap")).clicked() {
