@@ -148,6 +148,7 @@ pub struct Net {
     agent: ureq::Agent,
     search: Policy,
     fetch: Policy,
+    exchange: Policy,
     /// Every request to the trade site together.
     site: Policy,
     /// Where `site` is kept, since closing the program does not make the site forget.
@@ -159,6 +160,7 @@ pub struct Net {
 enum Kind {
     Search,
     Fetch,
+    Exchange,
     Data,
 }
 
@@ -175,6 +177,7 @@ impl Net {
             agent: builder().user_agent(UA).timeout(Duration::from_secs(30)).build(),
             search: Policy::new(5, 10),
             fetch: Policy::new(12, 4),
+            exchange: Policy { rules: [(5, 15), (10, 90), (30, 300)].into_iter().flat_map(|(n, s)| Policy::new(n, s).rules).collect(), blocked_until: None },
             site: Policy::new(BURST.0, BURST.1),
             memory: None,
             recent: VecDeque::new(),
@@ -205,6 +208,7 @@ impl Net {
         let p = match kind {
             Kind::Search => &mut self.search,
             Kind::Fetch => &mut self.fetch,
+            Kind::Exchange => &mut self.exchange,
             Kind::Data => &mut Policy::new(2, 1),
         };
         let res = limited(p, &mut self.site, send);
@@ -263,6 +267,14 @@ impl Net {
     pub fn ask_delay(&self, n: usize) -> Duration {
         let missing = n as f64 - self.stock(Instant::now());
         self.tabs_delay().max(Duration::from_secs_f64((missing / REFILL).max(0.0)))
+    }
+
+    /// Wait before asking the exchange. It has its own limit; whether the site's store counts it too
+    /// is not known, so it is taken to.
+    pub fn exchange_delay(&self) -> Duration {
+        let now = Instant::now();
+        let missing = 1.0 - self.stock(now);
+        self.exchange.delay(now).max(self.site.closed(now)).max(Duration::from_secs_f64((missing / REFILL).max(0.0)))
     }
 
     /// Whether a repeated search may run: it leaves plenty for what the user does meanwhile.
@@ -330,6 +342,19 @@ impl Net {
         let v = self.limited(Kind::Search, || req.send_json(query))?;
         let ids = v["result"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
         Ok((v["id"].as_str().unwrap_or("").into(), ids, v["total"].as_u64().unwrap_or(0)))
+    }
+
+    /// Offers for stackables: the query id, the listings by their id, and how many there are in all.
+    pub fn exchange(&mut self, league: &str, query: &Value) -> Result<(String, serde_json::Map<String, Value>, u64)> {
+        let req = self.agent.post(&format!("{TRADE}/exchange/poe2/{}", encode(league)));
+        let mut v = self.limited(Kind::Exchange, || req.send_json(query))?;
+        let (id, total) = (v["id"].as_str().unwrap_or("").to_string(), v["total"].as_u64().unwrap_or(0));
+        match v["result"].take() {
+            Value::Object(found) => Ok((id, found, total)),
+            // An empty answer may come as a list.
+            Value::Array(a) if a.is_empty() => Ok((id, Default::default(), total)),
+            _ => bail!(t("beklenmeyen takas yanıtı", "unexpected answer from the exchange")),
+        }
     }
 
     /// The query behind the id of a search made on the site.
@@ -433,6 +458,25 @@ mod tests {
         let mut net = Net::new();
         net.site.block(Instant::now(), 60);
         assert!(!net.roomy());
+    }
+
+    #[test]
+    fn the_exchange_has_its_own_limit_and_uses_the_store() {
+        let mut net = Net::new();
+        assert!(net.exchange_delay().is_zero());
+        for _ in 0..4 {
+            net.exchange.hit(Instant::now());
+        }
+        assert!(net.exchange_delay() > Duration::from_secs(13) && net.ask_delay(3).is_zero());
+        // Through the common way every request counts for the whole site as well.
+        let mut net = Net::new();
+        let refused = net.limited(Kind::Exchange, || Err(ureq::get("yok").call().unwrap_err()));
+        assert!(refused.is_err());
+        assert_eq!((net.recent.len(), net.exchange.rules.iter().map(|r| r.hits.len()).collect::<Vec<_>>()), (1, vec![1, 1, 1]));
+        let Some(then) = Instant::now().checked_sub(Duration::from_secs(20)) else { return };
+        net.exchange = Net::new().exchange;
+        net.recent = std::iter::repeat_n(then, 25).collect();
+        assert!(!net.exchange_delay().is_zero());
     }
 
     #[test]
