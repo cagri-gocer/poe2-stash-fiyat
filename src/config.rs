@@ -321,8 +321,23 @@ impl Prefs {
         let saved = std::fs::read(cfg.cache("pencere.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
         match (serde_json::to_value(&first), saved) {
             (Ok(serde_json::Value::Object(mut all)), Some(serde_json::Value::Object(saved))) => {
-                all.extend(saved);
-                serde_json::from_value(all.into()).unwrap_or(first)
+                let read = |all: &serde_json::Map<String, serde_json::Value>| serde_json::from_value::<Prefs>(all.clone().into()).ok();
+                let mut whole = all.clone();
+                whole.extend(saved.clone());
+                if let Some(p) = read(&whole) {
+                    return p;
+                }
+                // One value nobody understands must not cost the player all the others.
+                for (k, v) in saved {
+                    let old = all.insert(k.clone(), v);
+                    if read(&all).is_none() {
+                        match old {
+                            Some(o) => all.insert(k, o),
+                            None => all.remove(&k),
+                        };
+                    }
+                }
+                read(&all).unwrap_or(first)
             }
             _ => first,
         }
@@ -343,6 +358,18 @@ impl Prefs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_bad_setting_does_not_reset_the_rest() {
+        let d = std::env::temp_dir().join(format!("stash-fiyat-ayar-{}", std::process::id()));
+        std::fs::create_dir_all(d.join("cache")).unwrap();
+        let mut cfg: Config = toml::from_str(TEMPLATE).unwrap();
+        cfg.dir = d.clone();
+        std::fs::write(cfg.cache("pencere.json"), r#"{"tus_fiyat":"Ctrl+E","kayit":{"boy":7},"olcek":1.3}"#).unwrap();
+        let p = Prefs::load(&cfg);
+        assert_eq!((p.tus_fiyat.as_str(), p.olcek, p.kayit.once), ("Ctrl+E", 1.3, 20));
+        std::fs::remove_dir_all(d).unwrap();
+    }
 
     #[test]
     fn account_is_written_in_place() {
