@@ -1,12 +1,12 @@
-//! Oyunun üstündeki arama paneli: fiyat tuşuna basınca eşyanın özellikleri, en az/en çok değerleri
-//! ve satıştaki benzerleri trade sitesindeki gibi burada çıkar.
+//! Oyunun üstündeki arama paneli: fiyat tuşuna basınca eşyanın kendisi bir filtre olur. Adına, tabanına,
+//! türüne ya da bir özelliğine basınca aramaya girer veya çıkar; satıştaki benzerleri altında durur.
 
 use super::check::{self as page, choices, cut, grade, old, together, SALE};
 use super::hud::{self, World};
 use super::kit::*;
 use crate::actions;
 use crate::app::App;
-use crate::check::{self, Check, Listing, Options, Preset, Row, Trust};
+use crate::check::{self, Check, Listing, Options, Preset, Row, Sort, Trust};
 use crate::item::Rarity;
 use crate::lang::t;
 use crate::render::Rates;
@@ -22,14 +22,122 @@ pub struct Lookup {
     adding: String,
     /// The listing shown with all its modifiers.
     open: Option<usize>,
+    /// How many listings there were when more were last asked for.
+    more: usize,
 }
 
-/// The search as it is being edited; starts anew when the program's own changes.
+type Search = (Vec<Row>, Options);
+
+/// The search as it is being edited.
 struct Draft {
     id: u64,
-    from: (Vec<Row>, Options),
+    /// What the listings shown were searched with.
+    from: Search,
     rows: Vec<Row>,
     options: Options,
+    /// As last seen, and when that last changed: a search starts by itself only after a pause.
+    seen: Search,
+    touched: f64,
+    /// The search before it was loosened at a press, and what it was loosened to.
+    undo: Option<(Search, Search)>,
+}
+
+/// Pause after the last change before the search starts by itself, in seconds.
+const PAUSE: f64 = 0.8;
+/// Height of the listings: the same whether they are loading, missing or many.
+const LISTINGS: f32 = 290.0;
+/// Width of a box for a number.
+const BOX: f32 = 56.0;
+
+impl Draft {
+    fn new(c: &Check) -> Draft {
+        Draft::of(c.id, (c.rows.clone(), c.options.clone()))
+    }
+
+    fn of(id: u64, now: Search) -> Draft {
+        Draft { id, rows: now.0.clone(), options: now.1.clone(), seen: now.clone(), from: now, touched: f64::NEG_INFINITY, undo: None }
+    }
+
+    fn is(&self, s: &Search) -> bool {
+        s.0 == self.rows && s.1 == self.options
+    }
+
+    fn edited(&self) -> bool {
+        !self.is(&self.from)
+    }
+
+    /// Takes over what the program changed itself, keeping what the player edited meanwhile.
+    fn follow(&mut self, now: Search) {
+        if self.edited() {
+            self.from = now;
+        } else {
+            *self = Draft { undo: self.undo.take(), ..Draft::of(self.id, now) };
+        }
+    }
+
+    /// Notes changes. `typing`: a number may be half written, which counts as one.
+    fn watch(&mut self, now: f64, typing: bool) {
+        let change = !self.is(&self.seen);
+        if change {
+            self.seen = (self.rows.clone(), self.options.clone());
+            if self.undo.as_ref().is_some_and(|(_, to)| !self.is(to)) {
+                self.undo = None;
+            }
+        }
+        if change || typing {
+            self.touched = now;
+        }
+    }
+
+    /// Seconds until the search may start by itself; `None` when there is nothing new to look for.
+    fn due(&self, now: f64) -> Option<f64> {
+        self.edited().then(|| (self.touched + PAUSE - now).max(0.0))
+    }
+
+    /// Marks the search as sent, so that one change is never searched twice.
+    fn sent(&mut self) -> Search {
+        self.from = (self.rows.clone(), self.options.clone());
+        self.from.clone()
+    }
+
+    /// Changes the search in a way that can be taken back.
+    fn loosen(&mut self, how: impl FnOnce(&mut Vec<Row>, &mut Options)) {
+        let before = self.undo.take().map_or_else(|| (self.rows.clone(), self.options.clone()), |u| u.0);
+        how(&mut self.rows, &mut self.options);
+        self.undo = Some((before, (self.rows.clone(), self.options.clone())));
+    }
+
+    fn take_back(&mut self) {
+        if let Some((before, _)) = self.undo.take() {
+            (self.rows, self.options) = before;
+        }
+    }
+}
+
+/// How many modifiers a listing would need if it could have one fewer.
+fn fewer(rows: &[Row], o: &Options) -> Option<usize> {
+    let chosen = modifiers(rows);
+    let now = o.en_az.unwrap_or(chosen).min(chosen);
+    (now > 1).then(|| now - 1)
+}
+
+fn modifiers(rows: &[Row]) -> usize {
+    rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count()
+}
+
+/// Whether a line's least value can go down any further.
+fn lowers(r: &Row) -> bool {
+    r.on && !r.id.ends_with("/ilvl") && r.min.is_some_and(|m| lower(m) < m)
+}
+
+/// A tenth less; a single level or socket stays, as less would ask for nothing.
+fn lower(v: f64) -> f64 {
+    let less = v - v.abs() * 0.1;
+    match v.fract() == 0.0 {
+        true if v == 1.0 => v,
+        true => less.floor(),
+        false => (less * 100.0).round() / 100.0,
+    }
 }
 
 /// Whether the price key opens this panel rather than the small card.
@@ -38,6 +146,27 @@ pub fn wanted() -> bool {
 }
 
 const CORRUPT: [(&str, &str, &str); 3] = [("", "Corrupted: fark etmez", "Corrupted: any"), ("hayir", "Corrupted değil", "Not corrupted"), ("evet", "Yalnız corrupted", "Only corrupted")];
+const RARITY: [(&str, &str, &str); 5] = [("", "Rarity: hepsi", "Any rarity"), ("normal", "Normal", "Normal"), ("magic", "Magic", "Magic"), ("rare", "Rare", "Rare"), ("nonunique", "Unique hariç", "Any non-unique")];
+const UNIQUE: [(&str, &str, &str); 2] = [("", "Rarity: hepsi", "Any rarity"), ("unique", "Unique", "Unique")];
+const LISTED: [(&str, &str, &str); 10] = [
+    ("", "Ne zaman olursa", "Listed any time"),
+    ("1hour", "Son 1 saat", "Last hour"),
+    ("3hours", "Son 3 saat", "Last 3 hours"),
+    ("12hours", "Son 12 saat", "Last 12 hours"),
+    ("1day", "Son 1 gün", "Last day"),
+    ("3days", "Son 3 gün", "Last 3 days"),
+    ("1week", "Son 1 hafta", "Last week"),
+    ("2weeks", "Son 2 hafta", "Last 2 weeks"),
+    ("1month", "Son 1 ay", "Last month"),
+    ("2months", "Son 2 ay", "Last 2 months"),
+];
+const MONEY: [(&str, &str, &str); 5] = [
+    ("", "Her para birimi", "Any currency"),
+    ("exalted_divine", "Exalted ya da divine", "Exalted or divine"),
+    ("exalted", "Yalnız exalted", "Only exalted"),
+    ("divine", "Yalnız divine", "Only divine"),
+    ("chaos", "Yalnız chaos", "Only chaos"),
+];
 
 /// The easiest unit to read a value in.
 fn cost(divine: Option<f64>, r: Rates) -> String {
@@ -82,59 +211,243 @@ impl hud::Panel for Lookup {
         };
         ui.spacing_mut().item_spacing.y = 6.0;
         let Some(c) = c else {
-            if let Some((name, r)) = waiting {
-                text(ui, name, 17.0, rarity(r));
-            }
+            let (name, r) = waiting.unwrap_or((t("Eşyaya bakılıyor", "Looking at the item").into(), Rarity::Other));
+            let at = band(ui, r, 44.0);
+            cut(ui, at.min + vec2(14.0, 9.0), at.width() - 28.0, &name, 19.0, rarity(r));
             muted(ui, doing.unwrap_or(t("Eşyaya bakılıyor…", "Looking at the item…").into()));
             return;
         };
-        let from = (c.rows.clone(), c.options.clone());
-        if self.draft.as_ref().is_none_or(|x| x.id != c.id || x.from != from) {
-            if self.draft.as_ref().is_none_or(|x| x.id != c.id) {
-                self.adding.clear();
-            }
-            self.open = None;
-            self.draft = Some(Draft { id: c.id, rows: c.rows.clone(), options: c.options.clone(), from });
+        if self.draft.as_ref().is_none_or(|x| x.id != c.id) {
+            self.adding.clear();
+            (self.open, self.more, self.draft) = (None, 0, Some(Draft::new(&c)));
         }
-        head(ui, &c, rates);
+        let Some(x) = &mut self.draft else { return };
+        if x.from.0 != c.rows || x.from.1 != c.options {
+            x.follow((c.rows.clone(), c.options.clone()));
+            self.open = None;
+        }
+        head(ui, &c, &mut x.options, rates);
         if small {
             state(ui, &c, doing);
             return;
         }
-        let mut search = presets(ui, w, &c);
+        let mut search = presets(ui, w, &c, x);
         search |= self.filters(ui, w, &c);
-        search |= self.options(ui, &c);
-        if search && !c.busy {
-            if let Some(x) = &self.draft {
-                w.app.check_again(x.rows.clone(), x.options.clone());
-            }
+        let alone = w.app.may_search_alone();
+        let (go, sure) = self.options(ui, &c, alone);
+        search |= go;
+        if let Some(x) = &mut self.draft {
+            ui.horizontal(|ui| {
+                ui.set_height(18.0);
+                state(ui, &c, doing);
+                if x.undo.is_some() && link(ui, t("Gevşetmeyi geri al", "Undo loosening")).clicked() {
+                    x.take_back();
+                    search = true;
+                }
+            });
+            search |= columns_head(ui, &c, x);
         }
-        state(ui, &c, doing);
-        self.listings(ui, w, &c, rates);
+        search |= self.listings(ui, w, &c, rates, alone);
         foot(ui, w, &c);
+
+        let now = ui.input(|i| i.time);
+        let typing = ui.ctx().wants_keyboard_input();
+        let Some(x) = &mut self.draft else { return };
+        x.watch(now, typing);
+        if c.busy {
+            return;
+        }
+        let wait = x.due(now);
+        if sure || wait.is_some() && (search || alone && !typing && wait == Some(0.0)) {
+            (self.more, self.open) = (0, None);
+            let (rows, options) = x.sent();
+            w.app.check_again(rows, options);
+        } else if let (Some(s), true, false) = (wait, alone, typing) {
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(s + 0.02));
+        }
     }
 }
 
-/// Name, base and the price with how far to trust it.
-fn head(ui: &mut Ui, c: &Check, r: Rates) {
-    let i = &c.item;
-    let title = i.label();
-    let mut line: Vec<String> = vec![];
-    if i.base != title {
-        line.push(i.base.clone());
+// ---- the item, which is the first filter ----
+
+/// The strip an item's name stands on in the game: its colour in the middle, fading outwards, between two lines.
+fn band(ui: &mut Ui, r: Rarity, height: f32) -> Rect {
+    let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let ink = rarity(r);
+    let mut m = Mesh::default();
+    for (n, a) in [0.05, 0.17, 0.05].into_iter().enumerate() {
+        let x = at.left() + at.width() * n as f32 / 2.0;
+        m.colored_vertex(pos2(x, at.top()), fade(ink, a * 1.3));
+        m.colored_vertex(pos2(x, at.bottom()), fade(ink, a * 0.5));
     }
+    for v in [0, 2] {
+        m.add_triangle(v, v + 1, v + 2);
+        m.add_triangle(v + 1, v + 3, v + 2);
+    }
+    let p = ui.painter();
+    p.rect_filled(at, 0.0, DEEP);
+    p.add(m);
+    for y in [at.top(), at.bottom()] {
+        p.hline(at.x_range(), y, Stroke::new(1.0_f32, fade(ink, 0.55)));
+    }
+    at
+}
+
+/// The sign before everything that can be in the search: a cut stone, set when it is.
+fn gem(p: &Painter, c: Pos2, r: f32, ink: Color32, on: bool) {
+    let points = vec![c - vec2(0.0, r), c + vec2(r, 0.0), c + vec2(0.0, r), c - vec2(r, 0.0)];
+    p.add(epaint::PathShape::convex_polygon(points, if on { ink } else { TILE }, Stroke::new(1.2_f32, if on { ink } else { EDGE })));
+}
+
+/// A part of the item's name that can be put into the search or taken out.
+struct Part<'a> {
+    label: &'a str,
+    on: bool,
+    font: FontId,
+    ink: Color32,
+    tip: &'a str,
+}
+
+/// Draws it at `at`; returns its answer and where it ends.
+fn part(ui: &mut Ui, at: Pos2, room: f32, p: Part) -> (Response, f32) {
+    let mut job = text::LayoutJob::simple_singleline(p.label.into(), p.font, Color32::PLACEHOLDER);
+    job.wrap = text::TextWrapping::truncate_at_width((room - 18.0).max(20.0));
+    let g = ui.painter().layout_job(job);
+    let r = Rect::from_min_size(at, g.size() + vec2(18.0, 0.0));
+    let resp = ui.interact(r.expand2(vec2(3.0, 0.0)), ui.id().with(("parca", p.label)), Sense::click());
+    name(ui, &resp, p.label);
+    let ink = if p.on { p.ink } else if resp.hovered() { INK } else { INK2 };
+    let q = ui.painter();
+    gem(q, pos2(r.left() + 6.0, r.center().y + 1.0), 4.5, if p.on { MOLTEN } else { ink }, p.on);
+    if resp.hovered() {
+        q.hline(r.left() + 18.0..=r.right(), r.bottom(), Stroke::new(1.0_f32, fade(ink, 0.7)));
+    }
+    q.galley(pos2(r.left() + 18.0, r.top()), g, ink);
+    focus_ring(ui, &resp, r, 2.0);
+    (hand(resp).on_hover_text(p.tip), r.right())
+}
+
+/// Name, base and kind, each a filter of its own, and the price with how far to trust it.
+fn head(ui: &mut Ui, c: &Check, o: &mut Options, r: Rates) {
+    let i = &c.item;
+    let unique = i.rarity == Rarity::Unique && !i.name.is_empty();
+    let named = !i.name.is_empty() && i.name != i.base;
+    let kind = check::kind_of(i).category;
+    let at = band(ui, i.rarity, if kind.is_none() { 50.0 } else if named { 80.0 } else { 58.0 });
+    let right = worth(ui, c, at, r);
+    let (left, room) = (at.left() + 12.0, right - at.left() - 24.0);
+    let mut y = at.top() + 7.0;
+    let ink = rarity(i.rarity);
+    let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
+    let Some(kind) = kind else {
+        // Nothing but the thing itself can be meant.
+        cut(ui, pos2(left, at.top() + if named { 5.0 } else { 12.0 }), room, i.label(), 20.0, ink);
+        if named {
+            cut(ui, pos2(left, at.top() + 29.0), room, &i.base, 13.0, INK2);
+        }
+        warnings(ui, c);
+        return;
+    };
+    if unique {
+        let p = Part { label: &i.name, on: o.isim, font: display(20.0), ink, tip: tip(o.isim) };
+        if part(ui, pos2(left, y), room, p).0.clicked() {
+            press_name(o);
+        }
+        y += 27.0;
+    } else if named {
+        // A rare's name is made up at random, so there is nothing to search by.
+        cut(ui, pos2(left, y), room, &i.name, 20.0, ink);
+        let spot = Rect::from_min_size(pos2(left, y), vec2(room, 24.0));
+        ui.interact(spot, ui.id().with("ad"), Sense::hover()).on_hover_text(t("Rare isimleri rastgeledir, aranmaz", "Rare names are random and cannot be searched"));
+        y += 27.0;
+    }
+    let (font, shade) = if named { (body(15.0), if unique { ink } else { INK }) } else { (display(20.0), ink) };
+    let p = Part { label: &i.base, on: o.taban, font, ink: shade, tip: tip(o.taban) };
+    if part(ui, pos2(left, y), room, p).0.clicked() {
+        press_base(o, unique);
+    }
+    y += if named { 21.0 } else { 28.0 };
+    let all = tf!("Herhangi bir {}", "Any {}", kind_name(kind));
+    let on = any_base(o, unique);
+    let p = Part { label: &all, on, font: body(13.5), ink: INK, tip: if on { t("Bütün tabanlarda arıyor", "Searching every base") } else { t("Tabana bakmadan bu türün hepsinde ara", "Search all of this kind whatever the base") } };
+    let (resp, end) = part(ui, pos2(left, y), room, p);
+    if resp.clicked() {
+        press_kind(o, unique);
+    }
+    let mut line = vec![];
     if i.item_level > 0 {
         line.push(tf!("seviye {}", "item level {}", i.item_level));
     }
     if i.corrupted {
         line.push("corrupted".into());
     }
-    let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+    cut(ui, pos2(end + 16.0, y + 0.5), (right - end - 28.0).max(20.0), &line.join(" · "), 12.5, INK2);
+    warnings(ui, c);
+}
+
+fn warnings(ui: &mut Ui, c: &Check) {
+    for m in &c.warnings {
+        text(ui, tf!("İstemediğin mod: {m}", "Unwanted modifier: {m}"), 13.5, BAD);
+    }
+}
+
+fn press_name(o: &mut Options) {
+    o.isim = !o.isim;
+    // A unique's name says its base as well.
+    o.taban |= o.isim;
+}
+
+/// Only a unique is searched by name; for others that choice means nothing and is left as it was.
+fn press_base(o: &mut Options, unique: bool) {
+    o.taban = !o.taban;
+    if unique {
+        o.isim &= o.taban;
+    }
+}
+
+fn any_base(o: &Options, unique: bool) -> bool {
+    !o.taban && !(unique && o.isim)
+}
+
+fn press_kind(o: &mut Options, unique: bool) {
+    o.taban = any_base(o, unique);
+    if unique {
+        o.isim = false;
+    }
+}
+
+/// The kind as the trade site calls it.
+fn kind_name(category: &str) -> String {
+    let last = category.rsplit('.').next().unwrap_or(category);
+    match last {
+        "twosword" => "Two-Handed Sword",
+        "onesword" => "One-Handed Sword",
+        "twoaxe" => "Two-Handed Axe",
+        "oneaxe" => "One-Handed Axe",
+        "twomace" => "Two-Handed Mace",
+        "onemace" => "One-Handed Mace",
+        "warstaff" => "Quarterstaff",
+        "chest" => "Body Armour",
+        "towershield" => "Tower Shield",
+        "crestshield" => "Crest Shield",
+        "soulcore" => "Soul Core",
+        "activegem" => "Skill Gem",
+        "supportgem" => "Support Gem",
+        "metagem" => "Meta Gem",
+        _ => {
+            let mut all = last.chars();
+            return all.next().map_or(String::new(), |f| f.to_ascii_uppercase().to_string() + all.as_str());
+        }
+    }
+    .into()
+}
+
+/// The price at the right of the band; returns where it begins.
+fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates) -> f32 {
     let p = ui.painter();
-    let worth = c.best().map(|b| b.divine * i.stack.max(1) as f64);
-    let big = p.layout_no_wrap(if c.busy && worth.is_none() { "…".into() } else { cost(worth, r) }, display(24.0), MOLTEN);
-    let left = big.size().x;
-    p.galley(pos2(at.right() - left, at.top() - 2.0), big, MOLTEN);
+    let worth = c.best().map(|b| b.divine * c.item.stack.max(1) as f64);
+    let big = p.layout_no_wrap(if c.busy && worth.is_none() { "…".into() } else { cost(worth, r) }, display(26.0), MOLTEN);
+    let edge = at.right() - 14.0;
     let known: Vec<f64> = c.listings.iter().take(10).filter_map(|l| l.divine).collect();
     let (word, ink) = match check::span(known, c.loosened).map(|s| s.trust) {
         Some(Trust::High) => (t("güvenilir", "reliable"), GOOD),
@@ -146,17 +459,19 @@ fn head(ui: &mut Ui, c: &Check, r: Rates) {
     let other = worth.filter(|_| r.exalted > 0.0).map_or(String::new(), |v| {
         if v >= 1.0 { format!("{} ex · {} c", num(v * r.exalted), num(v * r.chaos)) } else { format!("{} div · {} c", num(v), num(v * r.chaos)) }
     });
-    let a = p.text(pos2(at.right(), at.top() + 28.0), Align2::RIGHT_TOP, word, body(13.0), ink);
-    let b = p.text(pos2(a.left() - if word.is_empty() { 0.0 } else { 8.0 }, at.top() + 28.0), Align2::RIGHT_TOP, other, body(13.0), INK);
-    let room = at.width() - left.max(at.right() - b.left()) - 14.0;
-    cut(ui, at.min, room, title, 18.0, rarity(i.rarity));
-    cut(ui, at.min + vec2(0.0, 26.0), room, &line.join(" · "), 13.0, INK2);
-    for m in &c.warnings {
-        text(ui, tf!("İstemediğin mod: {m}", "Unwanted modifier: {m}"), 13.5, BAD);
-    }
+    let tall = at.height() > 60.0;
+    let top = at.top() + if tall { 6.0 } else { 1.0 };
+    let left = edge - big.size().x;
+    p.galley(pos2(left, top), big, MOLTEN);
+    let a = p.text(pos2(edge, top + 30.0), Align2::RIGHT_TOP, &other, body(12.5), INK);
+    // The short band has one line for both.
+    let gap = if other.is_empty() { 0.0 } else { 8.0 };
+    let spot = if tall { pos2(edge, top + 47.0) } else { pos2(a.left() - gap, top + 30.0) };
+    let b = p.text(spot, Align2::RIGHT_TOP, word, body(12.5), ink);
+    left.min(a.left()).min(b.left())
 }
 
-fn presets(ui: &mut Ui, w: &World, c: &Check) -> bool {
+fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
     if c.first.is_empty() && !c.item.priced_by_mods() {
         return false;
     }
@@ -167,22 +482,26 @@ fn presets(ui: &mut Ui, w: &World, c: &Check) -> bool {
             if p == Preset::Taban && check::kind_of(&c.item).category.is_none() {
                 continue;
             }
-            if pill(ui, p.name(), p == c.options.onayar).on_hover_text(p.about()).clicked() {
+            if pill(ui, p.name(), p == x.options.onayar).on_hover_text(p.about()).clicked() {
                 chosen = Some(p);
             }
         }
     });
-    if let Some(p) = chosen.filter(|_| !c.busy) {
-        let share = w.app.lock().prefs.fiyat_pay;
-        let (rows, options) = check::apply(&c.item, &c.first, p, share);
-        w.app.check_again(rows, options);
-    }
-    false
+    let Some(p) = chosen else { return false };
+    let share = w.app.lock().prefs.fiyat_pay;
+    let (rows, options) = check::apply(&c.item, &c.first, p, share);
+    // How things are sold has nothing to do with the item.
+    let old = std::mem::replace(&mut x.options, options);
+    (x.rows, x.options.durum, x.options.fiyat, x.options.sure, x.options.sira) = (rows, old.durum, old.fiyat, old.sure, old.sira);
+    true
 }
 
+// ---- the lines ----
+
 /// A bound that is typed or turned with the wheel. `true`: Enter was pressed.
-fn bound(ui: &mut Ui, id: impl std::hash::Hash, v: &mut Option<f64>, base: Option<f64>, on: &mut bool) -> bool {
-    let f = number(ui, id, v, 58.0);
+fn bound(ui: &mut Ui, id: impl std::hash::Hash, v: &mut Option<f64>, base: Option<f64>, on: &mut bool, hint: &str, called: &str) -> bool {
+    let f = number_as(ui, id, v, BOX, hint, !*on);
+    name(ui, &f, called);
     if f.changed() {
         *on = true;
     }
@@ -215,15 +534,19 @@ impl Lookup {
         let mut search = false;
         let mut drop = None;
         if !x.rows.is_empty() {
-            let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), Sense::hover());
-            for (from, label) in [(104.0, t("en az", "min")), (40.0, t("en çok", "max"))] {
-                ui.painter().text(pos2(at.right() - from - 3.0, at.center().y), Align2::CENTER_CENTER, label, body(SMALL), INK2);
-            }
-            let tall = ui.ctx().content_rect().height() * 0.32;
-            ScrollArea::vertical().id_salt("satirlar").max_height(tall).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
+            let before = x.undo.as_ref().map(|u| &u.0 .0);
+            ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(if self.adding.trim().len() < 2 { 286.0 } else { 160.0 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let mut group = None;
                 for (n, r) in x.rows.iter_mut().enumerate() {
-                    search |= line(ui, (c.id, n), r, &mut drop, n);
+                    // The item's own numbers stand apart from its modifiers.
+                    let own = r.id.starts_with("alan:");
+                    if group.replace(own).is_some_and(|g| g != own) {
+                        let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 7.0), Sense::hover());
+                        ui.painter().hline(at.x_range(), at.center().y, Stroke::new(1.0_f32, AXIS));
+                    }
+                    let was = before.and_then(|b| b.iter().find(|b| b.id == r.id)).and_then(|b| b.min).filter(|m| r.min != Some(*m));
+                    search |= line(ui, (c.id, n), r, was, &mut drop, n);
                 }
             });
         }
@@ -269,149 +592,373 @@ impl Lookup {
         search
     }
 
-    fn options(&mut self, ui: &mut Ui, c: &Check) -> bool {
-        let Some(x) = &mut self.draft else { return false };
-        let mut search = false;
-        row(ui, |ui| {
+    /// What is asked of the listing rather than the item. Returns whether to search, and whether even if nothing changed.
+    fn options(&mut self, ui: &mut Ui, c: &Check, alone: bool) -> (bool, bool) {
+        let Some(x) = &mut self.draft else { return (false, false) };
+        let (mut search, mut sure) = (false, false);
+        let gear = check::kind_of(&c.item).category.is_some();
+        let edited = x.edited();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let o = &mut x.options;
-            combo(ui, ("satış", c.id), &choices(&SALE), &mut o.durum);
-            combo(ui, ("corrupted", c.id), &choices(&CORRUPT), &mut o.corrupted);
-            if c.item.rarity != Rarity::Unique && check::kind_of(&c.item).category.is_some() {
-                check(ui, &mut o.taban, &tf!("Yalnız {}", "Only {}", c.item.base)).on_hover_text(t("Kapatırsan aynı türdeki bütün tabanlarda arar", "Switched off it searches every base of this kind"));
+            together(ui, "k-satış", |ui| _ = combo(ui, ("satış", c.id), &choices(&SALE), &mut o.durum));
+            together(ui, "k-süre", |ui| _ = combo(ui, ("süre", c.id), &choices(&LISTED), &mut o.sure));
+            together(ui, "k-para", |ui| _ = combo(ui, ("para", c.id), &choices(&MONEY), &mut o.fiyat));
+            if gear {
+                let list = if c.item.rarity == Rarity::Unique { choices(&UNIQUE) } else { choices(&RARITY) };
+                together(ui, "k-rarity", |ui| _ = combo(ui, ("rarity", c.id), &list, &mut o.rarity));
             }
-            let chosen = x.rows.iter().filter(|r| r.on && !r.id.starts_with("alan:")).count();
-            if chosen > 1 {
+            together(ui, "k-corrupted", |ui| _ = combo(ui, ("corrupted", c.id), &choices(&CORRUPT), &mut o.corrupted));
+            let chosen = modifiers(&x.rows);
+            // Always there, so that nothing moves as lines are switched on and off.
+            if x.rows.iter().any(|r| !r.id.starts_with("alan:")) {
                 together(ui, "en az", |ui| {
-                    say(ui, t("En az", "At least"));
+                    muted(ui, t("En az", "At least"));
                     let (mut v, mut on) = (Some(o.en_az.unwrap_or(chosen).min(chosen) as f64), false);
-                    search |= bound(ui, ("en az", c.id), &mut v, None, &mut on);
+                    search |= bound(ui, ("en az", c.id), &mut v, None, &mut on, "", t("En az kaç mod", "At least how many mods"));
                     if on {
                         o.en_az = v.filter(|v| *v >= 1.0).map(|v| (v as usize).min(chosen));
                     }
-                    say(ui, t("mod tutsun", "match"));
+                    muted(ui, tf!("/ {chosen} mod", "of {chosen} mods"));
                 });
             }
             together(ui, "ara", |ui| {
-                let label = if c.listings.is_empty() && c.link.is_none() { t("İlanları getir", "Show listings") } else { t("Ara", "Search") };
-                search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, label)).inner.clicked();
+                // Golden only when it is needed: nothing searched yet, or a change that waits for the player.
+                let first = c.link.is_none();
+                let label = if first && c.listings.is_empty() { t("İlanları getir", "Show listings") } else if edited { t("Ara", "Search") } else { t("Yenile", "Refresh") };
+                let lit = first || edited && (!alone || ui.ctx().wants_keyboard_input());
+                let r = ui.add_enabled_ui(!c.busy, |ui| if lit { main_btn(ui, label) } else { btn(ui, label) }).inner;
+                sure = r.clicked();
             });
         });
-        search
+        (search, sure)
     }
 
-    fn listings(&mut self, ui: &mut Ui, w: &World, c: &Check, r: Rates) {
-        let tall = ui.ctx().content_rect().height() * 0.34;
-        // Room for the lists of choices above, which open downwards.
-        ui.scope(|ui| {
-            ui.set_min_height(150.0);
-            ScrollArea::vertical().id_salt(("ilanlar", c.id)).max_height(tall).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing.y = 2.0;
-                for (n, l) in c.listings.iter().enumerate() {
-                    if listing(ui, n, l, r, self.open == Some(n)) {
-                        self.open = if self.open == Some(n) { None } else { Some(n) };
-                    }
-                    if self.open == Some(n) {
-                        details(ui, w, c, l);
-                    }
+    /// Always as tall, whatever there is to show. `true`: the search was loosened.
+    fn listings(&mut self, ui: &mut Ui, w: &World, c: &Check, r: Rates, alone: bool) -> bool {
+        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), LISTINGS), Sense::hover());
+        let ui = &mut ui.new_child(UiBuilder::new().max_rect(all).layout(Layout::top_down(Align::Min)));
+        ui.set_clip_rect(all.intersect(ui.clip_rect()));
+        ui.painter().rect_filled(all, 2.0, fade(DEEP, 0.7));
+        if c.listings.is_empty() {
+            return self.draft.as_mut().is_some_and(|x| nothing(ui, c, x, all));
+        }
+        let picked = picked(&c.rows);
+        let cols = Columns::new(all.left(), all.width(), picked.len());
+        let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 1.0;
+            if c.busy && self.more == 0 {
+                // Still readable, but not the answer to what is chosen now.
+                ui.set_opacity(0.45);
+            }
+            for (n, l) in c.listings.iter().enumerate() {
+                if listing(ui, n, l, r, self.open == Some(n), &cols, &picked) {
+                    self.open = if self.open == Some(n) { None } else { Some(n) };
+                }
+                if self.open == Some(n) {
+                    details(ui, w, c, l);
+                }
+            }
+            if c.rest.is_empty() {
+                return false;
+            }
+            let label = if self.more == c.listings.len() && c.busy { t("Devamı geliyor…", "Loading more…").to_string() } else { tf!("Devamını getir ({} ilan daha)", "Load more ({} to go)", c.rest.len()) };
+            let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+            name(ui, &resp, "devamı");
+            ui.painter().text(at.center(), Align2::CENTER_CENTER, label, body(13.0), if resp.hovered() { MOLTEN } else { INK2 });
+            hand(resp).clicked()
+        });
+        // Reaching the end asks once by itself; should that fail, pressing the line asks again.
+        let end = out.state.offset.y > 0.0 && out.state.offset.y + out.inner_rect.height() > out.content_size.y - 40.0;
+        let wants = out.inner || end && alone && self.more != c.listings.len();
+        if wants && !c.busy && !c.rest.is_empty() && w.app.check_more() {
+            self.more = c.listings.len();
+        }
+        false
+    }
+}
+
+/// The place of the listings while there are none: loading, a problem or no such thing for sale.
+/// `true`: the search was loosened.
+fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
+    let p = ui.painter();
+    if c.busy {
+        for n in 0..10 {
+            let y = all.top() + 26.0 * n as f32 + 7.0;
+            for (from, to) in [(0.015, 0.13), (0.2, 0.27), (0.4, 0.52), (0.62, 0.83)] {
+                let r = Rect::from_min_max(pos2(all.left() + all.width() * from, y), pos2(all.left() + all.width() * to, y + 11.0));
+                p.rect_filled(r, 3.0, fade(RAISED, 0.9 - 0.08 * n as f32));
+            }
+        }
+        return false;
+    }
+    let mut none = false;
+    let (big, small, ink) = if c.error.is_some() {
+        (t("İlanlar alınamadı", "The listings could not be loaded"), t("Biraz sonra yeniden dene.", "Try again in a moment."), BAD)
+    } else if c.link.is_none() {
+        (t("Fiyat poe.ninja'dan", "Price from poe.ninja"), t("Tek tek ilanları görmek için \"İlanları getir\"e bas.", "Press \"Show listings\" to see single offers."), INK)
+    } else if c.rows.is_empty() {
+        (t("Trade sitesinde ilanı yok", "No listings on the trade site"), t("Bunlar daha çok oyundaki Currency Exchange'de satılır.", "These mostly sell on the in-game Currency Exchange."), INK)
+    } else {
+        none = true;
+        (t("Benzeri satışta yok", "Nothing similar for sale"), t("Bir satırı kapat ya da aramayı gevşet.", "Switch off a line, or loosen the search."), INK)
+    };
+    let y = all.center().y - 38.0;
+    p.text(pos2(all.center().x, y), Align2::CENTER_CENTER, big, display(18.0), ink);
+    let g = p.layout(small.into(), body(13.0), INK2, all.width() - 80.0);
+    p.galley(pos2(all.center().x - g.size().x / 2.0, y + 18.0), g, INK2);
+    let (values, count) = (x.rows.iter().any(lowers), fewer(&x.rows, &x.options));
+    if !none || !values && count.is_none() {
+        return false;
+    }
+    let mut pressed = false;
+    let spot = Rect::from_min_max(pos2(all.left() + 40.0, y + 48.0), pos2(all.right() - 40.0, y + 82.0));
+    ui.scope_builder(UiBuilder::new().max_rect(spot), |ui| {
+        ui.columns(2, |cols| {
+            cols[0].with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled_ui(values, |ui| btn(ui, t("Değerleri %10 düşür", "Lower values by 10%"))).inner.clicked() {
+                    x.loosen(|rows, _| rows.iter_mut().filter(|r| lowers(r)).for_each(|r| r.min = r.min.map(lower)));
+                    pressed = true;
+                }
+            });
+            cols[1].with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let label = count.map_or(t("Bir mod eksik olsun", "One modifier fewer").into(), |n| tf!("En az {n} mod yeter", "{n} modifiers are enough"));
+                if ui.add_enabled_ui(count.is_some(), |ui| btn(ui, &label)).inner.clicked() {
+                    x.loosen(|_, o| o.en_az = count);
+                    pressed = true;
                 }
             });
         });
-    }
+    });
+    pressed
 }
 
 /// Kind of a line the player added; only these can be removed again.
 const ADDED: &str = "eklenen";
 
-fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, drop: &mut Option<usize>, n: usize) -> bool {
-    let mut enter = false;
+/// One line of the search: pressing it anywhere but in its numbers puts it in or takes it out.
+/// `was`: its least value before the search was loosened.
+fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
     let bounded = r.value.is_some() || r.kind == ADDED && r.text.contains('#');
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let room = ui.available_width() - if bounded { 142.0 } else { 14.0 } - if r.kind == ADDED { 22.0 } else { 0.0 };
-        ui.allocate_ui_with_layout(vec2(room, 26.0), Layout::left_to_right(Align::Center), |ui| {
-            ui.set_width(room);
-            check(ui, &mut r.on, "");
-            if let Some(tier) = &r.tier {
-                text(ui, tier, SMALL, grade(tier));
-            }
-            let kind = match r.kind.as_str() {
-                "explicit" | "ozellik" | ADDED => String::new(),
-                "toplam" => t("toplam", "total").into(),
-                k => k.to_string(),
-            };
-            let ink = if r.on { INK } else { INK2 };
-            let left = ui.available_width() - if kind.is_empty() { 0.0 } else { 62.0 };
-            let (at, resp) = ui.allocate_exact_size(vec2(left, 22.0), Sense::click());
-            name(ui, &resp, &r.text);
-            cut(ui, at.min + vec2(0.0, 2.0), left, &r.text, BODY, ink);
-            if !kind.is_empty() {
-                muted(ui, kind);
-            }
-            if hand(resp).on_hover_text(&r.text).clicked() {
-                r.on = !r.on;
-            }
-        });
-        if bounded {
-            let base = r.value;
-            enter |= bound(ui, ("az", id), &mut r.min, base, &mut r.on);
-            enter |= bound(ui, ("cok", id), &mut r.max, base, &mut r.on);
-        }
-        if r.kind == ADDED && link(ui, "×").clicked() {
+    let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width() - 10.0, 25.0), Sense::click());
+    name(ui, &resp, &r.text);
+    if !ui.is_rect_visible(at) {
+        return false;
+    }
+    let over = resp.hovered();
+    let p = ui.painter();
+    if r.on || over {
+        p.rect_filled(at, 2.0, if r.on { fade(MOLTEN, if over { 0.13 } else { 0.08 }) } else { fade(INK, 0.05) });
+    }
+    let y = at.center().y;
+    gem(p, pos2(at.left() + 13.0, y), 4.5, if r.on { MOLTEN } else { INK2 }, r.on);
+    let mut left = at.left() + 26.0;
+    if let Some(tier) = &r.tier {
+        let chip = Rect::from_min_size(pos2(left, y - 8.0), vec2(26.0, 16.0));
+        p.rect(chip, 2.0, fade(grade(tier), 0.12), Stroke::new(1.0_f32, fade(grade(tier), 0.5)), StrokeKind::Inside);
+        p.text(chip.center(), Align2::CENTER_CENTER, tier, body(11.5), grade(tier));
+        left += 33.0;
+    }
+    let mut right = at.right() - 4.0;
+    if r.kind == ADDED {
+        let spot = Rect::from_center_size(pos2(right - 7.0, y), vec2(18.0, 20.0));
+        let x = ui.interact(spot, ui.id().with(("sil", id)), Sense::click());
+        name(ui, &x, "satırı sil");
+        let s = Stroke::new(1.5_f32, if x.hovered() { BAD } else { INK2 });
+        ui.painter().line_segment([spot.center() - vec2(3.5, 3.5), spot.center() + vec2(3.5, 3.5)], s);
+        ui.painter().line_segment([spot.center() + vec2(-3.5, 3.5), spot.center() + vec2(3.5, -3.5)], s);
+        if hand(x).on_hover_text(t("Satırı sil", "Remove the line")).clicked() {
             *drop = Some(n);
         }
-    });
+        right -= 20.0;
+    }
+    let mut enter = false;
+    if bounded {
+        let wide = 2.0 * BOX + 5.0;
+        right -= wide;
+        let spot = Rect::from_min_size(pos2(right, at.top()), vec2(wide, at.height()));
+        let mut boxes = ui.new_child(UiBuilder::new().max_rect(spot).layout(Layout::left_to_right(Align::Center)));
+        boxes.spacing_mut().item_spacing.x = 5.0;
+        let base = r.value;
+        enter |= bound(&mut boxes, ("az", id), &mut r.min, base, &mut r.on, t("en az", "min"), &format!("{}: {}", t("en az", "min"), r.text));
+        enter |= bound(&mut boxes, ("cok", id), &mut r.max, base, &mut r.on, t("en çok", "max"), &format!("{}: {}", t("en çok", "max"), r.text));
+        right -= 8.0;
+    }
+    let p = ui.painter();
+    if let Some(m) = was {
+        let a = p.text(pos2(right, y), Align2::RIGHT_CENTER, tf!("{} idi", "was {}", num(m)), body(11.5), AMBER);
+        right = a.left() - 8.0;
+    } else if let Some(q) = r.roll {
+        // How good the roll is within its tier.
+        let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
+        p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, format!("{}%", whole(q * 100.0)), body(11.5), c);
+        let bar = Rect::from_min_max(pos2(right - 32.0, y + 6.0), pos2(right, y + 8.0));
+        p.rect_filled(bar, 1.0, AXIS);
+        p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * q.clamp(0.0, 1.0) as f32, 2.0)), 1.0, c);
+        right -= 40.0;
+    }
+    let kind = match r.kind.as_str() {
+        "explicit" | "ozellik" | ADDED => "",
+        "toplam" => t("toplam", "total"),
+        k => k,
+    };
+    if !kind.is_empty() {
+        right = p.text(pos2(right, y), Align2::RIGHT_CENTER, kind, body(12.0), INK2).left() - 8.0;
+    }
+    let ink = match (r.on, r.id.starts_with("alan:")) {
+        (true, false) => MODS,
+        (true, true) => INK,
+        _ => INK2,
+    };
+    cut(ui, pos2(left, y - 9.0), right - left, &r.text, BODY, ink);
+    let does = if r.on { t("Tıkla: aramadan çıkar", "Click to leave it out") } else { t("Tıkla: aramaya ekle", "Click to search for it") };
+    if hand(resp).on_hover_text(format!("{}\n{does}", r.text)).clicked() {
+        r.on = !r.on;
+    }
     enter
 }
 
-/// What the site answered, or why it did not.
+/// What the site answered, in one line.
 fn state(ui: &mut Ui, c: &Check, doing: Option<String>) {
     if c.busy {
         text(ui, doing.unwrap_or(t("İlanlar aranıyor…", "Searching the listings…").into()), 13.0, MOLTEN);
     } else if let Some(e) = &c.error {
-        text(ui, e, 13.0, BAD);
-    } else if c.link.is_none() && c.listings.is_empty() {
-        muted(ui, t("Fiyat poe.ninja'dan. İlanlar için düğmeye bas.", "Price from poe.ninja. Press the button for listings."));
-    } else if c.listings.is_empty() && c.rows.is_empty() {
-        muted(ui, t("Trade sitesinde ilanı yok. Bunlar daha çok oyundaki Currency Exchange'de satılır.", "No listings on the trade site. These mostly sell on the in-game Currency Exchange."));
-    } else if c.listings.is_empty() {
-        text(ui, t("Benzeri satışta yok. Bazı satırları kapat ya da değerleri düşür.", "Nothing similar for sale. Switch off some lines or lower the values."), 13.0, AMBER);
-    } else {
+        ui.add(Label::new(RichText::new(e).font(body(13.0)).color(BAD)).truncate()).on_hover_text(e);
+    } else if !c.listings.is_empty() {
         let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
         let more = if c.loosened { t(" · birebiri az, daha gevşek arandı", " · few exact ones, searched more loosely") } else { "" };
-        muted(ui, tf!("{total} ilan, en ucuz {} tanesi{more}", "{total} listings, the cheapest {}{more}", c.listings.len()));
+        muted(ui, tf!("{total} ilandan {} tanesi{more}", "{} of {total} listings{more}", c.listings.len()));
+    } else if c.link.is_some() {
+        muted(ui, t("0 ilan", "0 listings"));
     }
 }
 
+// ---- the listings ----
+
+/// The chosen lines whose values get a column.
+fn picked(rows: &[Row]) -> Vec<&Row> {
+    rows.iter().filter(|r| r.on && (r.value.is_some() || r.min.is_some() || r.max.is_some())).take(3).collect()
+}
+
+/// A line's text short enough for the head of a column: without its number and small words.
+fn short(s: &str) -> String {
+    let skip = |w: &&str| w.chars().any(|c| c.is_ascii_digit() || c == '#') || matches!(w.to_lowercase().as_str(), "to" | "increased" | "reduced" | "of" | "the" | "maximum" | "total" | "toplam");
+    let players = |w| match w {
+        "Resistance" | "resistance" => "Res",
+        "Elemental" | "elemental" => "Ele",
+        "Physical" => "Phys",
+        w => w,
+    };
+    let left: Vec<&str> = s.split_whitespace().filter(|w| !skip(w)).map(players).collect();
+    if left.is_empty() { s.into() } else { left.join(" ") }
+}
+
+/// Where the columns begin; the last one ends at the edge.
+struct Columns {
+    price: f32,
+    worth: f32,
+    values: Vec<f32>,
+    level: f32,
+    age: f32,
+    seller: f32,
+    end: f32,
+}
+
+/// Width of a column with a line's values.
+const VALUE: f32 = 68.0;
+
+impl Columns {
+    fn new(left: f32, width: f32, values: usize) -> Columns {
+        let price = left + 8.0;
+        let worth = price + 92.0;
+        let first = worth + 64.0;
+        let level = first + VALUE * values as f32;
+        Columns { price, worth, values: (0..values).map(|n| first + VALUE * n as f32).collect(), level, age: level + 42.0, seller: level + 114.0, end: left + width - 12.0 }
+    }
+}
+
+/// Names of the columns; pressing one sorts by it.
+fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft) -> bool {
+    let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+    ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, AXIS));
+    let picked = picked(&c.rows);
+    let cols = Columns::new(at.left(), at.width(), picked.len());
+    let mut new = None;
+    let now = x.options.sira.clone();
+    let any = !c.listings.is_empty();
+    let mut put = |from: f32, to: f32, label: &str, sort: Option<Sort>, tip: &str| {
+        let sort = sort.filter(|_| any);
+        let r = Rect::from_min_max(pos2(from - 4.0, at.top()), pos2(to - 4.0, at.bottom()));
+        let on = sort.as_ref() == Some(&now);
+        let resp = ui.interact(r, ui.id().with(("sutun", from as i32)), if sort.is_some() { Sense::click() } else { Sense::hover() });
+        let ink = if on { MOLTEN } else if resp.hovered() && sort.is_some() { INK } else { INK2 };
+        cut(ui, pos2(from, at.top() + 3.0), to - from - if on { 18.0 } else { 6.0 }, label, 12.5, ink);
+        if on {
+            // Which way it is sorted: cheapest first, everything else highest or newest first.
+            let end = from + ui.painter().layout_no_wrap(label.into(), body(12.5), ink).size().x + 8.0;
+            let c = pos2(end.min(to - 10.0), at.center().y);
+            let d = if now == Sort::Fiyat { -3.0 } else { 3.0 };
+            ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -d), c + vec2(4.0, -d), c + vec2(0.0, d)], MOLTEN, Stroke::NONE));
+        }
+        if sort.is_some() {
+            name(ui, &resp, &format!("{} {label}", t("sırala:", "sort:")));
+            if hand(resp).on_hover_text(tip).clicked() && !on {
+                new = sort;
+            }
+        }
+    };
+    put(cols.price, cols.worth, t("Fiyat", "Price"), Some(Sort::Fiyat), t("En ucuz önce", "Cheapest first"));
+    for (n, r) in picked.iter().enumerate() {
+        let tip = tf!("{}\nEn yüksek önce", "{}\nHighest first", r.text);
+        put(cols.values[n], cols.values[n] + VALUE, &short(&r.text), Some(Sort::Mod(r.id.clone())), &tip);
+    }
+    put(cols.level, cols.age, t("Sv", "Lvl"), Some(Sort::Seviye), t("En yüksek eşya seviyesi önce", "Highest item level first"));
+    put(cols.age, cols.seller, t("İlan", "Listed"), Some(Sort::Yeni), t("En yeni önce", "Newest first"));
+    put(cols.seller, cols.end, t("Satıcı", "Seller"), None, "");
+    let Some(s) = new.filter(|_| !c.busy) else { return false };
+    x.options.sira = s;
+    true
+}
+
 /// One listing in a line; `true` when pressed.
-fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, open: bool) -> bool {
+fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, open: bool, cols: &Columns, picked: &[&Row]) -> bool {
     need_letters(ui.ctx(), &l.seller);
     let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
     name(ui, &resp, &format!("ilan {n}"));
     if !ui.is_rect_visible(at) {
         return resp.clicked();
     }
-    let lit = resp.hovered() || open;
-    ui.painter().rect_filled(at, 2.0, if lit { hex(0x22333a) } else { TILE });
-    let x = |part: f32| at.left() + 8.0 + (at.width() - 16.0) * part;
+    let fill = if resp.hovered() || open { hex(0x22333a) } else if n % 2 == 0 { TILE } else { Color32::TRANSPARENT };
+    ui.painter().rect_filled(at, 2.0, fill);
     let y = at.top() + 3.5;
-    let put = |from: f32, to: f32, s: &str, c: Color32| cut(ui, pos2(x(from), y), x(to) - x(from) - 6.0, s, 13.5, c);
-    put(0.0, 0.25, &format!("{} {}", num(l.amount), l.currency), MOLTEN);
-    let same = matches!(l.currency.as_str(), "divine") || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
-    if !same {
-        put(0.25, 0.39, &format!("≈ {}", cost(l.divine, r)), INK2);
+    let put = |from: f32, to: f32, s: &str, c: Color32| cut(ui, pos2(from, y), to - from - 6.0, s, 13.5, c);
+    put(cols.price, cols.worth, &format!("{} {}", num(l.amount), l.currency), MOLTEN);
+    // Only what the asked currency does not say already.
+    let plain = l.currency == "divine" || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
+    if !plain && l.divine.is_some() {
+        put(cols.worth, cols.worth + 64.0, &format!("≈ {}", cost(l.divine, r)), INK2);
+    }
+    for (r, x) in picked.iter().zip(&cols.values) {
+        let v = l.value_of(r);
+        let ink = match (v, r.value) {
+            (None, _) => fade(INK2, 0.6),
+            (Some(v), Some(own)) if v >= own => GOOD,
+            _ => INK,
+        };
+        put(*x, x + VALUE, &v.map_or("–".into(), num), ink);
     }
     if l.ilvl > 0 {
-        put(0.39, 0.49, &tf!("sv {}", "lv {}", l.ilvl), INK2);
+        put(cols.level, cols.age, &l.ilvl.to_string(), INK2);
     }
-    put(0.49, 0.64, &old(l.age), INK2);
-    put(0.64, 0.86, &l.seller, INK);
+    put(cols.age, cols.seller, &old(l.age), INK2);
     let (word, ink) = match (l.instant, l.online) {
         (true, _) => (t("anında", "instant"), GOOD),
         (_, true) => (t("çevrimiçi", "online"), INK),
         _ => (t("çevrimdışı", "offline"), INK2),
     };
-    put(0.86, 1.02, word, ink);
+    let word = ui.painter().text(pos2(cols.end, at.center().y), Align2::RIGHT_CENTER, word, body(12.0), ink);
+    put(cols.seller, word.left(), &l.seller, INK);
     hand(resp).clicked()
 }
 
@@ -483,5 +1030,112 @@ mod tests {
         assert_eq!(cost(Some(2.0), r), "2 div");
         assert_eq!(cost(Some(0.1), r), "30 ex");
         assert_eq!(cost(None, r), "–");
+    }
+
+    fn draft() -> Draft {
+        let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let row = Row { id: "explicit.a".into(), text: "+92 to maximum Life".into(), kind: "explicit".into(), tier: None, roll: None, value: Some(92.0), min: Some(80.0), max: None, on: true };
+        Draft::of(1, (vec![row], check::options(&item, &[])))
+    }
+
+    #[test]
+    fn one_change_is_searched_once_after_a_pause() {
+        let mut d = draft();
+        d.watch(5.0, false);
+        assert_eq!(d.due(9.0), None);
+        d.rows[0].on = false;
+        d.watch(10.0, false);
+        assert!(d.due(10.1).is_some_and(|s| s > 0.6));
+        // Another change starts the pause again.
+        d.options.sure = "1day".into();
+        d.watch(10.5, false);
+        assert!(d.due(11.0).is_some_and(|s| s > 0.0));
+        d.watch(11.4, false);
+        assert_eq!(d.due(11.4), Some(0.0));
+        d.sent();
+        d.watch(11.5, false);
+        assert_eq!(d.due(99.0), None);
+    }
+
+    #[test]
+    fn a_half_typed_number_waits() {
+        let mut d = draft();
+        d.rows[0].min = Some(8.0);
+        for s in 0..5 {
+            d.watch(s as f64, true);
+        }
+        assert!(d.due(4.1).is_some_and(|s| s > 0.6));
+        // Changed back: nothing to look for.
+        d.rows[0].min = Some(80.0);
+        assert_eq!(d.due(50.0), None);
+    }
+
+    #[test]
+    fn results_do_not_undo_what_was_edited_meanwhile() {
+        let mut d = draft();
+        let mut answer = d.sent();
+        answer.0[0].min = Some(70.0);
+        d.rows[0].on = false;
+        d.follow(answer.clone());
+        assert!(!d.rows[0].on && d.edited());
+        let mut d = draft();
+        d.follow(answer);
+        assert!(d.rows[0].min == Some(70.0) && !d.edited());
+    }
+
+    #[test]
+    fn name_base_and_kind_belong_together() {
+        let mut o = Options { isim: true, taban: true, ..draft().options };
+        press_name(&mut o);
+        assert!(!o.isim && o.taban);
+        press_base(&mut o, true);
+        assert!(!o.isim && !o.taban);
+        press_name(&mut o);
+        assert!(o.isim && o.taban);
+        press_kind(&mut o, true);
+        assert!(!o.isim && !o.taban);
+        press_kind(&mut o, true);
+        assert!(!o.isim && o.taban);
+        // Others have no name to search by: there and back is the same search.
+        let first = Options { isim: true, taban: false, ..o };
+        let mut o = first.clone();
+        assert!(any_base(&o, false));
+        press_base(&mut o, false);
+        assert!(!any_base(&o, false));
+        press_kind(&mut o, false);
+        assert!(o == first);
+    }
+
+    #[test]
+    fn loosening_can_be_taken_back() {
+        assert_eq!((lower(80.0), lower(3.0), lower(1.0), lower(1.5), lower(-10.0)), (72.0, 2.0, 1.0, 1.35, -11.0));
+        let mut d = draft();
+        assert_eq!(fewer(&d.rows, &d.options), None);
+        let first = d.rows[0].clone();
+        d.rows.push(Row { id: "explicit.b".into(), ..first });
+        assert_eq!(fewer(&d.rows, &d.options), Some(1));
+        let before = d.sent();
+        d.loosen(|rows, _| rows[0].min = Some(72.0));
+        d.watch(1.0, false);
+        d.loosen(|_, o| o.en_az = Some(1));
+        d.watch(2.0, false);
+        assert!(d.undo.is_some() && d.edited());
+        d.take_back();
+        assert!(d.is(&before));
+        // An edit of the player's own ends it.
+        d.loosen(|rows, _| rows[0].min = Some(72.0));
+        d.rows[0].on = false;
+        d.watch(3.0, false);
+        assert!(d.undo.is_none());
+    }
+
+    #[test]
+    fn columns_have_short_names() {
+        assert_eq!(short("+92 to maximum Life"), "Life");
+        assert_eq!(short("+38% to Fire Resistance"), "Fire Res");
+        assert_eq!(short("Toplam elemental resistance"), "Ele Res");
+        assert_eq!(short("Total DPS"), "DPS");
+        assert_eq!((kind_name("accessory.ring"), kind_name("armour.chest")), ("Ring".into(), "Body Armour".into()));
+        assert_eq!(picked(&draft().rows).len(), 1);
     }
 }

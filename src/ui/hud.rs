@@ -278,7 +278,11 @@ impl Shown {
         });
         for c in &out.platform_output.commands {
             if let OutputCommand::CopyText(t) = c {
-                crate::capture::write_text(t);
+                if crate::actions::trial() {
+                    println!("panoya: {t}");
+                } else {
+                    crate::capture::write_text(t);
+                }
             }
         }
         let wait = out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
@@ -550,33 +554,92 @@ pub fn settings(ui: &mut egui::Ui) {
     }
 }
 
-/// Draws a panel without a window, for looking at it; presses `label` first if one is given.
+/// Uses a panel without a window: does `steps` one after the other, separated by " > ", and draws what is left.
+/// A step is the beginning of a label to press, `yaz:<text>`, `tus:<key>` or `teker:<label>:<notches>`.
 #[cfg(debug_assertions)]
-pub fn picture(app: &Arc<App>, id: &str, press: Option<&str>) -> anyhow::Result<Canvas> {
+pub fn picture(app: &Arc<App>, id: &str, steps: Option<&str>) -> anyhow::Result<Canvas> {
     use anyhow::Context as _;
     // "name:kucuk" shows the compact form.
     let (id, small) = id.split_once(':').map_or((id, false), |(id, _)| (id, true));
-    let world = World::new(app.clone(), Default::default());
     let mut s = Shown::new(all().into_iter().chain(super::pins::panels()).find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
     let at = Place { small: small || place(&*s.panel).small, ..s.panel.first() };
-    s.panel.key(&world).context("panelde gösterilecek bir şey yok")?;
-    s.inside = press.is_some();
-    // Things that measure themselves need a few pictures to settle.
-    for _ in 0..4 {
-        s.paint(&world, &at, 1.0);
-    }
-    if let Some(label) = press {
-        let names: Vec<(String, Rect, bool)> = s.ctx.as_ref().and_then(|c| c.data(|d| d.get_temp(Id::new("adlar")))).unwrap_or_default();
-        let pos = names.iter().find(|n| n.0.starts_with(label)).with_context(|| format!("\"{label}\" yok: {names:?}"))?.1.center();
-        for pressed in [true, false] {
-            s.events = vec![Event::PointerMoved(pos), Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }];
-            s.paint(&world, &at, 1.0);
+    let l = Live { world: World::new(app.clone(), Default::default()), at };
+    s.panel.key(&l.world).context("panelde gösterilecek bir şey yok")?;
+    s.inside = steps.is_some();
+    l.settle(&mut s);
+    for step in steps.into_iter().flat_map(|t| t.split(" > ")).map(str::trim).filter(|t| !t.is_empty()) {
+        l.step(&mut s, step).with_context(|| format!("adım \"{step}\""))?;
+        l.settle(&mut s);
+        if s.panel.key(&l.world).is_none() {
+            anyhow::bail!("adım \"{step}\" paneli kapattı");
         }
-        s.panel.key(&world);
-        s.paint(&world, &at, 1.0);
     }
-    s.paint(&world, &at, 1.0);
     Ok(s.canvas)
+}
+
+/// The panel being used by the trial.
+#[cfg(debug_assertions)]
+struct Live {
+    world: World,
+    at: Place,
+}
+
+#[cfg(debug_assertions)]
+impl Live {
+    fn frame(&self, s: &mut Shown, events: Vec<Event>) -> anyhow::Result<()> {
+        // Time is made up, so that nothing has to be waited for.
+        s.born = s.born.checked_sub(Duration::from_millis(100)).unwrap_or(s.born);
+        s.events = events;
+        let head = s.paint(&self.world, &self.at, 1.0);
+        anyhow::ensure!(!head.close, "panel kapandı");
+        Ok(())
+    }
+
+    /// Things that measure themselves need a few pictures, and what follows a change by itself its pause.
+    fn settle(&self, s: &mut Shown) {
+        (0..12).for_each(|_| _ = self.frame(s, vec![]));
+    }
+
+    fn step(&self, s: &mut Shown, step: &str) -> anyhow::Result<()> {
+        use anyhow::Context as _;
+        let none = Modifiers::NONE;
+        if let Some(text) = step.strip_prefix("yaz:") {
+            anyhow::ensure!(s.ctx.as_ref().is_some_and(|c| c.wants_keyboard_input()), "yazılacak bir kutu seçili değil, önce kutuya bas");
+            return self.frame(s, vec![Event::Text(text.into())]);
+        }
+        if let Some(k) = step.strip_prefix("tus:") {
+            let key = Key::from_name(k).with_context(|| format!("tuş yok: {k}"))?;
+            let e = |pressed| Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: none };
+            return self.frame(s, vec![e(true), e(false)]);
+        }
+        if let Some(rest) = step.strip_prefix("teker:") {
+            let (label, n) = rest.rsplit_once(':').context("teker:<yazı>:<çentik>")?;
+            let y: f32 = n.trim().parse().with_context(|| format!("çentik sayı olmalı: {n}"))?;
+            self.frame(s, vec![Event::PointerMoved(target(s, label)?)])?;
+            return self.frame(s, vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, y), modifiers: none }]);
+        }
+        let pos = target(s, step)?;
+        self.frame(s, vec![Event::PointerMoved(pos)])?;
+        for pressed in [true, false] {
+            self.frame(s, vec![Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: none }])?;
+        }
+        Ok(())
+    }
+}
+
+/// The middle of the thing with this label, or else of the first that begins with it.
+#[cfg(debug_assertions)]
+fn target(s: &Shown, label: &str) -> anyhow::Result<Pos2> {
+    let names: Vec<(String, Rect, bool)> = s.ctx.as_ref().and_then(|c| c.data(|d| d.get_temp(Id::new("adlar")))).unwrap_or_default();
+    let seen = |n: &&(String, Rect, bool)| n.1.is_positive();
+    let hit = names.iter().filter(seen).find(|n| n.0 == label).or_else(|| names.iter().filter(seen).find(|n| n.0.starts_with(label)));
+    if let Some(n) = hit {
+        anyhow::ensure!(n.2, "\"{}\" şu an kapalı, basılamaz", n.0);
+        return Ok(n.1.center());
+    }
+    let mut list: Vec<String> = names.iter().map(|n| if seen(&n) { format!("  {}", n.0) } else { format!("  {} (görünmüyor, listeyi teker ile kaydır)", n.0) }).collect();
+    list.dedup();
+    anyhow::bail!("\"{label}\" yok. Olanlar:\n{}", list.join("\n"))
 }
 
 #[cfg(test)]

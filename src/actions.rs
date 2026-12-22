@@ -45,6 +45,11 @@ pub fn set_alarms(app: &App, list: Vec<Alarm>) -> Done {
     Ok(())
 }
 
+/// Whether this is the trial driver, which must reach neither the game nor the browser nor the clipboard.
+pub fn trial() -> bool {
+    cfg!(debug_assertions) && std::env::args().nth(1).is_some_and(|a| a == "dene")
+}
+
 /// Shows or hides the prices over the game.
 pub fn show(app: &App, on: bool) {
     let mut s = app.lock();
@@ -195,7 +200,9 @@ pub fn export_ledger(app: &App) -> Result<String, String> {
 /// Frames a place in a tab over the game; column and row from 1.
 pub fn point_at(app: &App, tab: &str, x: u32, y: u32) {
     app.point_at(tab, (x, y));
-    crate::window::focus_game();
+    if !trial() {
+        crate::window::focus_game();
+    }
 }
 
 /// Fills in the last whisperer and writes the line into the game.
@@ -211,6 +218,10 @@ pub fn run_macro(app: &App, m: &Macro) -> Done {
 
 /// Opens an address in the user's own browser; only sites the program links to.
 pub fn open_site(address: &str) -> Done {
+    if trial() {
+        println!("tarayıcıda açılacaktı: {address}");
+        return Ok(());
+    }
     let ok = ["https://www.pathofexile.com/", "https://poe2db.tw/", "https://www.poe2wiki.net/", "https://poe.ninja/", "https://github.com/cagri-gocer/"];
     let clean = ok.iter().any(|p| address.starts_with(p)) && !address.chars().any(|c| c.is_control() || c == '"');
     if clean && crate::window::open(address) { Ok(()) } else { Err(tr("Adres açılamadı", "The address could not be opened").into()) }

@@ -24,6 +24,10 @@ pub fn send(text: &str, target: Into) -> Result<(), String> {
     if text.is_empty() || text.chars().count() > 450 || text.chars().any(char::is_control) {
         return Err(t("Gönderilecek yazı boş, çok uzun ya da tek satır değil", "The text is empty, too long or more than one line").into());
     }
+    if crate::actions::trial() {
+        println!("oyuna yazılacaktı: {text}");
+        return Ok(());
+    }
     if !window::focus_game() {
         return Err(t("Path of Exile 2 açık değil ya da öne getirilemedi", "Path of Exile 2 is not running or could not be brought to the front").into());
     }

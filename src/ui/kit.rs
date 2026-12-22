@@ -479,11 +479,26 @@ pub fn field(ui: &mut Ui, value: &mut String, hint: &str, width: f32) -> Respons
 
 /// A number typed by hand; accepts a comma or a point, empty means none. `true` when it changed.
 pub fn number(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>, width: f32) -> Response {
+    let r = number_as(ui, id, value, width, "", false);
+    name(ui, &r, "sayı");
+    r
+}
+
+/// `quiet`: without its box until the mouse or the keyboard comes. `hint` stands in for an empty one.
+pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>, width: f32, hint: &str, quiet: bool) -> Response {
     let id = ui.make_persistent_id(id);
     let shown = value.map_or(String::new(), |v| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}").replace('.', t(",", ".")) });
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
-    let mut r = ui.add(TextEdit::singleline(&mut t).id(id).font(body(13.5)).margin(Margin::symmetric(7, 4)).horizontal_align(Align::Max).desired_width(width - 14.0));
-    name(ui, &r, "sayı");
+    let quiet = quiet && !ui.memory(|m| m.has_focus(id)) && !ui.ctx().read_response(id).is_some_and(|r| r.hovered());
+    let ink = if quiet { INK2 } else { INK };
+    let edit = TextEdit::singleline(&mut t).id(id).text_color(ink).hint_text(RichText::new(hint).font(body(12.0)).color(fade(INK2, 0.75)));
+    let edit = if quiet { edit.background_color(Color32::TRANSPARENT) } else { edit };
+    let old = ui.visuals().widgets.inactive.bg_stroke;
+    if quiet {
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+    }
+    let mut r = ui.add(edit.font(body(13.5)).margin(Margin::symmetric(7, 4)).horizontal_align(Align::Max).desired_width(width - 14.0));
+    ui.visuals_mut().widgets.inactive.bg_stroke = old;
     let typed = r.changed();
     if r.has_focus() || r.lost_focus() {
         ui.data_mut(|d| d.insert_temp(id, t.clone()));

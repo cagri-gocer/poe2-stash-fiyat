@@ -13,6 +13,9 @@
 //!   tikla <x> <y>
 //!   yaz <metin> | tus <ad> | teker <miktar> | yapistir <dosya>
 //!   resim <png>
+//!   panel <ad>[:kucuk] <png> [adım > adım ...]   oyun üstü paneli kullan, sonunda resmini al
+//!       adım: basılacak yazının başı | yaz:<metin> | tus:<Enter|Escape|Backspace> | teker:<yazı>:<çentik>
+//!       hepsi aynı açık panelde sırayla yapılır; "canli" denmedikçe aramalar siteye gitmez, yükleniyor kalır
 //!   liste                 basılabilecek her şeyi yaz
 //!   gez                   bu sayfadaki her şeye sırayla bas, hataları yaz
 
@@ -227,7 +230,6 @@ impl Trial {
                 self.settle();
                 self.save(rest)?;
             }
-            // panel <ad> <png> [basılacak yazı]
             "panel" => {
                 let mut w = rest.splitn(3, ' ');
                 let (id, file) = (w.next().unwrap_or(""), w.next().unwrap_or("panel.png"));
