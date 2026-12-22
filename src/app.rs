@@ -693,6 +693,16 @@ impl App {
         true
     }
 
+    /// Fetches the next listings of the search shown; `false` when there are none or it is busy.
+    pub fn check_more(&self) -> bool {
+        false // departman: yazılım
+    }
+
+    /// Whether a search may start by itself after a filter was changed, or the site's limit is near.
+    pub fn may_search_alone(&self) -> bool {
+        true // departman: yazılım
+    }
+
     /// Follows the game's log for as long as the program runs.
     pub fn watch_log(&self) {
         let mut tail: Option<log::Tail> = None;

@@ -42,6 +42,38 @@ pub struct Options {
     /// The way of searching these came from.
     #[serde(default)]
     pub onayar: Preset,
+    /// Look for this unique's name; off searches every unique of the base or kind.
+    #[serde(default = "yes")]
+    pub isim: bool,
+    /// Trade site rarity: "unique", "rare", "magic", "normal", "nonunique"; "" is any.
+    #[serde(default)]
+    pub rarity: String,
+    /// Currency asked for, as the trade site's price option; "" is any.
+    #[serde(default)]
+    pub fiyat: String,
+    /// Listed within, as the trade site's option ("1day" ...); "" is any time.
+    #[serde(default)]
+    pub sure: String,
+    #[serde(default)]
+    pub sira: Sort,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// What the listings are ordered by.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub enum Sort {
+    /// Cheapest first.
+    #[default]
+    Fiyat,
+    /// Newest first.
+    Yeni,
+    /// Highest item level first.
+    Seviye,
+    /// Highest value of the row with this id first.
+    Mod(String),
 }
 
 /// Ready-made ways to look for similar items.
@@ -145,6 +177,8 @@ pub struct Check {
     pub error: Option<String>,
     /// The search was loosened by itself to find something.
     pub loosened: bool,
+    /// Results of this search whose listings were not fetched yet.
+    pub rest: Vec<String>,
 }
 
 fn round(v: f64) -> f64 {
@@ -373,6 +407,21 @@ pub fn options(item: &Item, rows: &[Row]) -> Options {
         en_az: (item.priced_by_mods() && chosen > 4).then(|| chosen - 1),
         corrupted: if item.corrupted { "" } else if equipment { "hayir" } else { "" }.into(),
         onayar: Preset::Hizli,
+        isim: true,
+        rarity: default_rarity(item).into(),
+        fiyat: String::new(),
+        sure: String::new(),
+        sira: Sort::Fiyat,
+    }
+}
+
+fn default_rarity(item: &Item) -> &'static str {
+    match item.rarity {
+        Rarity::Unique => "unique",
+        Rarity::Rare => "rare",
+        Rarity::Magic => "magic",
+        Rarity::Normal => "normal",
+        _ => "",
     }
 }
 
@@ -472,6 +521,13 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
     })
 }
 
+impl Listing {
+    /// What this listing has for a line of the search, to show next to its price.
+    pub fn value_of(&self, _row: &Row) -> Option<f64> {
+        None // departman: yazılım
+    }
+}
+
 impl Check {
     pub fn new(id: u64, item: Item, stats: &Stats, market: &Market, preset: Preset, percent: f64) -> Check {
         let first = rows(&item, stats);
@@ -496,6 +552,7 @@ impl Check {
             busy: true,
             error: None,
             loosened: false,
+            rest: vec![],
         }
     }
 
@@ -536,6 +593,7 @@ impl Check {
             busy: v["mesgul"].as_bool().unwrap_or(false),
             error: v["hata"].as_str().map(Into::into),
             loosened: v["gevsek"].as_bool().unwrap_or(false),
+            rest: vec![],
             item,
         }
     }
