@@ -435,7 +435,7 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
         // Kept together, so the result cannot be torn from its unit.
         ui.horizontal(|ui| {
             text(ui, "=", 18.0, INK2);
-            ui.label(RichText::new(worth.map_or("–".into(), |v| if v < 1.0 { part(v) } else { exact(v) })).font(display(22.0)).color(GOOD));
+            ui.label(RichText::new(worth.map_or("–".into(), exact)).font(display(22.0)).color(GOOD));
         });
         thing(u, ui, m, 1);
         if link(ui, tr("Ters çevir", "Swap")).clicked() {
@@ -449,14 +449,9 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     }
 }
 
-/// A currency below one as a fraction; a unique cannot be bought by the dozen.
-fn column(e: &Entry, v: f64) -> String {
-    if e.base.is_none() { part(v) } else { num(v) }
-}
-
-/// A result small numbers do not vanish from: at least three digits that count.
-fn exact(v: f64) -> String {
-    if v > 0.0 && v < 0.1 { fixed(v, (2.0 - v.log10().floor()).min(9.0) as usize) } else { num(v) }
+/// Next to nothing in this currency is left out; the tip has the exact rate.
+fn column(v: f64) -> String {
+    if v < 0.1 { "–".into() } else { num(v) }
 }
 
 /// A row in which fields, buttons and words of different height share their middle.
@@ -729,9 +724,9 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                 let sold = if e.base.is_some() { tf!("{} ilan", "{} listings", num(e.volume)) } else { tf!("Hacim {} div", "Volume {} div", num(e.volume)) };
                 tip(r, &[e.name.clone(), e.base.clone().unwrap_or_default(), rates, sold]);
             }
-            1 => drop(say(ui, column(e, e.divine * m.exalted_per_divine))),
-            2 => drop(say(ui, column(e, e.divine))),
-            3 => drop(say(ui, column(e, e.divine * m.chaos_per_divine))),
+            1 => drop(say(ui, column(e.divine * m.exalted_per_divine))),
+            2 => drop(say(ui, column(e.divine))),
+            3 => drop(say(ui, column(e.divine * m.chaos_per_divine))),
             4 => {
                 let (t, c) = change(e.change);
                 text(ui, t, BODY, c);
@@ -834,6 +829,6 @@ mod tests {
         (a.ustune, a.birim) = (false, "divine".into());
         suggest(&m, &mut a);
         assert_eq!(a.sinir, 0.911);
-        assert_eq!([exact(1.0 / 303.6), exact(303.6), exact(0.0), exact(0.05)], ["0,00329", "304", "0", "0,05"]);
+        assert_eq!([column(0.02), column(0.545), column(4.99)], ["–", "0,55", "4,99"]);
     }
 }

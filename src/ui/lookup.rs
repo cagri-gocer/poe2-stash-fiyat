@@ -256,7 +256,7 @@ impl hud::Panel for Lookup {
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| state(ui, &c, doing, Some(&mut self.why)));
         }
         if let Some(x) = &mut self.draft {
-            search |= columns_head(ui, &c, x);
+            search |= columns_head(ui, &c, x, rates);
         }
         search |= self.listings(ui, w, &c, rates, alone, fresh);
         foot(ui, w, &c, fresh);
@@ -536,7 +536,8 @@ fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
     let (rows, options) = check::apply(&c.item, &c.first, p, share);
     // How things are sold has nothing to do with the item.
     let old = std::mem::replace(&mut x.options, options);
-    (x.rows, x.options.durum, x.options.fiyat, x.options.sure, x.options.sira) = (rows, old.durum, old.fiyat, old.sure, old.sira);
+    (x.rows, x.options.durum, x.options.fiyat, x.options.sure) = (rows, old.durum, old.fiyat, old.sure);
+    (x.options.sira, x.options.ters) = (old.sira, old.ters);
     true
 }
 
@@ -704,6 +705,7 @@ impl Lookup {
         }
         let picked = picked(&c.rows);
         let cols = Columns::new(all.left(), all.width(), picked.len(), c.bulk.is_some());
+        let measure = c.bulk.as_ref().map(|_| page::measure(c, r.exalted));
         let counted = if self.why { c.counted() } else { vec![] };
         let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -717,7 +719,7 @@ impl Lookup {
                     if counted.get(n) == Some(&false) {
                         ui.multiply_opacity(0.4);
                     }
-                    listing(ui, n, l, r, self.open == Some(n), &cols, &picked)
+                    listing(ui, n, l, r, measure, self.open == Some(n), &cols, &picked)
                 });
                 if pressed.inner {
                     self.open = if self.open == Some(n) { None } else { Some(n) };
@@ -1023,14 +1025,14 @@ impl Columns {
     }
 }
 
-/// Names of the columns; pressing one sorts by it.
-fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft) -> bool {
+/// Names of the columns; pressing one sorts by it, pressing it again turns the order round.
+fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
     let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, AXIS));
     let picked = picked(&c.rows);
     let cols = Columns::new(at.left(), at.width(), picked.len(), c.bulk.is_some());
     let mut new = None;
-    let now = x.options.sira.clone();
+    let (now, ters) = (x.options.sira.clone(), x.options.ters);
     let any = !c.listings.is_empty();
     let mut put = |from: f32, to: f32, label: &str, sort: Option<Sort>, tip: &str| {
         let sort = sort.filter(|_| any);
@@ -1040,24 +1042,29 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft) -> bool {
         let ink = if on { MOLTEN } else if resp.hovered() && sort.is_some() { INK } else { INK2 };
         cut(ui, pos2(from, at.top() + 3.0), to - from - if on { 18.0 } else { 6.0 }, label, 12.5, ink);
         if on {
-            // Which way it is sorted: cheapest first, everything else highest or newest first.
+            // Which way it is sorted: up means the smallest number first.
             let end = from + ui.painter().layout_no_wrap(label.into(), body(12.5), ink).size().x + 8.0;
             let c = pos2(end.min(to - 10.0), at.center().y);
-            let d = if now == Sort::Fiyat { -3.0 } else { 3.0 };
+            let d = if matches!(now, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != ters { -3.0 } else { 3.0 };
             ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -d), c + vec2(4.0, -d), c + vec2(0.0, d)], MOLTEN, Stroke::NONE));
         }
         if sort.is_some() {
             name(ui, &resp, &format!("{} {label}", t("sırala:", "sort:")));
-            if hand(resp).on_hover_text(tip).clicked() && !on {
-                new = sort;
+            let tip = if on { t("Tıkla: ters sırala", "Click to turn the order round") } else { tip };
+            if hand(resp).on_hover_text(tip).clicked() {
+                new = sort.map(|s| (s, on && !ters));
             }
         }
     };
     let bulk = c.bulk.is_some();
-    put(cols.price, cols.worth, if bulk { t("Tanesi", "Each") } else { t("Fiyat", "Price") }, Some(Sort::Fiyat), t("En ucuz önce", "Cheapest first"));
+    let cheap = t("En ucuz önce", "Cheapest first");
     if bulk {
-        put(cols.values[0], cols.values[1], t("Stok", "Stock"), None, "");
-        put(cols.values[1], cols.level, t("En az", "Min"), None, "");
+        put(cols.price, cols.worth, t("Teklif", "Offer"), None, "");
+        put(cols.worth, cols.values[0], page::measure(c, rates.exalted).head(), Some(Sort::Fiyat), cheap);
+        put(cols.values[0], cols.values[1], t("Stok", "Stock"), Some(Sort::Stok), t("En çok stok önce", "Most in stock first"));
+        put(cols.values[1], cols.level, t("En az", "Min"), Some(Sort::EnAz), t("En küçük alım önce", "Smallest purchase first"));
+    } else {
+        put(cols.price, cols.worth, t("Fiyat", "Price"), Some(Sort::Fiyat), cheap);
     }
     for (n, r) in picked.iter().enumerate() {
         let tip = tf!("{}\nEn yüksek önce", "{}\nHighest first", r.text);
@@ -1069,12 +1076,13 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft) -> bool {
     put(cols.age, cols.seller, t("İlan", "Listed"), Some(Sort::Yeni), t("En yeni önce", "Newest first"));
     put(cols.seller, cols.end, t("Satıcı", "Seller"), None, "");
     let Some(s) = new.filter(|_| !c.busy) else { return false };
-    x.options.sira = s;
+    (x.options.sira, x.options.ters) = s;
     true
 }
 
-/// One listing in a line; `true` when pressed.
-fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, open: bool, cols: &Columns, picked: &[&Row]) -> bool {
+/// One listing in a line; `true` when pressed. `each`: for stackables, what every offer is measured in.
+#[allow(clippy::too_many_arguments)]
+fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, open: bool, cols: &Columns, picked: &[&Row]) -> bool {
     need_letters(ui.ctx(), &l.seller);
     let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
     name(ui, &resp, &format!("ilan {n}"));
@@ -1085,11 +1093,13 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, open: bool, cols: &Colu
     ui.painter().rect_filled(at, 2.0, fill);
     let y = at.top() + 3.5;
     let put = |from: f32, to: f32, s: &str, c: Color32| cut(ui, pos2(from, y), to - from - 6.0, s, 13.5, c);
-    let bulk = cols.level == cols.age;
-    put(cols.price, cols.worth, &if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }, MOLTEN);
+    let bulk = each.is_some();
+    put(cols.price, cols.worth, &if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }, if bulk { INK } else { MOLTEN });
     // Only what the asked currency does not say already.
-    let plain = l.currency == "divine" && !(bulk && l.unit < 1.0) || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
-    if !plain && l.divine.is_some_and(|v| !bulk || v * r.exalted >= 1.0) {
+    let plain = l.currency == "divine" || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
+    if let Some(m) = each {
+        put(cols.worth, cols.values[0], &l.divine.map_or("–".into(), |v| m.say(v, r.exalted)), MOLTEN);
+    } else if !plain && l.divine.is_some() {
         put(cols.worth, cols.worth + 70.0, &format!("≈ {}", cost(l.divine, r)), INK2);
     }
     if bulk {

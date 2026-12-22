@@ -134,14 +134,41 @@ pub fn rate(amount: f64, lot: f64, unit: &str) -> String {
     format!("{} {unit}", pieces(lot / a as f64, amount / a as f64))
 }
 
-/// The same for a narrow column that says the currency above: "4,99", or "1/58".
-pub fn part(v: f64) -> String {
-    if !(v > 0.0 && v < 1.0) {
-        return num(v);
+/// A number small values do not vanish from: at least three digits that count.
+pub fn exact(v: f64) -> String {
+    if v > 0.0 && v < 0.1 { fixed(v, (2.0 - v.log10().floor()).min(9.0) as usize) } else { num(v) }
+}
+
+/// The one measure all offers for a stackable are read in, so that they can be told apart without dividing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Measure {
+    Div,
+    Ex,
+    /// Pieces for one exalted, where one piece costs less than that.
+    PerEx,
+}
+
+impl Measure {
+    /// The one that suits prices (divine) around this one.
+    pub fn of(divine: f64, exalted: f64) -> Measure {
+        match divine * exalted {
+            _ if divine >= 1.0 || exalted <= 0.0 => Measure::Div,
+            v if v >= 0.995 => Measure::Ex,
+            _ => Measure::PerEx,
+        }
     }
-    match share(v) {
-        (1.0, a) => whole(a),
-        (p, a) => format!("{}/{}", whole(a), whole(p)),
+
+    pub fn head(self) -> &'static str {
+        if self == Measure::PerEx { t("1 ex'e", "For 1 ex") } else { t("Tanesi", "Each") }
+    }
+
+    /// For a column headed so.
+    pub fn say(self, divine: f64, exalted: f64) -> String {
+        match self {
+            Measure::Div => format!("{} div", exact(divine)),
+            Measure::Ex => format!("{} ex", num(divine * exalted)),
+            Measure::PerEx => num(1.0 / (divine * exalted).max(1e-9)),
+        }
     }
 }
 
@@ -169,10 +196,10 @@ pub fn total(divine: f64, stack: u32, stackable: bool, exalted: f64) -> (String,
     match ex {
         _ if divine >= 1.0 || exalted <= 0.0 => (num(divine), "div"),
         v if v >= 1.0 => (num(v), "ex"),
-        v if stackable && stack <= 1 && v > 0.0 => {
-            let (p, a) = share(v);
-            (if p == 1.0 { whole(a) } else { pieces(p, a) }, "ex")
-        }
+        v if stackable && stack <= 1 && v > 0.0 => match Measure::of(divine, exalted) {
+            Measure::PerEx => (tf!("{} tanesi 1", "{} for 1", num(1.0 / v)), "ex"),
+            _ => ("1".into(), "ex"),
+        },
         _ if stackable => ("<1".into(), "ex"),
         v if v < 0.1 => (t("<0,1", "<0.1").into(), "ex"),
         v => (num(v), "ex"),
@@ -1139,14 +1166,23 @@ mod tests {
     }
 
     #[test]
+    fn offers_share_one_measure() {
+        let ex = |v: f64| v / 300.0;
+        assert_eq!([4.55, 0.6, 1.0, 600.0].map(|v| Measure::of(ex(v), 300.0)), [Measure::Ex, Measure::PerEx, Measure::Ex, Measure::Div]);
+        assert_eq!([(3.0 / 5.0), (20.0 / 33.0), (4.0 / 7.0)].map(|v| Measure::PerEx.say(ex(v), 300.0)), ["1,67", "1,65", "1,75"]);
+        assert_eq!(Measure::Ex.say(ex(0.5), 300.0), "0,5 ex");
+    }
+
+    #[test]
     fn a_coin_is_never_split() {
         assert_eq!(each(0.0172, "div"), "58 tanesi 1 div");
         assert_eq!(each(0.61, "ex"), "5 tanesi 3 ex");
         assert_eq!((each(0.99, "ex").as_str(), each(4.99, "ex").as_str()), ("1 ex", "4,99 ex"));
         assert_eq!((rate(1.0, 58.0, "divine").as_str(), rate(6.0, 348.0, "divine").as_str()), ("58 tanesi 1 divine", "58 tanesi 1 divine"));
         assert_eq!(rate(499.0, 100.0, "exalted"), "4,99 exalted");
-        assert_eq!((part(0.0172).as_str(), part(2.5).as_str()), ("1/58", "2,5"));
-        assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33 tanesi 1".into(), "<1".into()));
+        assert_eq!([exact(1.0 / 303.6), exact(303.6), exact(0.0), exact(0.05)], ["0,00329", "304", "0", "0,05"]);
+        assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33,3 tanesi 1".into(), "<1".into()));
+        assert_eq!(total(0.002, 1, true, 300.0).0, "1,67 tanesi 1");
         assert_eq!(total(0.0001, 1, false, 300.0).0, "<0,1");
         assert_eq!(sums(0.5, 300.0, 30.0), ["150 ex", "15 c"]);
         assert_eq!(stand_in("/invite {son}"), "/invite {son}");

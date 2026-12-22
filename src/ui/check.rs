@@ -49,10 +49,18 @@ fn best(c: &Check) -> Option<Price> {
     c.best()
 }
 
-/// "tanesi 4,55 ex" or "60 tanesi 1 ex"
+/// "tanesi 4,55 ex" or "1 ex'e 1,75 tane"
 pub fn apiece_line(divine: f64, exalted: f64) -> String {
-    let v = if divine >= 1.0 || exalted <= 0.0 { divine } else { divine * exalted };
-    if v >= 1.0 { tf!("tanesi {}", "{} each", apiece(divine, exalted)) } else { apiece(divine, exalted) }
+    let m = Measure::of(divine, exalted);
+    let v = m.say(divine, exalted);
+    if m == Measure::PerEx { tf!("1 ex'e {v} tane", "{v} for 1 ex") } else { tf!("tanesi {v}", "{v} each") }
+}
+
+/// What offers are measured in: as the price shown, or as the middle one of them.
+pub fn measure(c: &Check, exalted: f64) -> Measure {
+    let mut all: Vec<f64> = c.listings.iter().filter_map(|l| l.divine).collect();
+    all.sort_by(f64::total_cmp);
+    Measure::of(c.best().map(|b| b.divine).or(all.get(all.len() / 2).copied()).unwrap_or(1.0), exalted)
 }
 
 /// Whether it is sold by the piece.
@@ -181,7 +189,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         });
         section(ui, |ui| conditions(u, ui, c));
         if !c.listings.is_empty() {
-            if c.bulk.is_some() { offers(u, ui, &c.listings) } else { listings(u, ui, &c.listings) }
+            if c.bulk.is_some() { offers(u, ui, &c.listings, measure(c, d.exalted)) } else { listings(u, ui, &c.listings) }
         }
     }
     intro(u, ui, &d);
@@ -749,6 +757,10 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
         let (tip, side) = (at(f, r + 5.0), (at(f, 1.0) - o).rot90() * 6.0);
         let foot = at(f, r * 0.62);
         p.add(Shape::convex_polygon(vec![tip, foot + side * 0.7, at(f, r * 0.57), foot - side * 0.7], INK, Stroke::NONE));
+        if c.item.stack > 1 {
+            // The arc is for one, the number below for all.
+            p.text(at(f, r * 0.57) + vec2(0.0, 4.0), Align2::CENTER_TOP, t("tanesi", "each"), body(12.0), INK2);
+        }
     }
     // The number sits where the hub of a real scale would be.
     let stack = c.item.stack as f64;
@@ -768,7 +780,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
         // The big number says the first of them.
         let mut other = sums(v, d.exalted, d.chaos).split_off(1.min(sums(v, d.exalted, d.chaos).len()));
         if stack > 1.0 {
-            other.push(tf!("{} tane, {}", "{} pieces, {}", num(stack), apiece_line(v / stack, d.exalted)));
+            other.push(tf!("{} tanesi · {}", "for {} · {}", num(stack), apiece_line(v / stack, d.exalted)));
         }
         let other = other.join(" · ");
         p.text(pos2(o.x, y - 2.0), Align2::CENTER_TOP, other, body(13.0), INK);
@@ -949,18 +961,19 @@ fn offer(bulk: bool, l: &Listing) -> String {
 }
 
 /// Offers for stackables: by the piece, with what there is and the least that is sold.
-fn offers(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
+fn offers(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing], m: Measure) {
     list(ui, |ui| {
         pad(ui, |ui| h2(ui, t("Satıştakiler", "For sale")));
-        let table = Table::new(ui, &[(W::Part(1.4), false), (W::Pt(64.0), true), (W::Pt(60.0), true), (W::Pt(64.0), true), (W::Part(1.0), false)]);
-        table.head(ui, &[t("Tanesi", "Each"), t("Stok", "Stock"), t("En az", "Minimum"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]);
+        let table = Table::new(ui, &[(W::Part(1.4), false), (W::Pt(84.0), true), (W::Pt(64.0), true), (W::Pt(60.0), true), (W::Pt(64.0), true), (W::Part(1.0), false)]);
+        table.head(ui, &[t("Teklif", "Offer"), m.head(), t("Stok", "Stock"), t("En az", "Minimum"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]);
         for l in all {
             need_letters(ui.ctx(), &l.seller);
             table.tall(ui, |ui, i| match i {
                 0 => drop(say(ui, offer(true, l))),
-                1 => drop(say(ui, l.stock.map_or("–".into(), |s| whole(s as f64)))),
-                2 => drop(say(ui, whole(l.lot as f64))),
-                3 => drop(say(ui, l.age.map_or("–".into(), since))),
+                1 => drop(say(ui, l.divine.map_or("–".into(), |v| m.say(v, u.d.exalted)))),
+                2 => drop(say(ui, l.stock.map_or("–".into(), |s| whole(s as f64)))),
+                3 => drop(say(ui, whole(l.lot as f64))),
+                4 => drop(say(ui, l.age.map_or("–".into(), since))),
                 _ => {
                     muted(ui, &l.seller);
                     if !l.online {

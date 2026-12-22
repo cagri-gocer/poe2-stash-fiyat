@@ -939,7 +939,7 @@ fn value(ui: &mut egui::Ui, d: &Live, i: &Entry, c: Field) {
             say(ui, whole(i.stack as f64));
         }
         Field::Unit => {
-            say(ui, i.unit.map_or("–".into(), |v| if i.stack > 1 { part(v * d.exalted) } else { num(v * d.exalted) }));
+            say(ui, i.unit.map_or("–".into(), |v| if i.stack > 1 { exact(v * d.exalted) } else { num(v * d.exalted) }));
         }
         Field::Exalted if i.total.is_none() => {
             muted(ui, if i.known == Known::Failed { tr("hata", "error") } else { i.known.text() }).on_hover_text(i.known.text());

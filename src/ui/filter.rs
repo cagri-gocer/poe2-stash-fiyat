@@ -786,7 +786,7 @@ fn table(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
                 let r = lines(ui, &e.name, INK, &e.best.as_ref().map_or(String::new(), |b| tf!("en değerlisi {b}", "best is {b}")));
                 tip(r, &[e.name.clone(), e.best.as_ref().map_or(String::new(), |b| tf!("En değerli unique: {b}", "Best unique: {b}")), rule(&e.verdict)]);
             }
-            1 => drop(say(ui, part(e.divine * ex))),
+            1 => drop(say(ui, exact(e.divine * ex))),
             2 if wide => ground(ui, e, high),
             2 => {
                 ui.vertical(|ui| {
