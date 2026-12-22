@@ -183,6 +183,12 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
                 }
             }
         });
+        let road = Road::default();
+        let mut on = hud::place(&road).on;
+        let what = t("Bulunduğun perdenin yolu küçük bir panelde oyunun üstünde durur", "The way through your act stays over the game in a small panel");
+        if check(ui, &mut on, t("Oyunun üstünde göster", "Show over the game")).on_hover_text(what).changed() {
+            hud::change(&road, |p| p.on = on);
+        }
         let place = match here {
             None => t("Hikâyede ilerlerken bulunduğun bölge burada işaretlenir.", "While you play the campaign, the area you are in is marked here.").to_string(),
             Some(z) => {
