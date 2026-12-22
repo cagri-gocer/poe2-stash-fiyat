@@ -76,8 +76,11 @@ fn place(game: &Screen) -> Screen {
 fn last_place(file: &std::path::Path, screens: &[Screen]) -> Option<Screen> {
     let [x, y, w, h]: [i32; 4] = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
     let grip = (x + w / 2, y + 10);
-    let seen = screens.iter().any(|s| grip.0 >= s.x && grip.0 < s.x + s.w && grip.1 >= s.y && grip.1 < s.y + s.h - 40);
-    (seen && w >= 480 && h >= 420).then_some(Screen { x, y, w, h })
+    let on = screens.iter().find(|s| grip.0 >= s.x && grip.0 < s.x + s.w && grip.1 >= s.y && grip.1 < s.y + s.h - 40)?;
+    // The screen may have become smaller since.
+    let (w, h) = (w.min(on.w), h.min(on.h - 80));
+    let (x, y) = (x.clamp(on.x - 8, (on.x + on.w - w).max(on.x)), y.clamp(on.y, (on.y + on.h - h - 80).max(on.y)));
+    (w >= 480 && h >= 420).then_some(Screen { x, y, w, h })
 }
 
 /// Opens the window next to where the stash is.
@@ -316,7 +319,7 @@ mod tests {
             std::fs::write(&f, t).unwrap();
             last_place(&f, &one).map(|s| (s.x, s.w))
         };
-        assert_eq!(at("[-200,50,1000,700]"), Some((-200, 1000)));
+        assert_eq!(at("[-200,50,1000,700]"), Some((-8, 1000)));
         // On a monitor that is gone, below the screen, too small, broken.
         for t in ["[2000,50,1000,700]", "[100,1060,1000,700]", "[100,50,90,700]", "{}"] {
             assert_eq!(at(t), None, "{t}");

@@ -370,7 +370,7 @@ impl Tracker {
 
     /// Forgets offers from before the program was started.
     fn settle(&mut self) {
-        let recent = self.now - 15 * 60;
+        let recent = self.now.max(crate::window::local_time()) - 15 * 60;
         self.arrived.clear();
         self.trades.retain(|t| t.at > recent);
         self.whispers.retain(|w| w.0 > recent);

@@ -27,6 +27,9 @@ pub fn on_screen(app: &App) -> bool {
     hud::place(&Offers::default()).on && !(only_home && in_map(app))
 }
 
+/// Seconds after which an unanswered offer no longer covers the game; the page still has it.
+const STALE: i64 = 60 * 60;
+
 /// Offers shown at once; the rest is on the page.
 const MOST: usize = 5;
 
@@ -53,7 +56,7 @@ impl hud::Panel for Offers {
             return None;
         }
         let log = w.app.log();
-        self.open = log::order(&log.trades).into_iter().filter(|t| !t.done).cloned().collect();
+        self.open = log::order(&log.trades).into_iter().filter(|t| !t.done && crate::window::local_time() - t.at < STALE).cloned().collect();
         self.chosen = log.chosen().map(|t| t.id);
         let seen: Vec<_> = self.open.iter().map(|t| (t.id, deals::age(t), t.here, t.messages.len(), &t.price)).collect();
         (!seen.is_empty()).then(|| hud::hash((seen, self.chosen, crate::lang::en(), format!("{:?}", (&self.deals.gelen, &self.deals.giden)))))
