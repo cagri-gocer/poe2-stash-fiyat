@@ -139,10 +139,10 @@ pub fn basis(c: &Check) -> String {
     let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
     let n = c.listings.len();
     let came = if n as u64 >= c.total { tf!("{n} ilan", "{n} listings") } else { tf!("{total} ilandan {n} tanesi geldi", "{n} of {total} listings") };
-    if !estimated(c) {
-        return came;
+    match c.counted().iter().filter(|x| **x).count() {
+        used if used > 0 && estimated(c) => tf!("{came}, tahmin {used} ilana dayanıyor", "{came}, estimate based on {used}"),
+        _ => came,
     }
-    tf!("{came}, tahmin {} ilana dayanıyor", "{came}, estimate based on {}", c.counted().iter().filter(|x| **x).count())
 }
 
 /// Whether the price shown was worked out from the listings.
@@ -703,6 +703,7 @@ fn presets(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
     }
     if let Some(p) = chosen {
         let (rows, options) = check::apply(&c.item, &c.first, p, share);
+        let options = keep_sale(options, &c.options);
         if rows != c.rows || options != c.options {
             u.app.check_again(rows, options);
             u.run(Ok(()));
@@ -934,6 +935,12 @@ fn conditions(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
         u.app.check_again(rows, options);
         u.run(Ok(()));
     }
+}
+
+/// How things are sold has nothing to do with the item, so a ready-made search leaves that as it was.
+pub fn keep_sale(o: Options, old: &Options) -> Options {
+    let Options { durum, fiyat, sure, sira, ters, odeme, .. } = old.clone();
+    Options { durum, fiyat, sure, sira, ters, odeme, ..o }
 }
 
 /// Why a search does not start.
