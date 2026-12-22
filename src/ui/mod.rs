@@ -16,6 +16,7 @@ pub mod maps;
 pub mod market;
 pub mod mods;
 pub mod notes;
+pub mod offers;
 pub mod raster;
 pub mod regex;
 pub mod search;
@@ -195,6 +196,7 @@ pub struct Ui {
     pub search: search::Page,
     pub clips: clips::Page,
     pub market_page: market::Page,
+    pub trades: trades::Page,
     pub maps_page: maps::Page,
     pub filter: filter::Page,
     pub regex: regex::Page,
@@ -241,6 +243,7 @@ impl Ui {
             search: Default::default(),
             clips: Default::default(),
             market_page: Default::default(),
+            trades: Default::default(),
             maps_page: Default::default(),
             filter: Default::default(),
             regex: Default::default(),
@@ -339,6 +342,7 @@ impl Ui {
     fn flush(&mut self) {
         notes::flush(self);
         settings::flush(self);
+        trades::flush(self);
     }
 
     // ---- the frame ----

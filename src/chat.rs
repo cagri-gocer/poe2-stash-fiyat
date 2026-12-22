@@ -1,6 +1,7 @@
 //! Oyuna yazı gönderme: bir tıklama ya da tuş basışı tek bir sohbet satırı ya da arama yazar.
 
 use crate::capture::{self, Clipboarded};
+use crate::lang::t;
 use crate::window;
 use std::time::Duration;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
@@ -21,10 +22,10 @@ fn pause(ms: u64) {
 pub fn send(text: &str, target: Into) -> Result<(), String> {
     let text = text.trim();
     if text.is_empty() || text.chars().count() > 450 || text.chars().any(char::is_control) {
-        return Err("Gönderilecek yazı boş, çok uzun ya da tek satır değil".into());
+        return Err(t("Gönderilecek yazı boş, çok uzun ya da tek satır değil", "The text is empty, too long or more than one line").into());
     }
     if !window::focus_game() {
-        return Err("Path of Exile 2 açık değil ya da öne getirilemedi".into());
+        return Err(t("Path of Exile 2 açık değil ya da öne getirilemedi", "Path of Exile 2 is not running or could not be brought to the front").into());
     }
     // Keys still held from the shortcut would turn the paste into something else.
     for _ in 0..50 {
@@ -33,7 +34,7 @@ pub fn send(text: &str, target: Into) -> Result<(), String> {
         }
         pause(10);
     }
-    let _keep = Clipboarded::put(text).ok_or("Pano başka bir program tarafından kullanılıyor")?;
+    let _keep = Clipboarded::put(text).ok_or(t("Pano başka bir program tarafından kullanılıyor", "Another program is using the clipboard"))?;
     let sent = match target {
         Into::Chat => {
             let opened = capture::press(&[VK_RETURN]);
@@ -48,7 +49,7 @@ pub fn send(text: &str, target: Into) -> Result<(), String> {
     };
     pause(60);
     if !sent || !capture::press(&[VK_RETURN]) {
-        return Err("Tuş gönderilemedi: oyun yönetici modundaysa bunu da öyle çalıştır".into());
+        return Err(t("Tuş gönderilemedi: oyun yönetici modundaysa bunu da öyle çalıştır", "The key press was refused: if the game runs as administrator, run this program so too").into());
     }
     pause(80); // the game must have read the clipboard before it is put back
     Ok(())

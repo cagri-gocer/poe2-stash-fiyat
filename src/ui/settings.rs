@@ -306,7 +306,7 @@ fn doubles(p: &crate::config::Prefs) -> Vec<String> {
 const KEY_WIDE: f32 = 124.0;
 
 /// A box that takes the next key pressed. Gives the new key, empty for none.
-fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
+pub fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
     let id = ui.make_persistent_id(("tuş", label));
     let (r, _) = ui.allocate_exact_size(vec2(KEY_WIDE, 27.0), Sense::hover());
     let resp = ui.interact(r, id, Sense::click());

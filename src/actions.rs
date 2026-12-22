@@ -81,15 +81,113 @@ pub fn check_listed(app: &App, tab: usize, n: usize) -> Done {
     Ok(())
 }
 
-/// Marks an offer as finished or not, or forgets it.
+/// Closes an open offer without a trade, or opens a closed one again and takes it out of the ledger.
 pub fn trade(app: &App, id: u64, forget: bool) {
     let mut log = app.log();
+    let mut undone = None;
     if forget {
         log.trades.retain(|t| t.id != id);
-    } else {
-        log.trades.iter_mut().filter(|t| t.id == id).for_each(|t| t.done = !t.done);
+    } else if let Some(t) = log.trades.iter_mut().find(|t| t.id == id) {
+        t.done = !t.done;
+        undone = t.saved.take();
     }
     log.version += 1;
+    drop(log);
+    if let Some(e) = undone {
+        app.ledger().remove(e);
+    }
+}
+
+/// Closes an offer as a trade that was made and writes it into the ledger.
+pub fn finish(app: &App, id: u64) {
+    let t = {
+        let mut log = app.log();
+        let Some(t) = log.trades.iter_mut().find(|t| t.id == id && t.saved.is_none()) else { return };
+        (t.done, t.ended) = (true, crate::window::local_time());
+        t.clone()
+    };
+    book(app, &t);
+}
+
+/// Writes a made trade into the ledger.
+pub fn book(app: &App, t: &crate::log::Trade) {
+    let e = app.ledger().add(t, true);
+    let mut log = app.log();
+    log.trades.iter_mut().filter(|o| o.id == t.id).for_each(|o| o.saved = e);
+    log.version += 1;
+}
+
+/// Trades made while the program was closed, found in the game's log.
+pub fn book_past(app: &App, log: &mut crate::log::Tracker) {
+    let made = std::mem::take(&mut log.accepted);
+    let mut all = app.ledger();
+    let seen = all.seen();
+    for t in made.iter().filter(|t| t.at > seen) {
+        if let Some(e) = all.add(t, false) {
+            log.trades.iter_mut().filter(|o| o.id == t.id).for_each(|o| o.saved = Some(e));
+        }
+    }
+    all.save_to(log.now);
+}
+
+/// Sends one answer about an offer. Every press writes at most one line into the game.
+pub fn answer(app: &App, t: &crate::log::Trade, a: &crate::deals::Answer) -> Done {
+    chat::send(&crate::deals::fill(&a.metin, t)?, Into::Chat)?;
+    if a.kapat {
+        let mut log = app.log();
+        log.trades.iter_mut().filter(|o| o.id == t.id).for_each(|o| o.done = true);
+        log.version += 1;
+    }
+    Ok(())
+}
+
+/// What a shortcut does with the chosen offer.
+pub fn offer_step(app: &App, step: crate::deals::Step) -> Done {
+    use crate::deals::Step;
+    if matches!(step, Step::Next | Step::Previous) {
+        app.log().step(step == Step::Next);
+        return Ok(());
+    }
+    let log = app.log();
+    // The goodbye goes on with the trade it began with, which the game has closed by then.
+    let now = crate::window::local_time();
+    let last = log.trades.iter().filter(|t| t.saved.is_some() && now - t.ended < 5 * 60).max_by_key(|t| t.ended);
+    let t = if step == Step::Goodbye { last.filter(|t| !crate::deals::said_goodbye(t.id)).or(log.chosen()) } else { log.chosen() };
+    let t = t.cloned().ok_or(crate::lang::t("Açık teklif yok", "No open offer"))?;
+    drop(log);
+    match step {
+        Step::Invite => chat::send(&crate::deals::fill("/invite {player}", &t)?, Into::Chat),
+        Step::Trade => chat::send(&crate::deals::fill("/tradewith {player}", &t)?, Into::Chat),
+        _ => goodbye(app, &t),
+    }
+}
+
+/// First press: thanks. Second press: the party ends. Never both at once.
+pub fn goodbye(app: &App, t: &crate::log::Trade) -> Done {
+    let d = app.lock().prefs.ticaret.clone();
+    let line = if crate::deals::thanked(t.id) { d.ayrilma(t.incoming) } else { &d.tesekkur };
+    chat::send(&crate::deals::fill(line, t)?, Into::Chat)?;
+    crate::deals::note_goodbye(t.id);
+    Ok(())
+}
+
+/// Lets the player pick a .wav file with Windows' own window.
+pub fn pick_sound(app: &App, put: impl FnOnce(&mut crate::deals::Deals, String)) -> Done {
+    let Some(f) = crate::sound::choose_file() else { return Ok(()) };
+    crate::sound::check(&f)?;
+    set_prefs(app, |p| put(&mut p.ticaret, f))
+}
+
+/// Writes the ledger as a table next to the program and shows the folder.
+pub fn export_ledger(app: &App) -> Result<String, String> {
+    let market = app.lock().market();
+    let text = app.ledger().csv(market.as_deref());
+    let (y, m, d) = crate::ledger::date(crate::window::local_time());
+    let name = format!("{}-{y}-{m:02}-{d:02}.csv", crate::lang::t("ticaret-defteri", "trade-ledger"));
+    let write = std::fs::write(app.cfg.dir.join(&name), text);
+    write.map_err(|e| tf!("Dosya yazılamadı: {e}", "The file could not be written: {e}"))?;
+    crate::window::open(&app.cfg.dir.to_string_lossy());
+    Ok(name)
 }
 
 /// Frames a place in a tab over the game; column and row from 1.

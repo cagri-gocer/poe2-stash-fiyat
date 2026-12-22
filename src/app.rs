@@ -5,6 +5,7 @@ use crate::config::{Alarm, Config, Prefs};
 use crate::data::Stats;
 use crate::filter;
 use crate::item::{Item, Rarity};
+use crate::ledger::Ledger;
 use crate::log::{self, Tracker};
 use crate::layout::{self, Calibration, Page, Spot, TabKind};
 use crate::net::Net;
@@ -155,6 +156,7 @@ pub struct App {
     pub cfg: Config,
     state: Mutex<State>,
     pub log: Mutex<Tracker>,
+    pub ledger: Mutex<Ledger>,
     wake: Condvar,
 }
 
@@ -495,6 +497,7 @@ impl App {
                 worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
             }),
             log: Mutex::new(Tracker::default()),
+            ledger: Mutex::new(Ledger::load(cfg.cache("defter.json"))),
             wake: Condvar::new(),
             cfg,
         };
@@ -551,6 +554,10 @@ impl App {
 
     pub fn log(&self) -> MutexGuard<'_, Tracker> {
         self.log.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn ledger(&self) -> MutexGuard<'_, Ledger> {
+        self.ledger.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Looks up one item; `at` shows the short answer there over the game.
@@ -625,6 +632,7 @@ impl App {
                     let mut t = Tracker::default();
                     if let Ok(x) = log::Tail::open(&path, &mut t) {
                         tail = Some(x);
+                        crate::actions::book_past(self, &mut t);
                         *self.log() = t;
                         let mut s = self.lock();
                         let path = Some(path.to_string_lossy().into_owned());
@@ -638,14 +646,20 @@ impl App {
             if let Some(t) = &mut tail {
                 let mut log = self.log();
                 match t.read(&mut log) {
-                    Ok(true) => {
-                        let offer = log.trades.last().cloned();
+                    Ok(new) => {
+                        let offer = log.trades.last().filter(|_| new).cloned();
+                        let (came, made) = (std::mem::take(&mut log.arrived), std::mem::take(&mut log.accepted));
                         drop(log);
+                        for m in made {
+                            crate::actions::book(self, &m);
+                        }
                         if let Some(o) = offer {
                             self.announce(&o);
                         }
+                        if let Some(c) = came.last() {
+                            self.arrived(c);
+                        }
                     }
-                    Ok(false) => {}
                     Err(_) => tail = None,
                 }
             }
@@ -653,17 +667,41 @@ impl App {
         }
     }
 
+    /// A new offer: sound, card over the game and the player's own Discord.
     fn announce(&self, o: &log::Trade) {
+        let afk = self.log().afk;
+        let shown = crate::ui::offers::on_screen(self);
         let mut s = self.lock();
-        if !s.prefs.ticaret_uyari {
-            return;
+        let deals = s.prefs.ticaret.clone();
+        let market = s.market.clone();
+        if s.prefs.ticaret_uyari && !shown {
+            let place = match (&o.tab, o.place) {
+                (Some(t), Some((x, y))) => tf!("{t} · {x}. sütun, {y}. satır", "{t} · column {x}, row {y}"),
+                _ => String::new(),
+            };
+            let lines = [tf!("{} almak istiyor", "{} wants to buy", o.player), o.item.clone(), o.price.clone(), place, o.note.clone()];
+            s.toast = Some((lines.into_iter().filter(|l| !l.is_empty()).collect(), Instant::now() + Duration::from_secs(9)));
         }
-        let place = match (&o.tab, o.place) {
-            (Some(t), Some((x, y))) => format!("{t} · {x}. sütun, {y}. satır"),
-            _ => String::new(),
-        };
-        let lines = [format!("{} almak istiyor", o.player), o.item.clone(), o.price.clone(), place, o.note.clone()];
-        s.toast = Some((lines.into_iter().filter(|l| !l.is_empty()).collect(), Instant::now() + Duration::from_secs(9)));
+        drop(s);
+        if deals.sesli {
+            crate::sound::play(deals.sound_for(&o.price, market.as_deref()), deals.ses_duzeyi);
+        }
+        deals.tell_discord(o, afk);
+    }
+
+    /// The buyer of an open offer came in.
+    fn arrived(&self, o: &log::Trade) {
+        let shown = crate::ui::offers::on_screen(self);
+        let mut s = self.lock();
+        let deals = s.prefs.ticaret.clone();
+        if s.prefs.ticaret_uyari && !shown {
+            let lines = vec![tf!("{} geldi", "{} is here", o.player), o.item.clone(), o.price.clone()];
+            s.toast = Some((lines, Instant::now() + Duration::from_secs(7)));
+        }
+        drop(s);
+        if deals.sesli {
+            crate::sound::play(&deals.ses_geldi, deals.ses_duzeyi);
+        }
     }
 
     /// Frames a place in a stash tab over the game for a while.
