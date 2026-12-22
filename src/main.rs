@@ -11,9 +11,11 @@ mod chat;
 mod check;
 mod config;
 mod data;
+mod deals;
 mod filter;
 mod item;
 mod layout;
+mod ledger;
 mod log;
 mod net;
 #[cfg(debug_assertions)]
@@ -21,6 +23,7 @@ mod prepare;
 mod price;
 mod render;
 mod report;
+mod sound;
 mod stash;
 mod ui;
 mod window;
@@ -79,6 +82,8 @@ const WINDOW_KEY: usize = 101;
 const WIKI_KEY: usize = 102;
 const FIND_KEY: usize = 103;
 const MACRO_KEYS: usize = 200;
+/// One for each of `deals::Step::ALL`.
+const OFFER_KEYS: usize = 1000;
 
 /// The quick answer goes away once the cursor has moved this far (at 1440p).
 const CARD_REACH: f32 = 110.0;
@@ -167,6 +172,12 @@ fn run() -> Result<()> {
             }),
             Event::Hotkey(FIND_KEY) => aside(&app, &busy, |app| {
                 if let Some(Err(e)) = hovered(app).map(|i| chat::send(&i.search_text(), chat::Into::Search)) {
+                    app.lock().tell(&e);
+                }
+            }),
+            Event::Hotkey(id) if id >= OFFER_KEYS => aside(&app, &busy, move |app| {
+                let step = deals::Step::ALL.get(id - OFFER_KEYS);
+                if let Some(Err(e)) = step.map(|s| actions::offer_step(app, *s)) {
                     app.lock().tell(&e);
                 }
             }),
@@ -299,7 +310,8 @@ fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool
     if in_game && p.oyun_tuslari {
         let chosen = [(CHECK_KEY, &p.tus_fiyat), (WINDOW_KEY, &p.tus_pencere), (WIKI_KEY, &p.tus_wiki), (FIND_KEY, &p.tus_bul)];
         let macros = p.makrolar.iter().enumerate().map(|(i, m)| (MACRO_KEYS + i, &m.tus));
-        for (id, name) in chosen.into_iter().chain(macros) {
+        let offers = deals::Step::ALL.iter().enumerate().filter_map(|(i, s)| Some((OFFER_KEYS + i, p.ticaret.tuslar.get(s.id())?)));
+        for (id, name) in chosen.into_iter().chain(macros).chain(offers) {
             if let Ok(k) = window::parse_key(name) {
                 if !out.iter().any(|(_, o, _)| *o == k) {
                     out.push((id, k, name.clone()));

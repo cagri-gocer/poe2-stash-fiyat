@@ -57,6 +57,19 @@ pub struct Trade {
     /// The player entered our area.
     pub here: bool,
     pub done: bool,
+    /// The whisper as it was written.
+    pub text: String,
+    /// Its line in the ledger, once the trade was made.
+    pub saved: Option<u64>,
+    /// When it was closed, 0 while it is open.
+    pub ended: i64,
+}
+
+/// Open offers before finished ones, newest first.
+pub fn order(all: &[Trade]) -> Vec<&Trade> {
+    let mut v: Vec<&Trade> = all.iter().collect();
+    v.sort_by_key(|t| (t.done, std::cmp::Reverse((t.at, t.id))));
+    v
 }
 
 #[derive(Default)]
@@ -67,6 +80,14 @@ pub struct Tracker {
     /// Own characters and their last known level.
     pub characters: BTreeMap<String, (String, u32)>,
     pub last_whisper: Option<String>,
+    /// The game answers for the player because nobody is there.
+    pub afk: bool,
+    /// Offers just closed by the game's own "Trade accepted.", until someone takes them.
+    pub accepted: Vec<Trade>,
+    /// Buyers who just came in, until someone takes them.
+    pub arrived: Vec<Trade>,
+    /// The offer the shortcuts work on, if the player picked one.
+    picked: Option<u64>,
     /// Whispers that are not trade offers, newest last: time, player, text.
     pub whispers: VecDeque<(i64, String, String)>,
     pub now: i64,
@@ -121,6 +142,9 @@ fn parse_offer(text: &str) -> Option<Trade> {
         messages: vec![],
         here: false,
         done: false,
+        text: text.into(),
+        saved: None,
+        ended: 0,
     })
 }
 
@@ -202,6 +226,7 @@ impl Tracker {
             self.leave(self.now);
             self.away = None;
             self.zone = None;
+            self.afk = false;
             return false;
         }
         let Some(at) = Self::stamp(line) else { return false };
@@ -217,12 +242,14 @@ impl Tracker {
         }
         // The game says so only after a quarter of an hour, so count up to the last thing that happened.
         if body.starts_with(": AFK mode is now ON") {
+            self.afk = true;
             self.away = self.away.or(self.current);
             self.leave(before);
             self.version += 1;
             return false;
         }
         if body.starts_with(": AFK mode is now OFF") {
+            self.afk = false;
             if let Some(i) = self.away.take() {
                 (self.current, self.entered) = (Some(i), at);
                 self.version += 1;
@@ -257,7 +284,12 @@ impl Tracker {
         } else if let Some(p) = text.strip_suffix(" has joined the area.") {
             self.others.insert(p.into());
             self.characters.remove(p);
-            self.trades.iter_mut().filter(|t| t.player == p).for_each(|t| t.here = true);
+            for t in self.trades.iter_mut().filter(|t| t.player == p) {
+                t.here = true;
+                if t.incoming && !t.done && !self.arrived.iter().any(|a| a.player == p) {
+                    self.arrived.push(t.clone());
+                }
+            }
         } else if let Some(p) = text.strip_suffix(" has left the area.") {
             self.trades.iter_mut().filter(|t| t.player == p).for_each(|t| t.here = false);
         } else if text == "Trade accepted." {
@@ -265,7 +297,8 @@ impl Tracker {
             let mut open: Vec<&mut Trade> = self.trades.iter_mut().filter(|t| t.here && !t.done).collect();
             let one = open.windows(2).all(|w| w[0].player == w[1].player);
             if let (true, Some(t)) = (one, open.first_mut()) {
-                t.done = true;
+                (t.done, t.ended) = (true, self.now);
+                self.accepted.push((*t).clone());
             }
         } else {
             changed = false;
@@ -293,7 +326,7 @@ impl Tracker {
             }
             return incoming;
         }
-        let shown = if incoming { text.to_string() } else { format!("Sen: {text}") };
+        let shown = if incoming { text.to_string() } else { tf!("Sen: {text}", "You: {text}") };
         match self.trades.iter_mut().rev().find(|t| t.player == who && !t.done) {
             Some(t) => t.messages.push(shown),
             None => {
@@ -306,9 +339,29 @@ impl Tracker {
         false
     }
 
+    /// The open offer the shortcuts work on: the picked one, else the newest.
+    pub fn chosen(&self) -> Option<&Trade> {
+        let open = |t: &&Trade| !t.done;
+        self.trades.iter().filter(open).find(|t| Some(t.id) == self.picked).or_else(|| order(&self.trades).into_iter().find(open))
+    }
+
+    pub fn pick(&mut self, id: u64) {
+        self.picked = Some(id);
+        self.version += 1;
+    }
+
+    /// Picks the open offer below (or above) the chosen one, going round at the ends.
+    pub fn step(&mut self, down: bool) {
+        let open: Vec<u64> = order(&self.trades).into_iter().filter(|t| !t.done).map(|t| t.id).collect();
+        let Some(at) = self.chosen().and_then(|c| open.iter().position(|id| *id == c.id)) else { return };
+        let n = open.len();
+        self.pick(open[if down { at + 1 } else { at + n - 1 } % n]);
+    }
+
     /// Forgets offers from before the program was started.
     fn settle(&mut self) {
         let recent = self.now - 15 * 60;
+        self.arrived.clear();
         self.trades.retain(|t| t.at > recent);
         self.whispers.retain(|w| w.0 > recent);
     }
@@ -437,10 +490,37 @@ mod tests {
         feed(&mut t, "10:01:00", ": Alici has joined the area.");
         assert!(t.trades[0].here && t.trades[0].messages == ["hala var mi"] && t.whispers.len() == 1);
         feed(&mut t, "10:02:00", ": Trade accepted.");
-        assert!(t.trades[0].done);
+        assert!(t.trades[0].done && t.accepted.len() == 1 && t.arrived.len() == 1);
         assert!(!feed(&mut t, "10:03:00", "@To Satici: Hi, I'd like to buy your 5 Divine Orb for my 900 Exalted Orb in Conquerors of Wraeclast."));
         let o = &t.trades[1];
         assert_eq!((o.incoming, o.item.as_str(), o.price.as_str(), o.place), (false, "5 Divine Orb", "900 Exalted Orb", None));
         assert_eq!(t.last_whisper.as_deref(), Some("Dost"));
+    }
+
+    #[test]
+    fn shortcuts_walk_through_the_open_offers() {
+        let mut t = Tracker::default();
+        for (i, who) in ["A", "B", "C"].iter().enumerate() {
+            feed(&mut t, &format!("10:00:0{i}"), &format!("@From {who}: Hi, I would like to buy your X{who} listed for 1 divine in Standard"));
+        }
+        let who = |t: &Tracker| t.chosen().map(|t| t.player.clone()).unwrap_or_default();
+        assert_eq!(who(&t), "C");
+        t.step(true);
+        assert_eq!(who(&t), "B");
+        t.step(false);
+        t.step(false);
+        assert_eq!(who(&t), "A");
+        // Once it is finished the newest open one is next.
+        t.trades[0].done = true;
+        assert_eq!(who(&t), "C");
+        feed(&mut t, "10:01:00", ": AFK mode is now ON. Autoreply \"x\"");
+        assert!(t.afk);
+    }
+
+    #[test]
+    fn open_offers_come_first() {
+        let t = |id: u64, at: i64, done: bool| Trade { id, at, done, ..parse_offer("Hi, I would like to buy your X in Standard").unwrap() };
+        let all = [t(1, 10, false), t(2, 40, true), t(3, 30, false), t(4, 30, false)];
+        assert_eq!(order(&all).iter().map(|t| t.id).collect::<Vec<_>>(), [4, 3, 1, 2]);
     }
 }

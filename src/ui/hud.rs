@@ -132,7 +132,7 @@ pub fn hash(v: impl std::hash::Hash) -> u64 {
 
 /// Every panel there is, in the order the settings list them.
 pub fn all() -> Vec<Box<dyn Panel>> {
-    vec![Box::new(super::maps::Recap::default())]
+    vec![Box::new(super::offers::Offers::default()), Box::new(super::maps::Recap::default())]
 }
 
 const TALLEST: f32 = 1000.0;
@@ -448,9 +448,11 @@ pub fn settings(ui: &mut egui::Ui) {
 #[cfg(debug_assertions)]
 pub fn picture(app: &Arc<App>, id: &str, press: Option<&str>) -> anyhow::Result<Canvas> {
     use anyhow::Context as _;
+    // "name:kucuk" shows the compact form.
+    let (id, small) = id.split_once(':').map_or((id, false), |(id, _)| (id, true));
     let world = World::new(app.clone(), Default::default());
     let mut s = Shown::new(all().into_iter().find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
-    let at = Place { small: place(&*s.panel).small, ..s.panel.first() };
+    let at = Place { small, ..s.panel.first() };
     s.panel.key(&world).context("panelde gösterilecek bir şey yok")?;
     s.inside = press.is_some();
     s.paint(&world, &at, 1.0);

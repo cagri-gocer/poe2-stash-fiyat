@@ -160,7 +160,7 @@ fn doubles(p: &crate::config::Prefs) -> Vec<String> {
 const KEY_WIDE: f32 = 124.0;
 
 /// A box that takes the next key pressed. Gives the new key, empty for none.
-fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
+pub fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<String> {
     let id = ui.make_persistent_id(("tuş", label));
     let (r, _) = ui.allocate_exact_size(vec2(KEY_WIDE, 27.0), Sense::hover());
     let resp = ui.interact(r, id, Sense::click());
@@ -192,8 +192,8 @@ fn key_box(u: &mut Ui, ui: &mut egui::Ui, label: &str, now: &str) -> Option<Stri
     let line = if waits { MOLTEN } else if resp.hovered() { VERDIGRIS } else { AXIS };
     ui.painter().rect(r, 3.0, TILE, Stroke::new(1.0_f32, line), StrokeKind::Inside);
     let (shown, ink) = match (waits, now.is_empty()) {
-        (true, _) => ("tuşa bas…", MOLTEN),
-        (_, true) => ("tuş yok", INK2),
+        (true, _) => (crate::lang::t("tuşa bas…", "press a key…"), MOLTEN),
+        (_, true) => (crate::lang::t("tuş yok", "no key"), INK2),
         _ => (now, INK),
     };
     let p = ui.painter().with_clip_rect(r.shrink(2.0).intersect(ui.clip_rect()));
