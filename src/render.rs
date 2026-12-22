@@ -423,6 +423,13 @@ impl Renderer {
 }
 
 fn fill(pm: &mut Pixmap, [x, y, w, h]: [f32; 4], [r, g, b]: [u8; 3], a: u8) {
+    // Only the part on the canvas: the drawing library does not like what reaches over its edge.
+    let (right, bottom) = ((x + w).min(pm.width() as f32), (y + h).min(pm.height() as f32));
+    let (x, y) = (x.max(0.0), y.max(0.0));
+    let (w, h) = (right - x, bottom - y);
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
     if let Some(rect) = Rect::from_xywh(x, y, w, h) {
         let mut paint = Paint::default();
         paint.set_color(Color::from_rgba8(r, g, b, a));
@@ -449,6 +456,19 @@ mod tests {
             big.save_png(d.join("bildirim.png")).unwrap();
             r.hud(&map_strip(Some(("Forge", 83)), (12, 1790), 304.0), 1.0).unwrap().save_png(d.join("serit.png")).unwrap();
         }
+    }
+
+    #[test]
+    fn shapes_may_reach_over_the_edge() {
+        let mut pm = Pixmap::new(40, 40).unwrap();
+        for v in [-60.3, -7.6, -0.4, 0.0, 33.7, 39.9, 55.0] {
+            for s in [0.2, 1.0, 7.7, 200.0] {
+                fill(&mut pm, [v, 3.3, s, 5.5], [255; 3], 255);
+                fill(&mut pm, [3.3, v, 5.5, s], [255; 3], 255);
+                fill(&mut pm, [v, v, s, s], [255; 3], 255);
+            }
+        }
+        assert_eq!(pm.pixel(39, 39).unwrap().alpha(), 255);
     }
 
     #[test]

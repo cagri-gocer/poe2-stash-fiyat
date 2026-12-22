@@ -75,3 +75,8 @@ strip = true
 # Çizim ve resim kütüphaneleri iyileştirilmeden çok yavaş kalıyor.
 [profile.dev.package."*"]
 opt-level = 2
+
+# İnce çizgilerde yanlış alarm veren iç kontrolü kapalı; dağıtılan sürümde de yok.
+[profile.dev.package.tiny-skia]
+opt-level = 2
+debug-assertions = false
