@@ -373,12 +373,20 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         let or = |ok: bool, t: String| if ok { t } else { "–".into() };
         let n = list.len();
-        tiles(ui, false, &[
+        let mut all = vec![
             (whole(n as f64), t("harita", "maps")),
             (or(total > 0, num(n as f64 * 3600.0 / total.max(1) as f64)), t("harita / saat", "maps / hour")),
             (or(n > 0, clock(in_maps / n.max(1) as i64)), t("ortalama süre", "average time")),
             (whole(list.iter().map(|r| r.deaths as f64).sum()), t("ölüm", "deaths")),
-        ]);
+        ];
+        let pace = crate::pace::session(&counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
+        if let Some(p) = pace {
+            all.push((super::stash::signed(p.hourly()).0.replace(" div", ""), t("div / saat", "div / hour")));
+        }
+        let r = ui.scope(|ui| tiles(ui, false, &all)).response;
+        if pace.is_some() {
+            tip(r, &super::stash::pace_tip());
+        }
         ui.add_space(6.0);
         if list.is_empty() {
             empty(ui, t("Bu aralıkta harita yok.", "No maps in this span."));

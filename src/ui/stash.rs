@@ -1055,13 +1055,33 @@ fn history(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
                     continue;
                 }
                 let Some(by) = since(days) else { continue };
-                let c = if by > 0.0 { GOOD } else if by < 0.0 { BAD } else { INK };
-                mixed(ui, &[(label, SMALL, INK2), ("  ", SMALL, INK2), (&format!("{}{} div", if by > 0.0 { "+" } else if by < 0.0 { "−" } else { "" }, num(by.abs())), BODY, c)]);
+                let c = signed(by).1;
+                mixed(ui, &[(label, SMALL, INK2), ("  ", SMALL, INK2), (&signed(by).0, BODY, c)]);
                 ui.add_space(8.0);
+            }
+            if let Some(p) = crate::pace::session(&list.iter().map(|w| (to_local(w.at), w.divine)).collect::<Vec<_>>(), &u.maps.visits).filter(|_| line.is_empty()) {
+                let (words, c) = signed(p.gain);
+                let speed = tf!(" · saatte {}", " · {} per hour", signed(p.hourly()).0);
+                let r = mixed(ui, &[(tr("Bu oturum", "This session"), SMALL, INK2), ("  ", SMALL, INK2), (&words, BODY, c), (&speed, SMALL, INK2)]);
+                tip(r, &pace_tip());
             }
         });
         line_chart(ui, &points, |x| when(to_local(x as u64)));
     });
+}
+
+/// "+2,4 div" and its colour.
+pub fn signed(v: f64) -> (String, Color32) {
+    let (sign, c) = if v > 0.0 { ("+", GOOD) } else if v < 0.0 { ("−", BAD) } else { ("", INK) };
+    (format!("{sign}{} div", num(v.abs())), c)
+}
+
+/// What the growth of the stash is and is not.
+pub fn pace_tip() -> [String; 2] {
+    [
+        tr("Stash artışı: bu oturumun ilk ve son sayımı arasındaki fark, oynadığın süreye bölünmüş", "Growth of the stash: this session's last count against its first, by the time played").into(),
+        tr("Yalnız sayılan public sekmeler; fiyatlar değişince de oynar", "Only the public tabs that are counted; it moves with the prices too").into(),
+    ]
 }
 
 /// Values over time with a readout under the cursor: x, y and what the readout says, its first line larger.
