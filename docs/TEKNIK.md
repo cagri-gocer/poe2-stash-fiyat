@@ -30,7 +30,7 @@ cargo test
 
 **Loot filtresi.** Değişiklikler dosyanın başına, iki işaret satırı arasına yazılır. Önceki hali `cache/filtre-yedek` içinde durur.
 
-**Çizim.** Pencere, oyun üstü paneller ve hideout sahnesi ekran kartı istemeden işlemcide çizilir ve yalnızca bir şey değişince yenilenir. Hideout'un ışık katmanlarını `examples/sahne.rs` üretir.
+**Çizim.** Pencere, oyun üstü paneller ve hideout sahnesi ekran kartı istemeden işlemcide çizilir ve yalnızca bir şey değişince yenilenir. Hideout'un kendisi Blender'da modellenip ışıklandırılır: sahne `sanat/hideout.blend` dosyasındadır; `blender -b --factory-startup --python sanat/hideout.py -- hepsi` onu koddan kurar ve her nesnenin ışığını ayrı katman olarak `data/sahne` içine yazar.
 
 ## Dosyalar
 

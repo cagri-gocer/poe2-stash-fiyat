@@ -30,7 +30,7 @@ cargo test
 
 **Loot filter.** Changes go to the top of the file between two marker lines. The previous version is kept in `cache/filtre-yedek`.
 
-**Drawing.** The window, the in-game panels and the hideout scene are drawn on the CPU, without a graphics card, and only when something changes. `examples/sahne.rs` makes the light layers of the hideout.
+**Drawing.** The window, the in-game panels and the hideout scene are drawn on the CPU, without a graphics card, and only when something changes. The hideout itself is modelled and lit in Blender: `sanat/hideout.blend` is the scene, and `blender -b --factory-startup --python sanat/hideout.py -- hepsi` builds it from code and writes one light layer per object into `data/sahne`.
 
 ## Files
 

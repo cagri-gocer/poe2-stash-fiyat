@@ -23,7 +23,7 @@ fn size(bytes: u64) -> String {
 /// One line about what the recorder does right now: short word, explanation, colour.
 pub fn state(s: &State) -> (String, String, Color32) {
     match s {
-        State::Off => (t("Kapalı", "Off").into(), t("Hiçbir şey kaydedilmiyor, bilgisayara yükü yok.", "Nothing is recorded and nothing is used.").into(), INK2),
+        State::Off => (t("Kapalı", "Off").into(), t("Açarsan ölümlerin ve sakladığın anlar burada klip olarak birikir. Kapalıyken bilgisayara yükü yok.", "Turn it on and your deaths and saved moments collect here as clips. While off it uses nothing.").into(), INK2),
         State::Waiting => (t("Oyunu bekliyor", "Waiting for the game").into(), t("Oyun açılınca kendiliğinden başlar.", "Starts by itself once the game is open.").into(), AMBER),
         State::Problem(why) => (t("Kaydedemiyor", "Cannot record").into(), tf!("{why}. Birazdan yeniden denerim.", "{why}. I will try again shortly."), BAD),
         State::Recording(i) => {
@@ -43,13 +43,10 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let look = u.app.replay.look();
     section(ui, |ui| switch(u, ui, &look));
     if look.library.clips.is_empty() {
-        section(ui, |ui| {
-            empty(ui, if u.d.prefs.kayit.acik {
-                t("Henüz klip yok. Ölünce ya da tuşa basınca ilk karen burada belirir.", "No clips yet. Your first one appears here when you die or press the key.")
-            } else {
-                t("Kaydı açarsan ölümlerin ve sakladığın anlar burada birikir.", "Turn recording on and your deaths and saved moments collect here.")
-            })
-        });
+        // While it is off, the line beside the button says what it is for.
+        if u.d.prefs.kayit.acik {
+            section(ui, |ui| empty(ui, t("Henüz klip yok. Ölünce ya da tuşa basınca ilk karen burada belirir.", "No clips yet. Your first one appears here when you die or press the key.")));
+        }
     } else {
         section(ui, |ui| film(u, ui, &look.library));
     }

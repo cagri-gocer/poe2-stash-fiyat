@@ -101,7 +101,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 14.0;
         if i == 0 {
             edged(ui, violet(), |ui| form(u, ui, &mut p));
-            results(u, ui, found.as_deref());
+            results(u, ui, &mut p, found.as_deref());
         } else {
             section(ui, |ui| bring(u, ui, &mut p));
             section(ui, |ui| book(u, ui, &mut p));
@@ -109,6 +109,33 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         }
     });
     u.search = p;
+}
+
+/// Turkish and English name, kind of item, and modifiers with their least value.
+type Starter = (&'static str, &'static str, &'static str, &'static [(&'static str, f64)]);
+const STARTERS: [Starter; 4] = [
+    ("Hızlı bot", "Fast boots", "armour.boots", &[("pseudo.pseudo_increased_movement_speed", 30.0), ("pseudo.pseudo_total_elemental_resistance", 60.0)]),
+    ("Can ve direnç yüzüğü", "Life and resistance ring", "accessory.ring", &[("pseudo.pseudo_total_life", 60.0), ("pseudo.pseudo_total_elemental_resistance", 60.0)]),
+    ("Spirit kolyesi", "Spirit amulet", "accessory.amulet", &[("explicit.stat_3981240776", 40.0)]),
+    ("Rarity yüzüğü", "Rarity ring", "accessory.ring", &[("explicit.stat_3917489142", 20.0)]),
+];
+
+/// Before the first search: ready-made ones that fill the form above.
+fn starters(ui: &mut egui::Ui, p: &mut Page) {
+    h2(ui, t("Nereden başlasam?", "Where to begin?"));
+    muted(ui, t("Birini seç, form dolsun; sayıları değiştirip ara. İlanlar burada belirir.", "Choose one to fill the form, change the numbers, then search. The listings appear here."));
+    ui.add_space(4.0);
+    chips(ui, |ui| {
+        for (tr, en, kind, mods) in STARTERS {
+            if btn(ui, t(tr, en)).clicked() {
+                let mut s = Search::default();
+                s.options.insert("type_filters/category".into(), kind.into());
+                let known = |id: &str| p.stats.iter().find(|s| s.id == id);
+                s.groups[0].lines = mods.iter().filter_map(|(id, min)| known(id).map(|m| Line { id: m.id.clone(), text: m.text.clone(), range: [Some(*min), None], ..Line::default() })).collect();
+                p.load(s);
+            }
+        }
+    });
 }
 
 fn run(u: &mut Ui, s: &Search) {
@@ -501,13 +528,9 @@ fn add_stat(ui: &mut egui::Ui, n: usize, typed: &mut String, all: &[StatText], g
 
 // ---- results ----
 
-fn results(u: &mut Ui, ui: &mut egui::Ui, found: Option<&Found>) {
+fn results(u: &mut Ui, ui: &mut egui::Ui, p: &mut Page, found: Option<&Found>) {
     let Some(f) = found else {
-        section(ui, |ui| {
-            ui.add_space(8.0);
-            centre(ui, t("Küre boş: yukarıya ne aradığını yaz, ilanlar burada belirsin.", "The orb is empty: say above what you seek and the listings appear here.").into(), INK2);
-            ui.add_space(8.0);
-        });
+        section(ui, |ui| starters(ui, p));
         return;
     };
     between(ui, 620.0, |ui, i| {

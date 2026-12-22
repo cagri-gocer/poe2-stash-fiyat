@@ -1,5 +1,5 @@
 //! Hideout'un görüntüsü: her nesnenin ışığı ayrı katmandır, canlı veriye göre açılıp kısılır.
-//! Katmanları `examples/sahne.rs` üretir.
+//! Modeller ve katmanlar Blender'dan gelir: `sanat/hideout.py`.
 
 use super::View;
 use egui::*;

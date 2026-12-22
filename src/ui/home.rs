@@ -124,7 +124,7 @@ fn pulse(u: &Ui, v: View) -> Pulse {
                 sat(if *c > 0.0 { GREEN } else { RED }, tip, Go::Market(e.name.clone()))
             });
             let rung = d.prefs.alarmlar.iter().filter(|a| a.caldi.is_some()).count();
-            let text = if rung > 0 { tf!("{rung} fiyat alarmı çaldı", "{rung} price alarms rang") } else if d.ready { format!("1 div = {} ex", num(d.exalted)) } else { t("Yükleniyor", "Loading").into() };
+            let text = if rung > 0 { if rung == 1 { t("1 fiyat alarmı çaldı", "1 price alarm rang").into() } else { tf!("{rung} fiyat alarmı çaldı", "{rung} price alarms rang") } } else if d.ready { format!("1 div = {} ex", num(d.exalted)) } else { t("Yükleniyor", "Loading").into() };
             Pulse { lit: d.ready, count: rung, text, sats: sats.collect(), ..Default::default() }
         }
         View::Trades => {
@@ -313,15 +313,30 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     {
         let mut p = p.clone();
         p.multiply_opacity(seen);
-        for (v, l) in live.iter().filter(|_| part >= 1.0) {
-            let Some(q) = art::place(*v) else { continue };
+        // From the back to the front; a name that would touch another one steps down.
+        let mut order: Vec<_> = live.iter().filter(|_| part >= 1.0).filter_map(|(v, l)| Some((v, l, art::place(*v)?))).collect();
+        order.sort_by(|a, b| a.2.foot.total_cmp(&b.2.foot));
+        let mut taken: Vec<Rect> = vec![];
+        for (v, l, q) in order {
             let warm = hot == Some(*v);
             let c = art::accent(*v);
             let x = spot(q.at).x;
-            let y = pic.top() + q.foot * pic.height();
-            let r = over(&p, pos2(x, y), Align2::CENTER_TOP, v.title(), display(if small { 13.5 } else { 17.0 }), if warm { c } else { INK });
+            let two = !small && (l.alert || l.count > 0 || l.clock.is_some() || *v == View::Stash);
+            let font = display(if small { 13.5 } else { 17.0 });
+            let mut size = p.layout_no_wrap(v.title().into(), font.clone(), INK).size() + vec2(4.0, 0.0);
+            if two {
+                let line = p.layout_no_wrap(l.text.chars().take(26).collect(), body(12.0), INK).size();
+                size = vec2(size.x.max(line.x), size.y + line.y);
+            }
+            let mut y = pic.top() + q.foot * pic.height();
+            let room = |y: f32| Rect::from_min_size(pos2(x - size.x / 2.0, y), size);
+            while let Some(o) = taken.iter().find(|o| o.intersects(room(y))) {
+                y = o.bottom() + 1.0;
+            }
+            taken.push(room(y));
+            let r = over(&p, pos2(x, y), Align2::CENTER_TOP, v.title(), font, if warm { c } else { INK });
             // Only what matters now has a second line; the rest tells it when pointed at.
-            if !small && (warm || l.alert || l.count > 0 || l.clock.is_some() || *v == View::Stash) {
+            if two || (warm && !small) {
                 let mut line = l.text.clone();
                 if let Some(s) = l.clock {
                     line = format!("{line} {}", clock(s));
