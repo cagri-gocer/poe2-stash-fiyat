@@ -127,6 +127,50 @@ pub fn same_as_quick(item: &Item, first: &[Row], p: Preset, pay: f64) -> bool {
     ask(p) == ask(Preset::Hizli)
 }
 
+/// One tier a modifier can have on the item.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Step {
+    /// 1 is the best.
+    pub tier: u32,
+    /// Item level it takes.
+    pub ilvl: u32,
+    /// As in [`Row::range`].
+    pub range: (f64, f64),
+    /// The item's own.
+    pub here: bool,
+}
+
+/// Every tier of a line's modifier, best first. Empty unless the item's own range and tier are found
+/// in the game's data just as the item names them.
+pub fn ladder(item: &Item, row: &Row) -> Vec<Step> {
+    let (Some(own), Some(tier)) = (row.range, row.tier.as_deref()) else { return vec![] };
+    let (Some(side), Some(number)) = (tier.get(..1), tier.get(1..).and_then(|n| n.parse::<u32>().ok())) else { return vec![] };
+    let tables = data::tables();
+    let groups: Vec<&Vec<usize>> = tables.groups.iter().filter(|(g, _)| !item.class.is_empty() && g.contains(&item.class)).map(|(_, f)| f).collect();
+    let less = row.value.is_some_and(|v| v < 0.0) && row.text.to_lowercase().contains("reduced");
+    let steps = |n: usize| -> Vec<Step> {
+        let of = |(at, (_, ilvl, text)): (usize, &(String, u32, String))| {
+            let spans = data::spread(text).1;
+            let mean = |f: fn(&(f64, f64)) -> f64| spans.iter().map(f).sum::<f64>() / spans.len().max(1) as f64;
+            let (a, b) = (mean(|s| s.0), mean(|s| s.1));
+            let range = if less { (-b, -a) } else { (a, b) };
+            let near = |a: f64, b: f64| (a - b).abs() < 0.01;
+            Step { tier: at as u32 + 1, ilvl: *ilvl, range, here: at as u32 + 1 == number && near(range.0, own.0) && near(range.1, own.1) }
+        };
+        tables.families[n].t.iter().enumerate().map(of).collect()
+    };
+    let mut found: Vec<Vec<Step>> = data::rolls()
+        .get(&data::template(&row.text).0)
+        .into_iter()
+        .flatten()
+        .filter(|n| tables.families[**n].k.eq_ignore_ascii_case(side) && (groups.is_empty() || groups.iter().any(|g| g.contains(n))))
+        .map(|n| steps(*n))
+        .filter(|s| s.iter().any(|s| s.here))
+        .collect();
+    found.dedup();
+    if found.len() == 1 { found.remove(0) } else { vec![] }
+}
+
 /// The cheapest way to buy a number of pieces.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Buy {
@@ -488,7 +532,8 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             min: f.value.map(|v| if whole { v } else { round(v - v.abs() * 0.1) }),
             max: None,
             on,
-            range: None,
+            // "reduced" is searched as less than nothing of "increased".
+            range: m.range.map(|(a, b)| if f.value.is_some_and(|v| (a > 0.0 && v < 0.0) || (b < 0.0 && v > 0.0)) { (-b, -a) } else { (a, b) }),
             twins,
         });
     }
@@ -1584,6 +1629,22 @@ Item Level: 80
         assert_eq!((&all[1]["type"], &all[1]["value"]["min"], &all[1]["filters"][1]["value"]["min"]), (&json!("count"), &json!(1), &json!(45.0)));
         let some = ask(Some(1));
         assert_eq!((ids(&some[0]).len(), &some[0]["value"]["min"]), (3, &json!(1)));
+    }
+
+    #[test]
+    fn a_line_knows_its_tiers() {
+        let text = "Item Class: Rings\nRarity: Rare\nX Y\nAmethyst Ring\n--------\nItem Level: 81\n--------\n{ Prefix Modifier \"Robust\" (Tier: 3) — Life }\n+92(80-99) to maximum Life\n{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Fire }\n+36(36-40)% to Fire Resistance\n{ Suffix Modifier \"of Ice\" }\n+30% to Cold Resistance\n";
+        let i = parse_clipboard(text).unwrap();
+        let r = rows(&i, &stats());
+        let row = |id: &str| r.iter().find(|r| r.id == id).unwrap();
+        let life = row("explicit.life");
+        assert_eq!((life.range, life.tier.as_deref()), (Some((80.0, 99.0)), Some("P3")));
+        let steps = ladder(&i, life);
+        assert_eq!(steps.iter().map(|s| (s.tier, s.ilvl, s.range)).take(3).collect::<Vec<_>>(), [(1, 54, (120.0, 139.0)), (2, 46, (100.0, 119.0)), (3, 38, (80.0, 99.0))]);
+        assert_eq!(steps.iter().filter(|s| s.here).map(|s| s.tier).collect::<Vec<_>>(), [3]);
+        // The text and the game's data do not agree, or the text says nothing.
+        assert!(ladder(&i, row("explicit.fire")).is_empty());
+        assert_eq!((row("explicit.cold").range, ladder(&i, row("explicit.cold")).len()), (None, 0));
     }
 
     #[test]

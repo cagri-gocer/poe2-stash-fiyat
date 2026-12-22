@@ -42,6 +42,9 @@ pub struct Mod {
     /// How good the roll is within its tier, 0 to 1.
     #[serde(default)]
     pub roll: Option<f64>,
+    /// Lowest and highest value of the tier, the mean where the line has several numbers.
+    #[serde(default)]
+    pub range: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -289,9 +292,11 @@ impl Head {
     }
 }
 
-/// Takes the ranges out of "+98(85-99) to maximum Life": the plain text and the mean roll.
-fn strip_ranges(line: &str) -> (String, Option<f64>) {
+/// Takes the ranges out of "+98(85-99) to maximum Life": the plain text, the mean roll and the range.
+fn strip_ranges(line: &str) -> (String, Option<f64>, Option<(f64, f64)>) {
     let (mut out, mut rest, mut rolls) = (String::new(), line, Vec::new());
+    // How far the line's numbers together could go below and above what they are.
+    let (mut below, mut above, mut ranged) = (0.0, 0.0, false);
     while let Some(open) = rest.find('(') {
         let Some(len) = rest[open..].find(')') else { break };
         let inner = &rest[open + 1..open + len];
@@ -304,6 +309,9 @@ fn strip_ranges(line: &str) -> (String, Option<f64>) {
                 let digits = out.rfind(|c: char| !c.is_ascii_digit() && c != '.').map_or(0, |i| i + out[i..].chars().next().map_or(1, char::len_utf8));
                 let v: f64 = out[digits..].parse().unwrap_or(lo);
                 let v = if digits > 0 && out[..digits].ends_with('-') && lo < 0.0 { -v } else { v };
+                below += v - lo.min(hi);
+                above += lo.max(hi) - v;
+                ranged = true;
                 if hi != lo {
                     rolls.push(((v - lo) / (hi - lo)).clamp(0.0, 1.0));
                 }
@@ -314,20 +322,27 @@ fn strip_ranges(line: &str) -> (String, Option<f64>) {
     }
     out.push_str(rest);
     let mean = (!rolls.is_empty()).then(|| rolls.iter().sum::<f64>() / rolls.len() as f64);
-    (out, mean)
+    let values = data::template(&out).1;
+    let range = (ranged && !values.is_empty()).then(|| {
+        let n = values.len() as f64;
+        let now = values.iter().sum::<f64>() / n;
+        let tidy = |v: f64| (v * 1000.0).round() / 1000.0;
+        (tidy(now - below / n), tidy(now + above / n))
+    });
+    (out, mean, range)
 }
 
 fn parse_mod_line(line: &str) -> Mod {
-    let (line, roll) = strip_ranges(line.split(" — ").next().unwrap_or(line));
+    let (line, roll, range) = strip_ranges(line.split(" — ").next().unwrap_or(line));
     let line = line.trim();
     const KINDS: [&str; 7] =
         ["implicit", "enchant", "rune", "fractured", "crafted", "desecrated", "augmented"];
     for kind in KINDS {
         if let Some(t) = line.strip_suffix(&format!("({kind})")) {
-            return Mod { kind: kind.into(), text: t.trim().into(), roll, ..Mod::default() };
+            return Mod { kind: kind.into(), text: t.trim().into(), roll, range, ..Mod::default() };
         }
     }
-    Mod { kind: "explicit".into(), text: line.into(), roll, ..Mod::default() }
+    Mod { kind: "explicit".into(), text: line.into(), roll, range, ..Mod::default() }
 }
 
 /// Parses an `item` object from `/api/trade2/fetch`.
@@ -366,9 +381,16 @@ pub fn parse_api(v: &Value) -> Item {
             });
             // Several modifiers can add up to one line; only a single one has a roll of its own.
             let single = m["mods"].as_array().is_some_and(|a| a.len() == 1);
-            let roll = bounds.filter(|_| single).and_then(|b| roll_of(&data::template(&text).1, &b));
+            let bounds = bounds.filter(|_| single);
+            let values = data::template(&text).1;
+            // Fixed numbers have no bounds; then it is unclear which are which.
+            let range = bounds.as_ref().filter(|b| !b.is_empty() && b.len() == values.len()).map(|b| {
+                let mean = |f: fn(&(f64, f64)) -> f64| b.iter().map(f).sum::<f64>() / b.len() as f64;
+                (mean(|x| x.0.min(x.1)), mean(|x| x.0.max(x.1)))
+            });
+            let roll = bounds.and_then(|b| roll_of(&values, &b));
             let tier = source["tier"].as_str().filter(|t| single && !t.is_empty()).map(String::from);
-            mods.push(Mod { kind: kind.into(), text, stat_id, tier, roll });
+            mods.push(Mod { kind: kind.into(), text, stat_id, tier, roll, range });
         }
     }
     let props = v["properties"]
@@ -476,6 +498,8 @@ mod tests {
             ("explicit", "+20 to Accuracy Rating", Some("P8")),
             ("explicit", "-12% to Chaos Resistance", Some("S2")),
         ]);
+        assert_eq!(i.mods.iter().map(|m| m.range).collect::<Vec<_>>(), [None, Some((15.0, 19.0)), Some((16.0, 20.0)), Some((-20.0, -10.0))]);
+        assert_eq!(parse_mod_line("Adds 12(10-14) to 25(21-27) Fire Damage").range, Some((15.5, 20.5)));
         assert_eq!((i.mods[1].roll, i.mods[3].roll), (Some(1.0), Some(0.8)));
         let d = i.dps().unwrap();
         assert!((d[0] - 89.7).abs() < 0.01 && (d[1] - 135.2).abs() < 0.01, "{d:?}");

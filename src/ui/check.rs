@@ -1027,7 +1027,7 @@ pub fn traits(ui: &mut egui::Ui, l: &Listing, wide: bool) {
         muted(ui, line.join(" · "));
     }
     for (t, tier) in &l.mods {
-        mod_line(ui, &Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None });
+        mod_line(ui, &Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None, range: None });
     }
 }
 
