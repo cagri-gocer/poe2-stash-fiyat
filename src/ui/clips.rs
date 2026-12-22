@@ -291,7 +291,10 @@ fn choices(u: &mut Ui, ui: &mut egui::Ui, look: &Look) {
         }
         if btn(ui, t("Klasörü aç", "Open folder")).clicked() {
             let _ = std::fs::create_dir_all(&look.library.dir);
-            open(u, look.library.dir.clone());
+            // There may be nothing in it yet.
+            let dir = u.d.prefs.kayit.folder(&u.app.cfg.cache(""));
+            let _ = std::fs::create_dir_all(&dir);
+            open(u, dir);
         }
     });
     if s != old {

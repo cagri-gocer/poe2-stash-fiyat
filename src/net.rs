@@ -392,7 +392,7 @@ fn describe(e: ureq::Error) -> anyhow::Error {
                 .unwrap_or_default();
             anyhow!("HTTP {code} {msg}")
         }
-        ureq::Error::Transport(t) => anyhow!("bağlantı hatası: {:?}", t.kind()),
+        ureq::Error::Transport(t) => anyhow!("{}: {:?}", crate::lang::t("bağlantı hatası", "connection error"), t.kind()),
     }
 }
 

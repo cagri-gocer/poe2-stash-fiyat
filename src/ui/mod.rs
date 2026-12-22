@@ -120,7 +120,7 @@ impl View {
             ("Ölümlerin ve kaydettiğin anlar", "Your deaths and the moments you kept"),
             ("Filtren değerli bir şeyi gizliyor mu?", "Is your filter hiding something valuable?"),
             ("Oyunun arama kutusuna yapıştıracağın metni kurar", "Builds the text for the game's search box"),
-            ("Bir eşyaya gelebilen modlar, tier'ları ve ağırlıkları", "Which mods an item can roll, and their tiers"),
+            ("Bir eşyaya gelebilen modlar, tier'ları", "Which mods an item can roll, and their tiers"),
             ("Perde perde yol, kalıcı ödülleri kaçırma", "The road act by act, no permanent reward missed"),
             ("Aklında tutma, buraya yaz", "Do not remember it, write it down"),
             ("Dil, tuşlar, oyun içi paneller, hesap", "Language, keys, in-game panels, account"),

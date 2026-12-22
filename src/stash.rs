@@ -1,5 +1,6 @@
 //! Public stash sekmelerini resmi trade sitesinden konumlarıyla okur.
 
+use crate::lang::t as tr;
 use crate::item::{self, Item};
 use crate::layout::{Page, Placed, Pos, TabKind};
 use crate::net::Net;
@@ -35,12 +36,12 @@ fn query(account: &str, category: Option<&str>, sort: &str) -> Value {
 
 /// Reads every public tab.
 pub fn load(net: &mut Net, league: &str, account: &str, mut progress: impl FnMut(String)) -> Result<Vec<Page>> {
-    progress("Public sekmeler aranıyor…".into());
+    progress(tr("Public sekmeler aranıyor…", "Looking for public tabs…").into());
     let mut batches = Vec::new();
     let (id, ids, total) = net.search(league, &query(account, None, "asc"))?;
     if total as usize > ids.len() {
         for c in SPLIT {
-            progress(format!("{total} eşya bulundu, aranıyor: {c}"));
+            progress(tf!("{total} eşya bulundu, aranıyor: {c}", "{total} items found, searching: {c}"));
             let (id, ids, t) = net.search(league, &query(account, Some(c), "asc"))?;
             if t as usize > ids.len() {
                 let (id, ids, _) = net.search(league, &query(account, Some(c), "desc"))?;
@@ -57,7 +58,7 @@ pub fn load(net: &mut Net, league: &str, account: &str, mut progress: impl FnMut
         let new: Vec<String> = ids.into_iter().filter(|i| seen.insert(i.clone())).collect();
         for chunk in new.chunks(10) {
             listings.extend(net.fetch(&qid, chunk)?);
-            progress(format!("Eşyalar okunuyor: {} / {total}", listings.len()));
+            progress(tf!("Eşyalar okunuyor: {} / {total}", "Reading items: {} / {total}", listings.len()));
         }
     }
     if (listings.len() as u64) < total {

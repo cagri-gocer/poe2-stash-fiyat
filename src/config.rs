@@ -72,7 +72,7 @@ impl Config {
         };
         let path = dir.join("config.toml");
         if !path.exists() {
-            std::fs::write(&path, TEMPLATE).with_context(|| format!("{} yazılamadı", path.display()))?;
+            std::fs::write(&path, TEMPLATE).with_context(|| crate::tf!("{} yazılamadı", "{} could not be written", path.display()))?;
             println!("Ayar dosyası oluşturuldu: {}", path.display());
         }
         let text = std::fs::read_to_string(&path)?;

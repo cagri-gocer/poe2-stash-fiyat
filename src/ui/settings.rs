@@ -150,7 +150,7 @@ fn program(u: &mut Ui, ui: &mut egui::Ui) {
 }
 
 fn backup(u: &mut Ui) {
-    let (y, m, d) = day_of(crate::window::local_time());
+    let (d, m, y) = day_of(crate::window::local_time());
     let dir = u.app.cfg.dir.join("yedek");
     let file = dir.join(format!("stash-fiyat-{y}-{m:02}-{d:02}.json"));
     let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| update::backup(&u.app.cfg.cache(""), &file));

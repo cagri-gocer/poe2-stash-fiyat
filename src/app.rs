@@ -1,5 +1,6 @@
 //! Ortak durum ve arka plan fiyatlama işçisi.
 
+use crate::lang::t as tr;
 use crate::check::{Check, FilterNote, Options, Row};
 use crate::config::{Alarm, Config, Prefs};
 use crate::data::Stats;
@@ -153,6 +154,9 @@ pub struct Worth {
     pub divine: f64,
     pub items: usize,
     pub exalted: f64,
+    /// Value of each tab; missing in older records.
+    #[serde(default)]
+    pub tabs: Vec<(String, f64)>,
 }
 
 const WORTH_EVERY: u64 = 10 * 60;
@@ -276,8 +280,8 @@ impl State {
         if lines.is_empty() {
             return false;
         }
-        self.say(format!("Fiyat alarmı: {}", lines.join(", ")));
-        lines.insert(0, "Fiyat alarmı".into());
+        self.say(tf!("Fiyat alarmı: {}", "Price alarm: {}", lines.join(", ")));
+        lines.insert(0, tr("Fiyat alarmı", "Price alarm").into());
         self.toast = Some((lines, Instant::now() + Duration::from_secs(12)));
         true
     }
@@ -307,8 +311,8 @@ impl State {
 
     pub fn status(&self) -> String {
         match self.calibrating {
-            Some(None) => return "İmleci ızgaranın SOL ÜST köşesine getir ve Ctrl'ye bas (Esc: vazgeç)".into(),
-            Some(Some(_)) => return "Şimdi SAĞ ALT köşeye getir ve Ctrl'ye bas (Esc: vazgeç)".into(),
+            Some(None) => return tr("İmleci ızgaranın SOL ÜST köşesine getir ve Ctrl'ye bas (Esc: vazgeç)", "Move the cursor to the TOP LEFT corner of the grid and press Ctrl (Esc: cancel)").into(),
+            Some(Some(_)) => return tr("Şimdi SAĞ ALT köşeye getir ve Ctrl'ye bas (Esc: vazgeç)", "Now move to the BOTTOM RIGHT corner and press Ctrl (Esc: cancel)").into(),
             None => {}
         }
         if let Some((m, _)) = &self.message {
@@ -328,15 +332,15 @@ impl State {
                 _ => {}
             }
         }
-        let mut s = format!("{} · {} · {} eşya", page.name, page.kind.name(), page.items.len());
+        let mut s = tf!("{} · {} · {} eşya", "{} · {} · {} items", page.name, page.kind.name(), page.items.len());
         if page.folder {
-            s.push_str(" · klasör");
+            s.push_str(tr(" · klasör", " · folder"));
         }
         if total > 0.0 {
-            s.push_str(&format!(" · toplam {} div ({} ex)", amount(total), amount(total * self.rates().exalted)));
+            s.push_str(&tf!(" · toplam {} div ({} ex)", " · total {} div ({} ex)", amount(total), amount(total * self.rates().exalted)));
         }
         if waiting > 0 {
-            s.push_str(&format!(" · {waiting} bekliyor"));
+            s.push_str(&tf!(" · {waiting} bekliyor", " · {waiting} waiting"));
         }
         for a in [&self.notice, &self.activity].into_iter().flatten() {
             s.push_str(&format!(" · {a}"));
@@ -349,7 +353,7 @@ impl State {
         if let Some((i, kind, folder)) = layout::find_tab(&self.pages, &spot, &item, &self.calibration) {
             (self.current, self.scope) = (i, Scope::Tab);
             (self.pages[i].kind, self.pages[i].folder) = (kind, folder);
-            self.say(format!("Sekme okundu: {} ({} eşya)", self.pages[i].name, self.pages[i].items.len()));
+            self.say(tf!("Sekme okundu: {} ({} eşya)", "Tab read: {} ({} items)", self.pages[i].name, self.pages[i].items.len()));
             return;
         }
         self.scope = Scope::Tab;
@@ -361,7 +365,7 @@ impl State {
         if let Some(pos) = spot.on(page.kind, page.folder, &self.calibration) {
             page.put(pos, item);
         }
-        self.say("Bu eşya public sekmelerde yok, tek başına eklendi (sekme özel ya da siteye henüz düşmedi)");
+        self.say(tr("Bu eşya public sekmelerde yok, tek başına eklendi (sekme özel ya da siteye henüz düşmedi)", "This item is in no public tab, so it was added on its own (the tab is private or not on the site yet)"));
     }
 
     /// Takes over a fresh answer from the site. Tabs it stopped listing are kept for a while.
@@ -382,10 +386,10 @@ impl State {
         });
         self.notice = if !missing.is_empty() {
             let names: Vec<&str> = missing.iter().map(|p| p.name.as_str()).collect();
-            Some(format!("{} şu an trade sitesinde yok, eski liste gösteriliyor", names.join(", ")))
+            Some(tf!("{} şu an trade sitesinde yok, eski liste gösteriliyor", "{}: not on the trade site right now, showing the last known list", names.join(", ")))
         } else if nothing && !self.hidden.is_empty() {
             let names: Vec<&str> = self.hidden.iter().map(|p| p.name.as_str()).collect();
-            Some(format!("trade sitesinde yalnızca gizli sekmen var ({}), diğerleri yok", names.join(", ")))
+            Some(tf!("trade sitesinde yalnızca gizli sekmen var ({}), diğerleri yok", "the trade site only has your hidden tab ({}), none of the others", names.join(", ")))
         } else if nothing {
             Some("trade sitesinde public sekmen yok".into())
         } else {
@@ -490,7 +494,7 @@ impl App {
                 calibration,
                 calibrating: None,
                 message: None,
-                activity: Some("piyasa verisi yükleniyor".into()),
+                activity: Some(tr("piyasa verisi yükleniyor", "loading market prices").into()),
                 prices: HashMap::new(),
                 market: None,
                 account,
@@ -809,13 +813,13 @@ impl App {
         if account && !known && (s.reload || age.is_none_or(|a| a > TABS_MISS)) {
             s.reload = true;
             s.pending = Some((spot, item));
-            s.say("Stash okunuyor…");
+            s.say(tr("Stash okunuyor…", "Reading your stash…"));
         } else {
             s.pending = None;
             s.place(spot, item);
             s.reload |= account && s.stale();
             if !account {
-                s.say("Tek eşya okundu. Tüm stash için pencereye hesap adını yaz");
+                s.say(tr("Tek eşya okundu. Tüm stash için pencereye hesap adını yaz", "Read one item. For the whole stash enter your account name in the window"));
             }
         }
         self.wake.notify_all();
@@ -828,13 +832,13 @@ impl App {
         s.visible = true;
         if self.has_account(s) && s.tabs_loaded.is_none() {
             s.reload = true;
-            s.say("Stash okunuyor…");
+            s.say(tr("Stash okunuyor…", "Reading your stash…"));
         } else {
             let (kind, folder) = (s.page().kind, s.page().folder);
             if let Some(pos) = spot.on(kind, folder, &s.calibration) {
                 s.page_mut().remove_at(pos);
             }
-            s.say("Burada eşya yok. İmleci bir eşyanın üzerine getirip tekrar bas");
+            s.say(tr("Burada eşya yok. İmleci bir eşyanın üzerine getirip tekrar bas", "No item here. Point at an item and press again"));
         }
         self.wake.notify_all();
     }
@@ -846,12 +850,12 @@ impl App {
         s.visible = true;
         s.scope = Scope::Tab;
         if !self.has_account(s) {
-            s.say("Tüm stash için pencereye hesap adını yaz");
+            s.say(tr("Tüm stash için pencereye hesap adını yaz", "For the whole stash enter your account name in the window"));
         } else if reload || s.tabs_loaded.is_none() {
             s.reload = true;
-            s.say("Stash okunuyor…");
+            s.say(tr("Stash okunuyor…", "Reading your stash…"));
         } else if s.pages.len() == 1 {
-            s.say("Public sekme bulunamadı. Oyunda sekmeyi public yapıp sekmeleri yenile");
+            s.say(tr("Public sekme bulunamadı. Oyunda sekmeyi public yapıp sekmeleri yenile", "No public tab found. Make a tab public in the game, then refresh the tabs"));
         } else {
             s.current = (s.current + 1) % s.pages.len();
             if s.current == 0 && s.pages[0].items.is_empty() {
@@ -956,7 +960,7 @@ impl App {
                 Ok(w) => break w,
                 Err(e) => {
                     eprintln!("Başlatılamadı, 30 sn sonra yeniden denenecek: {e:#}");
-                    self.update(|s| s.activity = Some(format!("henüz başlayamadı, kendisi yeniden deniyor: {e}")));
+                    self.update(|s| s.activity = Some(tf!("henüz başlayamadı, kendisi yeniden deniyor: {e}", "could not start yet, trying again by itself: {e}")));
                     std::thread::sleep(Duration::from_secs(30));
                 }
             }
@@ -996,7 +1000,7 @@ impl<'a> Worker<'a> {
         let league = if app.cfg.lig == "auto" {
             let v = net.trade_data("leagues", &app.cfg.cache("ligler.json"))?;
             let first = v["result"].as_array().into_iter().flatten().find(|l| l["realm"] == "poe2");
-            first.and_then(|l| l["id"].as_str()).context("lig listesi okunamadı")?.to_string()
+            first.and_then(|l| l["id"].as_str()).context(tr("lig listesi okunamadı", "the list of leagues could not be read"))?.to_string()
         } else {
             app.cfg.lig.clone()
         };
@@ -1057,7 +1061,7 @@ impl<'a> Worker<'a> {
         self.price_instantly();
         if blocked {
             // Pricing shares this limit, so there is nothing else to do meanwhile.
-            self.set_activity(Some(format!("trade sitesi hız sınırı, sekmeler {} sonra okunacak", clock(wait))));
+            self.set_activity(Some(tf!("trade sitesi hız sınırı, sekmeler {} sonra okunacak", "trade site rate limit, tabs will be read in {}", clock(wait))));
             return Duration::from_secs(1);
         }
 
@@ -1070,10 +1074,10 @@ impl<'a> Worker<'a> {
         };
         let wait = self.net.search_delay();
         if !wait.is_zero() {
-            self.set_activity(Some(format!("site sınırı, {} sonra devam", clock(wait))));
+            self.set_activity(Some(tf!("site sınırı, {} sonra devam", "site limit, continuing in {}", clock(wait))));
             return wait;
         }
-        self.set_activity(Some(format!("aranıyor: {}", item.label())));
+        self.set_activity(Some(tf!("aranıyor: {}", "searching: {}", item.label())));
         let account = self.app.lock().account.clone();
         let outcome = match price::from_trade(&mut self.net, &self.market, &self.stats, &self.league, &account, &item) {
             Ok(Some(p)) => Outcome::Priced(p, unix_now() + TRADE_TTL),
@@ -1122,7 +1126,7 @@ impl<'a> Worker<'a> {
         };
         let wait = self.net.ask_delay(3);
         if !wait.is_zero() {
-            self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site limit, price search in {}", clock(wait))));
+            self.set_activity(Some(tf!("trade sitesi hız sınırı, fiyat araması {} sonra", "trade site rate limit, price search in {}", clock(wait))));
             return Some(wait.min(Duration::from_millis(500)));
         }
         let own = {
@@ -1309,17 +1313,22 @@ impl<'a> Worker<'a> {
         if recent || s.tabs_loaded.is_none() || s.pages.len() < 2 {
             return;
         }
-        let (mut divine, mut items) = (0.0, 0);
-        for p in s.pages[1..].iter().flat_map(|p| &p.items) {
-            match s.label(&p.item) {
-                Label::Pending => return,
-                Label::Priced(x) => divine += x.divine * p.item.stack as f64,
-                _ => {}
+        let (mut items, mut tabs) = (0, vec![]);
+        for page in &s.pages[1..] {
+            let mut own = 0.0;
+            for p in &page.items {
+                match s.label(&p.item) {
+                    Label::Pending => return,
+                    Label::Priced(x) => own += x.divine * p.item.stack as f64,
+                    _ => {}
+                }
+                items += 1;
             }
-            items += 1;
+            tabs.push((page.name.clone(), own));
         }
+        let divine = tabs.iter().map(|t| t.1).sum();
         let exalted = self.market.exalted_per_divine;
-        s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted });
+        s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted, tabs });
         if let Ok(b) = serde_json::to_vec(&s.worth) {
             let _ = std::fs::write(self.app.cfg.cache("servet.json"), b);
         }
@@ -1367,7 +1376,7 @@ impl<'a> Worker<'a> {
                     if blocked {
                         s.reload = true; // `step` waits for the limit and shows the time left
                     } else {
-                        s.notice = Some(format!("sekmeler okunamadı ({e}), 5 dakikada bir yeniden denenecek"));
+                        s.notice = Some(tf!("sekmeler okunamadı ({e}), 5 dakikada bir yeniden denenecek", "tabs could not be read ({e}), trying again every 5 minutes"));
                     }
                     return;
                 }
@@ -1379,7 +1388,7 @@ impl<'a> Worker<'a> {
             let n = s.pages.len() - 1;
             s.recheck = (s.notice.is_some() && s.rechecks_left > 0).then(|| Instant::now() + RECHECK);
             if !quiet {
-                s.say(format!("{n} sekme yüklendi"));
+                s.say(tf!("{n} sekme yüklendi", "{n} tabs loaded"));
             }
             if let Some((spot, item)) = s.pending.clone() {
                 let known = layout::find_tab(&s.pages, &spot, &item, &s.calibration).is_some();
@@ -1391,7 +1400,7 @@ impl<'a> Worker<'a> {
                 }
             }
             if let (Some(why), false) = (&s.notice, quiet) {
-                s.say(format!("{why}. Gelene kadar 5 dakikada bir yeniden bakılacak"));
+                s.say(tf!("{why}. Gelene kadar 5 dakikada bir yeniden bakılacak", "{why}. Looking again every 5 minutes until it is back"));
             }
         });
     }

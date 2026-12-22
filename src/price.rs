@@ -79,7 +79,7 @@ impl Market {
             let got: Vec<_> = std::thread::scope(|s| {
                 let ask = |(t, path): (&'static str, &str)| net.get_json(&format!("{NINJA}/{path}"), &[("league", league), ("type", t)]);
                 let running: Vec<_> = part.iter().map(|p| s.spawn(move || ask(*p))).collect();
-                running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err(anyhow!("beklenmeyen yanıt")))).collect()
+                running.into_iter().map(|r| r.join().unwrap_or_else(|_| Err(anyhow!("{}", crate::lang::t("beklenmeyen yanıt", "unexpected answer"))))).collect()
             });
             for ((t, path), res) in part.iter().zip(got) {
                 match res {
