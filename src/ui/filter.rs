@@ -415,7 +415,7 @@ fn scene(u: &mut Ui, ui: &mut egui::Ui, a: &Audit) {
                 }
                 text(ui, &e.name, 15.0, INK);
             });
-            text(ui, price(Some(e.divine), &u.d), BODY, MOLTEN);
+            text(ui, apiece(e.divine, u.d.exalted), BODY, MOLTEN);
             muted(ui, format!("{} · {}", if e.verdict.shown { tr("gösterir", "shows") } else { tr("gizler", "hides") }, rule(&e.verdict)));
             if let Some(n) = sound(&e.verdict) {
                 muted(ui, tf!("Ses {n}", "Sound {n}"));
@@ -786,7 +786,7 @@ fn table(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
                 let r = lines(ui, &e.name, INK, &e.best.as_ref().map_or(String::new(), |b| tf!("en değerlisi {b}", "best is {b}")));
                 tip(r, &[e.name.clone(), e.best.as_ref().map_or(String::new(), |b| tf!("En değerli unique: {b}", "Best unique: {b}")), rule(&e.verdict)]);
             }
-            1 => drop(say(ui, num(e.divine * ex))),
+            1 => drop(say(ui, part(e.divine * ex))),
             2 if wide => ground(ui, e, high),
             2 => {
                 ui.vertical(|ui| {

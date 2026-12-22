@@ -630,7 +630,10 @@ fn hover_card(ui: &mut egui::Ui, d: &Live, i: &Entry) {
             Some(v) => {
                 let big = if v >= 1.0 { format!("{} div", num(v)) } else { format!("{} ex", num(v * d.exalted)) };
                 ui.label(RichText::new(big).font(display(22.0)).color(MOLTEN));
-                muted(ui, format!("{} div · {} ex · {} c", num(v), num(v * d.exalted), num(v * d.chaos)));
+                let line = super::kit::sums(v, d.exalted, d.chaos);
+                if line.len() > 1 {
+                    muted(ui, line.join(" · "));
+                }
                 muted(ui, source(i));
             }
             None => {
@@ -897,7 +900,7 @@ fn value(ui: &mut egui::Ui, d: &Live, i: &Entry, c: Field) {
             say(ui, whole(i.stack as f64));
         }
         Field::Unit => {
-            say(ui, opt(i.unit.map(|v| v * d.exalted)));
+            say(ui, i.unit.map_or("–".into(), |v| if i.stack > 1 { part(v * d.exalted) } else { num(v * d.exalted) }));
         }
         Field::Exalted if i.total.is_none() => {
             muted(ui, if i.known == Known::Failed { tr("hata", "error") } else { i.known.text() }).on_hover_text(i.known.text());
@@ -910,7 +913,8 @@ fn value(ui: &mut egui::Ui, d: &Live, i: &Entry, c: Field) {
             say(ui, opt(i.total.map(|v| v * d.chaos)));
         }
         Field::Divine => {
-            text(ui, opt(i.total), BODY, if i.total.is_some_and(|v| v >= 1.0) { MOLTEN } else { INK });
+            let v = i.total.map_or("–".into(), |v| if v > 0.0 && v < 0.1 { tr("<0,1", "<0.1").into() } else { num(v) });
+            text(ui, v, BODY, if i.total.is_some_and(|v| v >= 1.0) { MOLTEN } else { INK });
         }
         Field::Source => {
             let t = match i.known {

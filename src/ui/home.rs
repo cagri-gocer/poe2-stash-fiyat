@@ -120,7 +120,7 @@ fn pulse(u: &Ui, v: View) -> Pulse {
             let mut movers: Vec<_> = entries.iter().filter(|e| e.base.is_none() && e.volume > 200.0 && e.divine * d.exalted > 1.0).filter_map(|e| Some((e, e.change?))).collect();
             movers.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
             let sats = movers.iter().take(8).map(|(e, c)| {
-                let tip = vec![e.name.clone(), price(Some(e.divine), d), tf!("7 günde {}{}%", "{}{}% in 7 days", if *c > 0.0 { "+" } else { "" }, whole(*c))];
+                let tip = vec![e.name.clone(), apiece(e.divine, d.exalted), tf!("7 günde {}{}%", "{}{}% in 7 days", if *c > 0.0 { "+" } else { "" }, whole(*c))];
                 sat(if *c > 0.0 { GREEN } else { RED }, tip, Go::Market(e.name.clone()))
             });
             let rung = d.prefs.alarmlar.iter().filter(|a| a.caldi.is_some()).count();
@@ -130,7 +130,15 @@ fn pulse(u: &Ui, v: View) -> Pulse {
         View::Trades => {
             let open: Vec<_> = d.trades.iter().filter(|t| !t.done).collect();
             let sats = open.iter().rev().take(10).rev().map(|o| sat(if o.incoming { ON } else { None }, vec![o.item.clone(), o.price.clone(), o.player.clone()], Go::Page));
-            let text = if open.is_empty() { t("Bekleyen yok", "Nobody waiting").into() } else { tf!("{} açık mesaj", "{} open offers", open.len()) };
+            let text = if open.is_empty() { t("Bekleyen yok", "Nobody waiting").into() } else { {
+                // The badge counts only those waiting for the player.
+                let n = open.iter().filter(|t| t.incoming).count();
+                match (n, open.len() - n) {
+                    (n, 0) => tf!("{n} gelen", "{n} incoming"),
+                    (0, m) => tf!("{m} giden", "{m} outgoing"),
+                    (n, m) => tf!("{n} gelen, {m} giden", "{n} incoming, {m} outgoing"),
+                }
+            } };
             Pulse { lit: !open.is_empty(), count: open.iter().filter(|t| t.incoming).count(), text, sats: sats.collect(), ..Default::default() }
         }
         View::Maps => {

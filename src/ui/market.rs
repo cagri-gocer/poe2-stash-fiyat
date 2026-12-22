@@ -397,7 +397,7 @@ fn sky(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             p.text(tag.center(), Align2::CENTER_CENTER, change(e.change).0, body(11.5), INK);
         }
         let sold = tf!("Hacim {} div", "Volume {} div", num(e.volume));
-        let rates = format!("{} ex · {} div · {} chaos", num(e.divine * m.exalted_per_divine), num(e.divine), num(e.divine * m.chaos_per_divine));
+        let rates = rates(e.divine, m.exalted_per_divine, m.chaos_per_divine, e.base.is_some());
         let resp = hand(resp).on_hover_ui_at_pointer(|ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
             text(ui, &e.name, 15.0, INK);
@@ -447,6 +447,11 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     if u.kept.convert != old {
         u.save();
     }
+}
+
+/// A currency below one as a fraction; a unique cannot be bought by the dozen.
+fn column(e: &Entry, v: f64) -> String {
+    if e.base.is_none() { part(v) } else { num(v) }
 }
 
 /// A result small numbers do not vanish from: at least three digits that count.
@@ -720,13 +725,13 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                 images::icon(ui, &e.image, 28.0);
                 let sub = e.base.as_deref().unwrap_or(if searching { cat_name(e.cat) } else { "" });
                 let r = lines(ui, &e.name, INK, sub);
-                let rates = format!("{} ex · {} div · {} chaos", num(e.divine * m.exalted_per_divine), num(e.divine), num(e.divine * m.chaos_per_divine));
+                let rates = rates(e.divine, m.exalted_per_divine, m.chaos_per_divine, e.base.is_some());
                 let sold = if e.base.is_some() { tf!("{} ilan", "{} listings", num(e.volume)) } else { tf!("Hacim {} div", "Volume {} div", num(e.volume)) };
                 tip(r, &[e.name.clone(), e.base.clone().unwrap_or_default(), rates, sold]);
             }
-            1 => drop(say(ui, num(e.divine * m.exalted_per_divine))),
-            2 => drop(say(ui, num(e.divine))),
-            3 => drop(say(ui, num(e.divine * m.chaos_per_divine))),
+            1 => drop(say(ui, column(e, e.divine * m.exalted_per_divine))),
+            2 => drop(say(ui, column(e, e.divine))),
+            3 => drop(say(ui, column(e, e.divine * m.chaos_per_divine))),
             4 => {
                 let (t, c) = change(e.change);
                 text(ui, t, BODY, c);

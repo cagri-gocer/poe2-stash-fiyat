@@ -200,7 +200,7 @@ fn letters(u: &mut Ui, ui: &mut egui::Ui) {
             h2(ui, t("Makroların", "Your macros"));
             chips(ui, |ui| {
                 for m in macros {
-                    let hint = if m.tus.is_empty() { m.metin.clone() } else { format!("{} ({})", m.metin, m.tus) };
+                    let hint = if m.tus.is_empty() { stand_in(&m.metin) } else { format!("{} ({})", stand_in(&m.metin), m.tus) };
                     if into_game(ui, d.game, &m.ad, &hint) {
                         let m = m.clone();
                         u.aside(move |app| actions::run_macro(app, &m));

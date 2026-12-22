@@ -116,7 +116,7 @@ fn index(u: &Ui) -> Vec<Hit> {
     }
     if d.game {
         for (i, m) in d.prefs.makrolar.iter().enumerate() {
-            add(m.ad.clone(), m.metin.clone(), "ticaret", 2.0, Do::Macro(i));
+            add(m.ad.clone(), stand_in(&m.metin), "ticaret", 2.0, Do::Macro(i));
         }
     }
     for a in &u.kept.searches {
@@ -141,7 +141,7 @@ fn index(u: &Ui) -> Vec<Hit> {
     for e in u.market.iter().flat_map(|m| &m.entries) {
         let twin = names[e.name.as_str()] > 1;
         let shown = e.base.as_ref().filter(|b| twin && !b.is_empty()).map_or(e.name.clone(), |b| format!("{}, {b}", e.name));
-        add(shown, price(Some(e.divine), d), if e.image.is_empty() { "piyasa" } else { &e.image }, 0.0, Do::Market(e.name.clone()));
+        add(shown, market_price(e, d), if e.image.is_empty() { "piyasa" } else { &e.image }, 0.0, Do::Market(e.name.clone()));
     }
     for g in data::tables().groups.keys() {
         add(tf!("{g} modları", "{g} mods"), t("mod listesi", "mod list").into(), "modlar", 0.0, Do::Mods(g.clone()));

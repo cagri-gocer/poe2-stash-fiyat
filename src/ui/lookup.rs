@@ -6,7 +6,7 @@ use super::hud::{self, World};
 use super::kit::*;
 use crate::actions;
 use crate::app::App;
-use crate::check::{self, Check, Listing, Options, Preset, Row, Sort, Trust};
+use crate::check::{self, Check, Listing, Options, Preset, Row, Sort};
 use crate::item::Rarity;
 use crate::lang::t;
 use crate::render::Rates;
@@ -45,7 +45,7 @@ struct Draft {
 /// Pause after the last change before the search starts by itself, in seconds.
 const PAUSE: f64 = 0.8;
 /// Height of the listings: the same whether they are loading, missing or many.
-const LISTINGS: f32 = 290.0;
+const LISTINGS: f32 = 264.0;
 /// Width of a box for a number.
 const BOX: f32 = 56.0;
 
@@ -229,7 +229,8 @@ impl hud::Panel for Lookup {
             x.follow((c.rows.clone(), c.options.clone()));
             self.open = None;
         }
-        head(ui, &c, &mut x.options, rates);
+        let fresh = c.answers(&x.rows, &x.options);
+        head(ui, &c, x, rates, fresh);
         if small {
             state(ui, &c, doing);
             return;
@@ -253,8 +254,8 @@ impl hud::Panel for Lookup {
         if let Some(x) = &mut self.draft {
             search |= columns_head(ui, &c, x);
         }
-        search |= self.listings(ui, w, &c, rates, alone);
-        foot(ui, w, &c);
+        search |= self.listings(ui, w, &c, rates, alone, fresh);
+        foot(ui, w, &c, fresh);
 
         let now = ui.input(|i| i.time);
         let typing = ui.ctx().wants_keyboard_input();
@@ -343,68 +344,72 @@ fn part(ui: &mut Ui, at: Pos2, room: f32, p: Part) -> (Response, f32) {
 }
 
 /// Name, base and kind, each a filter of its own, and the price with how far to trust it.
-fn head(ui: &mut Ui, c: &Check, o: &mut Options, r: Rates) {
+fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool) {
+    // The line with the item level says it already.
+    let leveled = x.rows.iter().any(|r| r.id.ends_with("/ilvl"));
+    let o = &mut x.options;
     let i = &c.item;
     let unique = i.rarity == Rarity::Unique && !i.name.is_empty();
     let named = !i.name.is_empty() && i.name != i.base;
     let kind = check::kind_of(i).category;
-    let at = band(ui, i.rarity, if kind.is_none() { 50.0 } else if named { 80.0 } else { 58.0 });
-    let right = worth(ui, c, at, r);
-    let (left, room) = (at.left() + 12.0, right - at.left() - 24.0);
+    let at = band(ui, i.rarity, if kind.is_some() && named { 80.0 } else { 66.0 });
+    let left = at.left() + 12.0;
+    // Every line of the price leaves its own room.
+    let [first, second, third] = worth(ui, c, at, r, fresh).map(|x| x - left - 12.0);
     let mut y = at.top() + 7.0;
     let ink = rarity(i.rarity);
     let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
     let Some(kind) = kind else {
         // Nothing but the thing itself can be meant.
-        // What it is, or what one piece costs here and on the market.
-        let mut line = if named { vec![i.base.clone()] } else { vec![] };
-        if let (Some(b), Some(_)) = (c.best(), &c.bulk) {
-            if i.stack > 1 {
-                line.push(tf!("{} tane, tanesi {}", "{} pieces, {} each", i.stack, cost(Some(b.divine), r)));
-            }
-            if let Some(m) = c.market {
-                line.push(format!("poe.ninja {}", cost(Some(m.divine), r)));
-            }
+        title(ui, pos2(left, at.top() + 5.0), first, i.label(), ink);
+        // What one piece costs, here and on the market.
+        let own = match c.best() {
+            Some(b) if i.stack > 1 => tf!("{} tane, {}", "{} pieces, {}", i.stack, page::apiece_line(b.divine, r.exalted)),
+            _ if named => i.base.clone(),
+            _ => String::new(),
+        };
+        let market = c.market.filter(|_| !c.prices.is_empty()).map_or(String::new(), |m| format!("poe.ninja: {}", page::single(c, m.divine, r.exalted)));
+        cut(ui, pos2(left, at.top() + 30.0), second, if own.is_empty() { &market } else { &own }, 12.5, INK);
+        if !own.is_empty() {
+            cut(ui, pos2(left, at.top() + 46.0), third, &market, 12.5, INK2);
         }
-        title(ui, pos2(left, at.top() + if line.is_empty() { 12.0 } else { 4.0 }), room, i.label(), ink);
-        cut(ui, pos2(left, at.top() + 29.0), room, &line.join(" · "), 13.0, INK2);
         warnings(ui, c);
         return;
     };
     if unique {
         let p = Part { label: &i.name, on: o.isim, font: display(20.0), ink, tip: tip(o.isim) };
-        if part(ui, pos2(left, y), room, p).0.clicked() {
+        if part(ui, pos2(left, y), first, p).0.clicked() {
             press_name(o);
         }
         y += 27.0;
     } else if named {
         // A rare's name is made up at random, so there is nothing to search by.
-        title(ui, pos2(left, y), room, &i.name, ink);
-        let spot = Rect::from_min_size(pos2(left, y), vec2(room, 24.0));
+        title(ui, pos2(left, y), first, &i.name, ink);
+        let spot = Rect::from_min_size(pos2(left, y), vec2(first, 24.0));
         ui.interact(spot, ui.id().with("ad"), Sense::hover()).on_hover_text(t("Rare isimleri rastgeledir, aranmaz", "Rare names are random and cannot be searched"));
         y += 27.0;
     }
     let (font, shade) = if named { (body(15.0), if unique { ink } else { INK }) } else { (display(20.0), ink) };
     let p = Part { label: &i.base, on: o.taban, font, ink: shade, tip: tip(o.taban) };
-    if part(ui, pos2(left, y), room, p).0.clicked() {
+    if part(ui, pos2(left, y), if named { second } else { first }, p).0.clicked() {
         press_base(o, unique);
     }
     y += if named { 21.0 } else { 28.0 };
     let all = tf!("Herhangi bir {}", "Any {}", kind_name(kind));
     let on = any_base(o, unique);
     let p = Part { label: &all, on, font: body(13.5), ink: INK, tip: if on { t("Bütün tabanlarda arıyor", "Searching every base") } else { t("Tabana bakmadan bu türün hepsinde ara", "Search all of this kind whatever the base") } };
-    let (resp, end) = part(ui, pos2(left, y), room, p);
+    let (resp, end) = part(ui, pos2(left, y), third, p);
     if resp.clicked() {
         press_kind(o, unique);
     }
     let mut line = vec![];
-    if i.item_level > 0 {
+    if i.item_level > 0 && !leveled {
         line.push(tf!("seviye {}", "item level {}", i.item_level));
     }
     if i.corrupted {
         line.push("corrupted".into());
     }
-    cut(ui, pos2(end + 16.0, y + 0.5), (right - end - 28.0).max(20.0), &line.join(" · "), 12.5, INK2);
+    cut(ui, pos2(end + 16.0, y + 0.5), (left + third - end - 16.0).max(10.0), &line.join(" · "), 12.5, INK2);
     warnings(ui, c);
 }
 
@@ -465,33 +470,33 @@ fn kind_name(category: &str) -> String {
     .into()
 }
 
-/// The price at the right of the band; returns where it begins.
-fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates) -> f32 {
+/// The price at the right of the band, how far to trust it and what most ask; returns where each line begins.
+fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let p = ui.painter();
-    let worth = c.best().map(|b| b.divine * c.item.stack.max(1) as f64);
-    let about = if c.best().is_some_and(|b| b.approx()) { "~" } else { "" };
-    let big = p.layout_no_wrap(if c.busy && worth.is_none() { "…".into() } else { format!("{about}{}", cost(worth, r)) }, display(26.0), MOLTEN);
-    let edge = at.right() - 14.0;
-    let (word, ink) = match c.span().map(|s| s.trust) {
-        Some(Trust::High) => (t("güvenilir", "reliable"), GOOD),
-        Some(Trust::Some) => (t("idare eder", "fair"), MOLTEN),
-        Some(Trust::Low) => (t("zayıf tahmin", "weak guess"), AMBER),
-        None if c.market.is_some() => (t("piyasa fiyatı", "market price"), INK2),
-        None => ("", INK2),
+    let stack = c.item.stack.max(1);
+    let best = c.best();
+    let sum = best.map(|b| b.divine * stack as f64);
+    let dim = |c: Color32| if fresh { c } else { fade(c, 0.45) };
+    let big = match (best, sum) {
+        (Some(b), Some(v)) => {
+            let (n, unit) = total(v, stack, page::stackable(c), r.exalted);
+            format!("{}{n} {unit}", if b.approx() { "~" } else { "" })
+        }
+        _ if c.busy => "…".into(),
+        _ => "–".into(),
     };
-    let other = worth.filter(|_| r.exalted > 0.0).map_or(String::new(), |v| {
-        if v >= 1.0 { format!("{} ex · {} c", num(v * r.exalted), num(v * r.chaos)) } else { format!("{} div · {} c", num(v), num(v * r.chaos)) }
-    });
-    let tall = at.height() > 60.0;
-    let top = at.top() + if tall { 6.0 } else { 1.0 };
-    let left = edge - big.size().x;
-    p.galley(pos2(left, top), big, MOLTEN);
-    let a = p.text(pos2(edge, top + 30.0), Align2::RIGHT_TOP, &other, body(12.5), INK);
-    // The short band has one line for both.
-    let gap = if other.is_empty() { 0.0 } else { 8.0 };
-    let spot = if tall { pos2(edge, top + 47.0) } else { pos2(a.left() - gap, top + 30.0) };
-    let b = p.text(spot, Align2::RIGHT_TOP, word, body(12.5), ink);
-    left.min(a.left()).min(b.left())
+    let edge = at.right() - 14.0;
+    let top = at.top() + if at.height() > 70.0 { 5.0 } else { 1.0 };
+    let big = p.layout_no_wrap(big, display(26.0), dim(MOLTEN));
+    let one = edge - big.size().x;
+    p.galley(pos2(one, top), big, dim(MOLTEN));
+    let (word, ink) = if fresh { page::trust(c) } else { (t("önceki arama", "previous search"), AMBER) };
+    let word = p.text(pos2(edge, top + 30.0), Align2::RIGHT_TOP, word, body(12.5), ink);
+    // The same sum in the next smaller coin.
+    let other = sum.and_then(|v| sums(v, r.exalted, r.chaos).into_iter().nth(1)).unwrap_or_default();
+    let two = p.text(pos2(word.left() - 10.0, top + 30.0), Align2::RIGHT_TOP, other, body(12.5), dim(INK2)).left();
+    let three = page::range(c, r.exalted).map_or(edge, |s| p.text(pos2(edge, top + 47.0), Align2::RIGHT_TOP, s, body(12.5), dim(INK)).left());
+    [one, two, three]
 }
 
 fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
@@ -557,11 +562,12 @@ impl Lookup {
         let mut search = false;
         let mut drop = None;
         if !x.rows.is_empty() {
+            search |= numbers(ui, c.id, &mut x.rows);
             let before = x.undo.as_ref().map(|u| &u.0 .0);
             ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(if self.adding.trim().len() < 2 { 286.0 } else { 160.0 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut group = None;
-                for (n, r) in x.rows.iter_mut().enumerate() {
+                for (n, r) in x.rows.iter_mut().enumerate().filter(|(_, r)| own_number(&r.id).is_none()) {
                     // The item's own numbers stand apart from its modifiers.
                     let own = r.id.starts_with("alan:");
                     if group.replace(own).is_some_and(|g| g != own) {
@@ -672,7 +678,7 @@ impl Lookup {
     }
 
     /// Always as tall, whatever there is to show. `true`: the search was loosened.
-    fn listings(&mut self, ui: &mut Ui, w: &World, c: &Check, r: Rates, alone: bool) -> bool {
+    fn listings(&mut self, ui: &mut Ui, w: &World, c: &Check, r: Rates, alone: bool, fresh: bool) -> bool {
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), LISTINGS), Sense::hover());
         let ui = &mut ui.new_child(UiBuilder::new().max_rect(all).layout(Layout::top_down(Align::Min)));
         ui.set_clip_rect(all.intersect(ui.clip_rect()));
@@ -685,7 +691,7 @@ impl Lookup {
         let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
-            if c.busy {
+            if c.busy || !fresh {
                 // Still readable, but not the answer to what is chosen now.
                 ui.set_opacity(0.45);
             }
@@ -721,18 +727,20 @@ impl Lookup {
 fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
     let p = ui.painter();
     if c.busy {
-        for n in 0..10 {
-            let y = all.top() + 26.0 * n as f32 + 7.0;
-            for (from, to) in [(0.015, 0.13), (0.2, 0.27), (0.4, 0.52), (0.62, 0.83)] {
-                let r = Rect::from_min_max(pos2(all.left() + all.width() * from, y), pos2(all.left() + all.width() * to, y + 11.0));
-                p.rect_filled(r, 3.0, fade(RAISED, 0.9 - 0.08 * n as f32));
+        let cols = Columns::new(all.left(), all.width(), picked(&c.rows).len(), c.bulk.is_some());
+        for n in 0..9 {
+            let (y, a) = (all.top() + 26.0 * n as f32 + 7.0, 0.9 - 0.08 * n as f32);
+            let stops: Vec<f32> = [cols.price].into_iter().chain(cols.values.iter().copied()).chain((cols.level < cols.age).then_some(cols.level)).chain([cols.age, cols.seller]).collect();
+            for (n, x) in stops.iter().enumerate() {
+                let room = stops.get(n + 1).unwrap_or(&cols.end) - x;
+                p.rect_filled(Rect::from_min_size(pos2(*x, y), vec2((room * 0.6).min(80.0), 11.0)), 3.0, fade(RAISED, a));
             }
         }
         return false;
     }
     let mut none = false;
     let (big, small, ink) = if c.error.is_some() {
-        (t("İlanlar alınamadı", "The listings could not be loaded"), t("Biraz sonra yeniden dene.", "Try again in a moment."), BAD)
+        (t("İlanlar alınamadı", "The listings could not be loaded"), "", BAD)
     } else if c.link.is_none() {
         (t("Fiyat poe.ninja'dan", "Price from poe.ninja"), t("Tek tek ilanları görmek için \"İlanları getir\"e bas.", "Press \"Show listings\" to see single offers."), INK)
     } else if c.bulk.is_some() {
@@ -773,6 +781,62 @@ fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
     pressed
 }
 
+/// Item level, quality and rune sockets, which nearly every item has: short names for one line together.
+fn own_number(id: &str) -> Option<&'static str> {
+    match id.strip_prefix("alan:")?.split_once('/')?.1 {
+        "ilvl" => Some(t("Item level", "Item level")),
+        "quality" => Some(t("Kalite", "Quality")),
+        "rune_sockets" => Some(t("Rune yuvası", "Rune sockets")),
+        _ => None,
+    }
+}
+
+fn numbers(ui: &mut Ui, id: u64, rows: &mut [Row]) -> bool {
+    if !rows.iter().any(|r| own_number(&r.id).is_some()) {
+        return false;
+    }
+    let mut enter = false;
+    ui.horizontal(|ui| {
+        ui.set_height(25.0);
+        ui.spacing_mut().item_spacing.x = 6.0;
+        for r in rows.iter_mut() {
+            let Some(label) = own_number(&r.id) else { continue };
+            let ink = if r.on { INK } else { INK2 };
+            let g = ui.painter().layout_no_wrap(label.into(), body(13.0), Color32::PLACEHOLDER);
+            let (at, resp) = ui.allocate_exact_size(vec2(g.size().x + 26.0, 25.0), Sense::click());
+            name(ui, &resp, label);
+            gem(ui.painter(), pos2(at.left() + 13.0, at.center().y), 4.5, if r.on { MOLTEN } else { INK2 }, r.on);
+            ui.painter().galley(pos2(at.left() + 26.0, at.center().y - g.size().y / 2.0), g, if resp.hovered() { INK } else { ink });
+            let does = if r.on { t("Tıkla: aramadan çıkar", "Click to leave it out") } else { t("Tıkla: aramaya ekle", "Click to search for it") };
+            if hand(resp).on_hover_text(does).clicked() {
+                r.on = !r.on;
+            }
+            let base = r.value;
+            enter |= bound(ui, ("sayı", id, &r.id), &mut r.min, base, &mut r.on, t("en az", "min"), &format!("{}: {label}", t("en az", "min")));
+            ui.add_space(8.0);
+        }
+    });
+    enter
+}
+
+/// What the sign of a tier and the share of a roll mean.
+fn meaning(r: &Row) -> String {
+    let mut out = String::new();
+    if let Some(tier) = &r.tier {
+        let side = match tier.get(..1) {
+            Some("P") => "prefix, ",
+            Some("S") => "suffix, ",
+            _ => "",
+        };
+        let n = tier.trim_start_matches(|c: char| !c.is_ascii_digit());
+        out += &tf!("\n{tier}: {side}{n}. tier (1 en iyisi)", "\n{tier}: {side}tier {n} (1 is best)");
+    }
+    if let Some(q) = r.roll {
+        out += &tf!("\n%{0}: bu tier içindeki yeri", "\n{0}%: how high it rolled within its tier", whole(q * 100.0));
+    }
+    out
+}
+
 /// Kind of a line the player added; only these can be removed again.
 const ADDED: &str = "eklenen";
 
@@ -785,7 +849,7 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
     if !ui.is_rect_visible(at) {
         return false;
     }
-    let over = resp.hovered();
+    let over = resp.hovered() || ui.rect_contains_pointer(at);
     let p = ui.painter();
     if r.on || over {
         p.rect_filled(at, 2.0, if r.on { fade(MOLTEN, if over { 0.13 } else { 0.08 }) } else { fade(INK, 0.05) });
@@ -821,7 +885,9 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
         boxes.spacing_mut().item_spacing.x = 5.0;
         let base = r.value;
         enter |= bound(&mut boxes, ("az", id), &mut r.min, base, &mut r.on, t("en az", "min"), &format!("{}: {}", t("en az", "min"), r.text));
-        enter |= bound(&mut boxes, ("cok", id), &mut r.max, base, &mut r.on, t("en çok", "max"), &format!("{}: {}", t("en çok", "max"), r.text));
+        // An upper limit is rare: only where it can matter is there a word for it.
+        let hint = if r.on || over { t("en çok", "max") } else { "" };
+        enter |= bound(&mut boxes, ("cok", id), &mut r.max, base, &mut r.on, hint, &format!("{}: {}", t("en çok", "max"), r.text));
         right -= 8.0;
     }
     let p = ui.painter();
@@ -852,7 +918,7 @@ fn line(ui: &mut Ui, id: (u64, usize), r: &mut Row, was: Option<f64>, drop: &mut
     };
     cut(ui, pos2(left, y - 9.0), right - left, &r.text, BODY, ink);
     let does = if r.on { t("Tıkla: aramadan çıkar", "Click to leave it out") } else { t("Tıkla: aramaya ekle", "Click to search for it") };
-    if hand(resp).on_hover_text(format!("{}\n{does}", r.text)).clicked() {
+    if hand(resp).on_hover_text(format!("{}{}\n{does}", r.text, meaning(r))).clicked() {
         r.on = !r.on;
     }
     enter
@@ -916,8 +982,8 @@ impl Columns {
     fn new(left: f32, width: f32, values: usize, bulk: bool) -> Columns {
         let price = left + 8.0;
         if bulk {
-            let v = price + 176.0;
-            return Columns { price, worth: price + 100.0, values: vec![v, v + 70.0], level: v + 200.0, age: v + 200.0, seller: v + 272.0, end: left + width - 12.0 };
+            let v = price + 212.0;
+            return Columns { price, worth: price + 142.0, values: vec![v, v + 66.0], level: v + 124.0, age: v + 124.0, seller: v + 200.0, end: left + width - 12.0 };
         }
         let worth = price + 92.0;
         let first = worth + 64.0;
@@ -960,7 +1026,7 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft) -> bool {
     put(cols.price, cols.worth, if bulk { t("Tanesi", "Each") } else { t("Fiyat", "Price") }, Some(Sort::Fiyat), t("En ucuz önce", "Cheapest first"));
     if bulk {
         put(cols.values[0], cols.values[1], t("Stok", "Stock"), None, "");
-        put(cols.values[1], cols.level, t("En az alım", "Minimum"), None, "");
+        put(cols.values[1], cols.level, t("En az", "Min"), None, "");
     }
     for (n, r) in picked.iter().enumerate() {
         let tip = tf!("{}\nEn yüksek önce", "{}\nHighest first", r.text);
@@ -989,16 +1055,15 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, open: bool, cols: &Colu
     let y = at.top() + 3.5;
     let put = |from: f32, to: f32, s: &str, c: Color32| cut(ui, pos2(from, y), to - from - 6.0, s, 13.5, c);
     let bulk = cols.level == cols.age;
-    put(cols.price, cols.worth, &format!("{} {}", num(if bulk { l.unit } else { l.amount }), l.currency), MOLTEN);
+    put(cols.price, cols.worth, &if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }, MOLTEN);
     // Only what the asked currency does not say already.
     let plain = l.currency == "divine" && !(bulk && l.unit < 1.0) || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
-    if !plain && l.divine.is_some() {
-        put(cols.worth, cols.worth + 64.0, &format!("≈ {}", cost(l.divine, r)), INK2);
+    if !plain && l.divine.is_some_and(|v| !bulk || v * r.exalted >= 1.0) {
+        put(cols.worth, cols.worth + 70.0, &format!("≈ {}", cost(l.divine, r)), INK2);
     }
     if bulk {
         put(cols.values[0], cols.values[1], &l.stock.map_or("–".into(), |s| whole(s as f64)), INK);
-        // The least that changes hands, and for how much.
-        put(cols.values[1], cols.level, &tf!("{} tane: {}", "{} for {}", whole(l.lot as f64), num(l.amount)), INK2);
+        put(cols.values[1], cols.level, &whole(l.lot as f64), INK2);
     }
     for (r, x) in picked.iter().zip(&cols.values) {
         let v = l.value_of(r);
@@ -1052,7 +1117,7 @@ fn site(w: &World, address: &str) {
     }
 }
 
-fn foot(ui: &mut Ui, w: &World, c: &Check) {
+fn foot(ui: &mut Ui, w: &World, c: &Check, fresh: bool) {
     let rates = w.app.lock().rates();
     row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
@@ -1064,9 +1129,7 @@ fn foot(ui: &mut Ui, w: &World, c: &Check) {
         if link(ui, "poe2db").clicked() {
             site(w, &c.item.wiki());
         }
-        if let Some(note) = c.best().and_then(|b| check::note(b.divine, rates, true)) {
-            copy_btn(ui, &tf!("Kopyala: {note}", "Copy: {note}"), &note, false).on_hover_text(t("Stash'te eşyanın not alanına yapıştır", "Paste it into the item's note in your stash"));
-        }
+        page::note_btn(ui, c, rates, fresh, false);
         if link(ui, t("Pencerede aç", "Open in the window")).clicked() {
             w.app.lock().lookup = false;
             super::shell::front();

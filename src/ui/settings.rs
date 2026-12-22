@@ -419,6 +419,7 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
     let (mut typing, mut done, mut gone, mut run) = (false, false, None, None);
     let game = u.d.game;
     let wide = ui.available_width() >= 640.0;
+    all.iter_mut().for_each(|m| m.metin = stand_in(&m.metin));
     for (i, m) in all.iter_mut().enumerate() {
         ui.push_id(i, |ui| {
             ui.painter().hline(ui.available_rect_before_wrap().x_range(), ui.cursor().top(), Stroke::new(1.0_f32, LINE));
@@ -470,6 +471,8 @@ fn macros(u: &mut Ui, ui: &mut egui::Ui) {
             done |= key;
         });
     }
+    // Kept as one word whatever the language, so that ready-made ones are known again.
+    all.iter_mut().for_each(|m| m.metin = m.metin.replace("{last}", "{son}"));
     if let Some(i) = gone {
         all.remove(i);
         done = true;

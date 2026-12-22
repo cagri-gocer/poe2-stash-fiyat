@@ -52,11 +52,78 @@ fn best(c: &Check) -> Option<Price> {
     }
 }
 
+/// "tanesi 4,55 ex" or "60 tanesi 1 ex"
+pub fn apiece_line(divine: f64, exalted: f64) -> String {
+    let v = if divine >= 1.0 || exalted <= 0.0 { divine } else { divine * exalted };
+    if v >= 1.0 { tf!("tanesi {}", "{} each", apiece(divine, exalted)) } else { apiece(divine, exalted) }
+}
+
+/// Whether it is sold by the piece.
+pub fn stackable(c: &Check) -> bool {
+    c.bulk.is_some() || c.item.rarity == Rarity::Currency
+}
+
+/// One piece in the easiest unit.
+pub fn single(c: &Check, divine: f64, exalted: f64) -> String {
+    if stackable(c) || c.item.stack > 1 {
+        return apiece(divine, exalted);
+    }
+    let (n, unit) = total(divine, 1, false, exalted);
+    format!("{n} {unit}")
+}
+
+/// How far to trust the estimate. The word is about the guess, not about the price.
+pub fn trust(c: &Check) -> (&'static str, Color32) {
+    match c.span().map(|s| s.trust) {
+        Some(Trust::High) => (t("tahmin: güvenilir", "estimate: reliable"), GOOD),
+        Some(Trust::Some) => (t("tahmin: orta", "estimate: fair"), MOLTEN),
+        Some(Trust::Low) => (t("tahmin: zayıf", "estimate: weak"), AMBER),
+        None if c.market.is_some() => (t("piyasa fiyatı", "market price"), INK2),
+        None => ("", INK2),
+    }
+}
+
+/// "Çoğu 30–61 ex · çabuk satmak için 24 ex"
+pub fn range(c: &Check, exalted: f64) -> Option<String> {
+    let s = c.span()?;
+    let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
+    let unit = if k == 1.0 { "div" } else { "ex" };
+    let between = |a: String, b: String| if a == b { a } else { format!("{a}–{b}") };
+    let (low, high) = (s.low * k, s.high * k);
+    let most = if low >= 1.0 || !stackable(c) {
+        tf!("Çoğu {} {unit}", "Most {} {unit}", between(num(low), num(high)))
+    } else {
+        let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
+        tf!("Çoğunda 1 {unit}'e {} tane", "Most give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
+    };
+    Some(match c.quick() {
+        Some((v, _)) => tf!("{most} · çabuk satmak için {}", "{most} · quick sale {}", single(c, v, exalted)),
+        None => most,
+    })
+}
+
+/// The button that copies the note for the stash, or why there is none. `fresh`: the price belongs to the search on show.
+pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: crate::render::Rates, fresh: bool, golden: bool) {
+    let Some(n) = c.note(rates, true) else {
+        if c.item.stack <= 1 && fresh && c.best().is_some_and(|b| b.divine * rates.exalted < 1.0) {
+            muted(ui, t("tek tanesi 1 exalted etmiyor", "one is worth less than 1 exalted"));
+        }
+        return;
+    };
+    if !fresh {
+        ui.add_enabled_ui(false, |ui| link(ui, t("Yeni fiyat bekleniyor", "Waiting for the new price")));
+        return;
+    }
+    let sum = if n.pieces > 1 { tf!("{} tanesi {} {}", "{} for {} {}", n.pieces, n.amount, n.currency) } else { format!("{} {}", n.amount, n.currency) };
+    let r = copy_btn(ui, &tf!("{sum} · notu kopyala", "{sum} · copy note"), &n.text, golden);
+    tip(r, &[n.text.clone(), t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note").into()]);
+}
+
 /// What was found, in one paragraph.
 fn found(c: &Check, d: &Live) -> String {
     let mut out = vec![];
     if let Some(m) = c.market {
-        out.push(tf!("Piyasa (poe.ninja): {}", "Market (poe.ninja): {}", price(Some(m.divine), d)));
+        out.push(tf!("Piyasa (poe.ninja): {}", "Market (poe.ninja): {}", single(c, m.divine, d.exalted)));
     }
     if c.listings.is_empty() {
         if c.market.is_none() {
@@ -92,7 +159,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         });
         section(ui, |ui| conditions(u, ui, c));
         if !c.listings.is_empty() {
-            listings(u, ui, &c.listings);
+            if c.bulk.is_some() { offers(u, ui, &c.listings) } else { listings(u, ui, &c.listings) }
         }
     }
     intro(u, ui, &d);
@@ -498,7 +565,17 @@ fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     }
     let best = best(c).map(|b| b.divine);
     let known: Vec<&Listing> = c.listings.iter().filter(|l| l.divine.is_some_and(|v| v > 0.0)).collect();
-    dial(ui, c, &known, best, d);
+    let fresh = u.check.draft.as_ref().is_none_or(|x| c.answers(&x.rows, &x.options));
+    ui.scope(|ui| {
+        if !fresh {
+            // Still readable, but not the answer to what is chosen now.
+            ui.set_opacity(0.45);
+        }
+        dial(ui, c, &known, best, d);
+    });
+    if !fresh {
+        centre(ui, t("Bu fiyat önceki aramanın", "This price is from the previous search").into(), AMBER);
+    }
     if c.busy {
         centre(ui, d.activity.clone().unwrap_or(t("Benzer ilanlar aranıyor…", "Looking for similar listings…").into()), INK2);
     } else if let Some(e) = &c.error {
@@ -506,24 +583,22 @@ fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     } else {
         centre(ui, found(c, d), INK2);
     }
-    if known.len() > 2 {
-        let all: Vec<f64> = known.iter().filter_map(|l| l.divine).collect();
-        let cheapest = all.iter().copied().fold(f64::INFINITY, f64::min);
-        let quick = quick_sale(&all, best);
-        let bait = if quick > cheapest { t(" Daha ucuz ilan gerçek olmayabilir.", " Cheaper ones may be bait.") } else { "" };
-        centre(ui, tf!("Çabuk satmak için {} ya da biraz altı.{bait}", "For a quick sale ask {} or a little less.{bait}", price(Some(quick), d)), INK2);
+    if let (Some((_, true)), true) = (c.quick(), fresh) {
+        centre(ui, t("Daha ucuz ilanlar gerçek olmayabilir", "Cheaper listings may be bait").into(), INK2);
     }
     let rates = u.app.lock().rates();
-    let fixed = best.and_then(|b| check::note(b, rates, true));
-    if let Some(fixed) = fixed {
+    if best.is_some() {
         ui.add_space(2.0);
-        let offer = fixed.replacen("~price", "~b/o", 1);
         ui.vertical_centered(|ui| {
             row(ui, |ui| {
                 ui.add_space((ui.available_width() / 2.0 - 190.0).max(0.0));
-                tip(copy_btn(ui, &tf!("Fiyatı kopyala: {fixed}", "Copy price: {fixed}"), &fixed, true), &[t("Stash'te eşyanın not alanına yapıştır", "Paste it into the item's note in your stash").into()]);
-                tip(copy_btn(ui, t("Pazarlıklı", "Negotiable"), &offer, false), std::slice::from_ref(&offer));
-                copy_btn(ui, t("Özeti kopyala", "Copy summary"), &c.summary(rates), false);
+                note_btn(ui, c, rates, fresh, true);
+                if let (Some(n), true) = (c.note(rates, false), fresh) {
+                    tip(copy_btn(ui, t("Pazarlıklı", "Negotiable"), &n.text, false), std::slice::from_ref(&n.text));
+                }
+                if fresh {
+                    copy_btn(ui, t("Özeti kopyala", "Copy summary"), &c.summary(rates), false);
+                }
             });
         });
     }
@@ -635,6 +710,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
             }
         }
     }
+    let bulk = c.bulk.is_some();
     for (n, (l, (slot, up))) in list.iter().zip(dots).enumerate().filter(|_| arc) {
         let f = slot as f32 * 11.0 / (std::f32::consts::PI * (r + 15.0));
         let c = at(f, r + 15.0 + up.min(7) as f32 * 10.0);
@@ -643,7 +719,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
         let line = if resp.hovered() { INK } else { tone };
         p.circle(c, size, if l.instant { tone } else { PANEL }, Stroke::new(1.5_f32, line));
         let how = if l.instant { t("anında satın alınır", "instant buyout") } else { t("yüz yüze", "in person") };
-        tip(resp, &[price(l.divine, d), format!("{} {}", num(l.amount), l.currency), format!("{how}, {}", old(l.age))]);
+        tip(resp, &[price(l.divine, d), offer(bulk, l), format!("{how}, {}", old(l.age))]);
     }
     if let Some(e) = mid.filter(|_| arc && !list.is_empty()) {
         let f = part(e);
@@ -655,8 +731,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     let stack = c.item.stack as f64;
     let whole = est.map(|e| e * stack);
     let (big, unit) = match whole {
-        Some(v) if v >= 1.0 || d.exalted <= 0.0 => (num(v), "div"),
-        Some(v) => (num(v * d.exalted), "ex"),
+        Some(v) => total(v, c.item.stack, stackable(c), d.exalted),
         None => (if c.busy { "…".into() } else { "–".into() }, ""),
     };
     let size = if arc { (r * 0.33).clamp(34.0, 58.0) } else { 58.0 };
@@ -667,17 +742,17 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     p.galley(pos2(x + g.size().x + 6.0, y - u.size().y - size * 0.10), u, AMBER);
     p.galley(pos2(x, y - g.size().y), g, MOLTEN);
     if let Some(v) = whole {
-        let other = if v >= 1.0 { format!("{} ex · {} c", num(v * d.exalted), num(v * d.chaos)) } else { format!("{} div · {} c", num(v), num(v * d.chaos)) };
-        let other = if stack > 1.0 { tf!("{other} · tanesi {} ex", "{other} · {} ex each", num(v / stack * d.exalted)) } else { other };
+        // The big number says the first of them.
+        let mut other = sums(v, d.exalted, d.chaos).split_off(1.min(sums(v, d.exalted, d.chaos).len()));
+        if stack > 1.0 {
+            other.push(tf!("{} tane, {}", "{} pieces, {}", num(stack), apiece_line(v / stack, d.exalted)));
+        }
+        let other = other.join(" · ");
         p.text(pos2(o.x, y - 2.0), Align2::CENTER_TOP, other, body(13.0), INK);
     }
     if let Some(s) = span {
-        let (word, colour) = match s.trust {
-            Trust::High => (t("Güvenilir", "Reliable"), GOOD),
-            Trust::Some => (t("İdare eder", "Fair"), MOLTEN),
-            Trust::Low => (t("Zayıf tahmin", "Weak guess"), AMBER),
-        };
-        let line = tf!("{word}: çoğu {} – {}", "{word}: most ask {} – {}", price(Some(s.low), d), price(Some(s.high), d));
+        let (word, colour) = trust(c);
+        let line = format!("{} · {word}", range(c, d.exalted).unwrap_or_default());
         let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
         ui.painter().text(r.center(), Align2::CENTER_CENTER, line, body(13.5), colour);
         let why = match s.trust {
@@ -707,7 +782,7 @@ fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
                         let base = e.base.as_deref().filter(|b| *b != known).map_or(String::new(), |b| format!(" · {b}"));
                         say(ui, format!("{}{base}", e.name));
                     } else {
-                        text(ui, price(Some(e.divine), d), BODY, MOLTEN);
+                        text(ui, market_price(e, d), BODY, MOLTEN);
                     }
                 });
             }
@@ -715,7 +790,7 @@ fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     }
     if let Some((when, first)) = c.past.first().copied() {
         let all: Vec<f64> = c.past.iter().map(|p| p.1).chain(best(c).map(|b| b.divine)).collect();
-        let label = tf!("Kendi bakışların · ilki {}: {}", "Your own checks · first {}: {}", old(Some(ago(when))), price(Some(first), d));
+        let label = tf!("Kendi bakışların · ilki {}: {}", "Your own checks · first {}: {}", old(Some(ago(when))), single(c, first, d.exalted));
         graph(ui, &label, &all, "", MOLTEN);
     }
 }
@@ -834,13 +909,6 @@ fn stacked(xs: &[f32]) -> Vec<(i32, usize)> {
         .collect()
 }
 
-/// The lowest price that is not far below what such items go for; lone ones there are often bait.
-fn quick_sale(prices: &[f64], est: Option<f64>) -> f64 {
-    let low = |over: f64| prices.iter().copied().filter(|p| *p >= over).fold(f64::INFINITY, f64::min);
-    let real = low(est.unwrap_or(0.0) * 0.5);
-    if real.is_finite() { real } else { low(0.0) }
-}
-
 /// "5 dk önce"
 pub fn old(age: Option<u64>) -> String {
     match age {
@@ -851,6 +919,38 @@ pub fn old(age: Option<u64>) -> String {
 }
 
 // ---- listings ----
+
+/// What is asked: for a stackable by the piece.
+fn offer(bulk: bool, l: &Listing) -> String {
+    if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }
+}
+
+/// Offers for stackables: by the piece, with what there is and the least that is sold.
+fn offers(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
+    list(ui, |ui| {
+        pad(ui, |ui| h2(ui, t("Satıştakiler", "For sale")));
+        let table = Table::new(ui, &[(W::Part(1.4), false), (W::Pt(64.0), true), (W::Pt(60.0), true), (W::Pt(64.0), true), (W::Part(1.0), false)]);
+        table.head(ui, &[t("Tanesi", "Each"), t("Stok", "Stock"), t("En az", "Minimum"), t("İlan yaşı", "Age"), t("Satıcı", "Seller")]);
+        for l in all {
+            need_letters(ui.ctx(), &l.seller);
+            table.tall(ui, |ui, i| match i {
+                0 => drop(say(ui, offer(true, l))),
+                1 => drop(say(ui, l.stock.map_or("–".into(), |s| whole(s as f64)))),
+                2 => drop(say(ui, whole(l.lot as f64))),
+                3 => drop(say(ui, l.age.map_or("–".into(), since))),
+                _ => {
+                    muted(ui, &l.seller);
+                    if !l.online {
+                        muted(ui, t("çevrimdışı", "offline"));
+                    }
+                    if !l.whisper.is_empty() && link(ui, t("Mesaj at", "Whisper")).on_hover_text(&l.whisper).clicked() {
+                        u.chat(&l.whisper);
+                    }
+                }
+            });
+        }
+    });
+}
 
 fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
     let wide = ui.available_width() > 640.0;
@@ -872,7 +972,7 @@ fn listings(u: &mut Ui, ui: &mut egui::Ui, all: &[Listing]) {
                 0 => {
                     say(ui, format!("{} {}", num(l.amount), l.currency));
                     if !wide {
-                        muted(ui, format!("{} div", opt(l.divine)));
+                        muted(ui, price(l.divine, &u.d));
                     }
                 }
                 1 => {

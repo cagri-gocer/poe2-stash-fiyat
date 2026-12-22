@@ -95,6 +95,100 @@ pub fn opt(v: Option<f64>) -> String {
     v.map_or("–".into(), num)
 }
 
+/// A price below one as whole numbers: pieces, and what they cost together.
+fn share(v: f64) -> (f64, f64) {
+    for p in 1..=20 {
+        let (p, a) = (p as f64, (p as f64 * v).round());
+        if a >= 1.0 && (a / (p * v) - 1.0).abs() <= 0.03 {
+            return (p, a);
+        }
+    }
+    ((1.0 / v).round(), 1.0)
+}
+
+fn pieces(p: f64, a: f64) -> String {
+    tf!("{} tanesi {}", "{} for {}", whole(p), whole(a))
+}
+
+/// What one piece costs, never as a fraction of a coin: "4,99 ex", or "58 tanesi 1 div".
+pub fn each(v: f64, unit: &str) -> String {
+    if !(v > 0.0 && v < 1.0) {
+        return format!("{} {unit}", num(v));
+    }
+    match share(v) {
+        (1.0, a) => format!("{} {unit}", whole(a)),
+        (p, a) => format!("{} {unit}", pieces(p, a)),
+    }
+}
+
+/// The same for an offer of `amount` for `lot` pieces, to the coin.
+pub fn rate(amount: f64, lot: f64, unit: &str) -> String {
+    let v = amount / lot.max(1.0);
+    if v >= 1.0 || amount.fract() != 0.0 || lot.fract() != 0.0 || amount < 1.0 {
+        return each(v, unit);
+    }
+    let (mut a, mut b) = (amount as u64, lot as u64);
+    while b > 0 {
+        (a, b) = (b, a % b);
+    }
+    format!("{} {unit}", pieces(lot / a as f64, amount / a as f64))
+}
+
+/// The same for a narrow column that says the currency above: "4,99", or "1/58".
+pub fn part(v: f64) -> String {
+    if !(v > 0.0 && v < 1.0) {
+        return num(v);
+    }
+    match share(v) {
+        (1.0, a) => whole(a),
+        (p, a) => format!("{}/{}", whole(a), whole(p)),
+    }
+}
+
+/// One piece of a currency in the easiest unit, from its value in divine.
+pub fn apiece(divine: f64, exalted: f64) -> String {
+    if divine >= 1.0 || exalted <= 0.0 { each(divine, "div") } else { each(divine * exalted, "ex") }
+}
+
+/// A sum in the units it is worth at least one of.
+pub fn sums(divine: f64, exalted: f64, chaos: f64) -> Vec<String> {
+    [(divine, "div"), (divine * exalted, "ex"), (divine * chaos, "c")].iter().filter(|(v, _)| *v >= 1.0).map(|(v, u)| format!("{} {u}", num(*v))).collect()
+}
+
+/// A market price in all three currencies.
+pub fn rates(divine: f64, exalted: f64, chaos: f64, single: bool) -> String {
+    if single {
+        return sums(divine, exalted, chaos).join(" · ");
+    }
+    [each(divine * exalted, "ex"), each(divine, "div"), each(divine * chaos, "chaos")].join(" · ")
+}
+
+/// The big number and its unit for `stack` pieces worth `divine` together.
+pub fn total(divine: f64, stack: u32, stackable: bool, exalted: f64) -> (String, &'static str) {
+    let ex = divine * exalted;
+    match ex {
+        _ if divine >= 1.0 || exalted <= 0.0 => (num(divine), "div"),
+        v if v >= 1.0 => (num(v), "ex"),
+        v if stackable && stack <= 1 && v > 0.0 => {
+            let (p, a) = share(v);
+            (if p == 1.0 { whole(a) } else { pieces(p, a) }, "ex")
+        }
+        _ if stackable => ("<1".into(), "ex"),
+        v if v < 0.1 => (t("<0,1", "<0.1").into(), "ex"),
+        v => (num(v), "ex"),
+    }
+}
+
+/// A line of the market list: currency by the piece, uniques as they are.
+pub fn market_price(e: &crate::price::Entry, d: &Live) -> String {
+    if e.base.is_none() { apiece(e.divine, d.exalted) } else { price(Some(e.divine), d) }
+}
+
+/// The stand-in for the last whisperer, in the language shown. The program keeps `{son}`.
+pub fn stand_in(line: &str) -> String {
+    line.replace("{son}", t("{son}", "{last}"))
+}
+
 /// The easiest unit to read a value in.
 pub fn price(divine: Option<f64>, d: &Live) -> String {
     match divine {
@@ -491,11 +585,11 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
     let quiet = quiet && !ui.memory(|m| m.has_focus(id)) && !ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let ink = if quiet { INK2 } else { INK };
-    let edit = TextEdit::singleline(&mut t).id(id).text_color(ink).hint_text(RichText::new(hint).font(body(12.0)).color(fade(INK2, 0.75)));
+    let edit = TextEdit::singleline(&mut t).id(id).text_color(ink).hint_text(RichText::new(hint).font(body(13.5)).color(fade(INK2, 0.75)));
     let edit = if quiet { edit.background_color(Color32::TRANSPARENT) } else { edit };
     let old = ui.visuals().widgets.inactive.bg_stroke;
     if quiet {
-        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0_f32, LINE);
+        ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::NONE;
     }
     let mut r = ui.add(edit.font(body(13.5)).margin(Margin::symmetric(7, 4)).horizontal_align(Align::Max).desired_width(width - 14.0));
     ui.visuals_mut().widgets.inactive.bg_stroke = old;
@@ -1038,5 +1132,21 @@ mod tests {
             let l = trace(d);
             assert!(!l.is_empty() && l.iter().flatten().all(|v| v.x > 1.0 && v.y > 1.0 && v.x < 23.0 && v.y < 23.0), "{n}: {l:?}");
         }
+    }
+
+    #[test]
+    fn a_coin_is_never_split() {
+        crate::lang::with(crate::lang::Lang::En, || {
+            assert_eq!(each(0.0172, "div"), "58 for 1 div");
+            assert_eq!(each(0.61, "ex"), "5 for 3 ex");
+            assert_eq!((each(0.99, "ex").as_str(), each(4.99, "ex").as_str()), ("1 ex", "4.99 ex"));
+            assert_eq!((rate(1.0, 58.0, "divine").as_str(), rate(6.0, 348.0, "divine").as_str()), ("58 for 1 divine", "58 for 1 divine"));
+            assert_eq!(rate(499.0, 100.0, "exalted"), "4.99 exalted");
+            assert_eq!((part(0.0172).as_str(), part(2.5).as_str()), ("1/58", "2.5"));
+            assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33 for 1".into(), "<1".into()));
+            assert_eq!(total(0.0001, 1, false, 300.0).0, "<0.1");
+            assert_eq!(sums(0.5, 300.0, 30.0), ["150 ex", "15 c"]);
+            assert_eq!(stand_in("/invite {son}"), "/invite {last}");
+        });
     }
 }
