@@ -35,10 +35,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     section(ui, |ui| look(u, ui));
     section(ui, |ui| window(u, ui));
     section(ui, |ui| {
-        h2(ui, t("Oyun içi paneller", "In-game panels"));
-        muted(ui, t("Oyunun üstünde dururlar. Başlığından tutup sürükle; kilide basınca yerinde kalır ve tıklamaların oyuna geçer.", "They stay over the game. Drag one by its title; press the lock to fix it in place and let clicks through to the game."));
-        ui.add_space(3.0);
-        super::hud::settings(ui);
+        panels(u, ui);
         ui.add_space(12.0);
         strip(u, ui);
     });
@@ -47,6 +44,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         ui.add_space(14.0);
         macros(u, ui);
     });
+    section(ui, |ui| super::wheel::settings(u, ui, key_box));
     section(ui, |ui| program(u, ui));
 }
 
@@ -260,6 +258,22 @@ fn strip(u: &mut Ui, ui: &mut egui::Ui) {
     });
 }
 
+fn panels(u: &mut Ui, ui: &mut egui::Ui) {
+    h2(ui, t("Oyun içi paneller", "In-game panels"));
+    muted(ui, t(
+        "Oyunun üstünde duran küçük pencereler. Başlığından sürükle; kilitlersen tıklamalar oyuna geçer. Notlarını Notlar sayfasından iğnele.",
+        "Small windows over the game. Drag them by the title; once locked, clicks go through to the game. Pin your notes on the Notes page.",
+    ));
+    ui.add_space(3.0);
+    super::hud::settings(ui);
+    let mut p = u.d.prefs.clone();
+    check(ui, &mut p.oturum_afk, t("AFK olunca oturum paneli kendiliğinden açılsın", "Open the session panel by itself while I am AFK"));
+    check(ui, &mut p.oturum_ozet, t("Oyundan çıkınca oturum özetini göster", "Sum up the session when I leave the game"));
+    if p != u.d.prefs {
+        u.set(|x| (x.oturum_afk, x.oturum_ozet) = (p.oturum_afk, p.oturum_ozet));
+    }
+}
+
 fn keys(u: &mut Ui, ui: &mut egui::Ui) {
     h2(ui, t("Oyun içi tuşlar", "In-game keys"));
     muted(ui, t("Kutuya tıklayıp tuşa bas; Backspace tuşu kaldırır. Yalnızca oyun öndeyken çalışırlar ve seçtiğin tuş o sırada oyuna gitmez.", "Click a box and press a key; Backspace clears it. They work only while the game is in front, and the game does not get the key then."));
@@ -292,7 +306,7 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
 
 /// Shortcuts chosen in more than one place; only one of them can work.
 fn doubles(p: &crate::config::Prefs) -> Vec<String> {
-    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki].into_iter().chain(p.makrolar.iter().map(|m| &m.tus));
+    let all = [&p.tus_fiyat, &p.tus_pencere, &p.tus_bul, &p.tus_wiki].into_iter().chain(p.makrolar.iter().map(|m| &m.tus)).chain(p.carklar.iter().map(|w| &w.tus));
     let all: Vec<&String> = all.filter(|k| !k.is_empty()).collect();
     let mut out: Vec<String> = vec![];
     for (i, k) in all.iter().enumerate() {

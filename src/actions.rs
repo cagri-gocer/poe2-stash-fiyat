@@ -7,6 +7,7 @@ use crate::data;
 use crate::filter::{self, Level, Verdict};
 use crate::layout::Calibration;
 use crate::log::{Run, Zone};
+use crate::visits::Visit;
 use std::collections::BTreeMap;
 
 pub type Done = Result<(), String>;
@@ -25,7 +26,7 @@ pub fn set_prefs(app: &App, change: impl FnOnce(&mut Prefs)) -> Done {
     let mut s = app.lock();
     let mut p = s.prefs.clone();
     change(&mut p);
-    let keys = [&p.tus_fiyat, &p.tus_pencere, &p.tus_wiki, &p.tus_bul].into_iter().chain(p.makrolar.iter().map(|m| &m.tus));
+    let keys = [&p.tus_fiyat, &p.tus_pencere, &p.tus_wiki, &p.tus_bul].into_iter().chain(p.makrolar.iter().map(|m| &m.tus)).chain(p.carklar.iter().map(|c| &c.tus));
     for k in keys.filter(|k| !k.is_empty()) {
         crate::window::parse_key(k).map_err(|e| format!("{e}. Örnek: F5, Ctrl+D, Shift+F2"))?;
     }
@@ -350,6 +351,10 @@ pub struct Maps {
     pub running: Option<(usize, i64)>,
     /// Name, class and level.
     pub characters: Vec<(String, String, u32)>,
+    /// Where the time went, oldest first.
+    pub visits: Vec<Visit>,
+    /// Finished trades: when, and whether it was a sale.
+    pub traded: Vec<(i64, bool)>,
 }
 
 pub fn maps(app: &App) -> Maps {
@@ -364,6 +369,8 @@ pub fn maps(app: &App) -> Maps {
         runs: l.runs.iter().cloned().collect(),
         // Closed in the middle of a map: it lasted until the last line of the log.
         running: l.running().map(|(i, s)| (i, if playing { s + l.quiet() } else { s })),
+        visits: l.visits.until(l.now + if playing { l.quiet() } else { 0 }),
+        traded: l.trades.iter().filter(|t| t.done).map(|t| (t.at, t.incoming)).collect(),
         characters: l.characters.iter().map(|(n, (c, lv))| (n.clone(), c.clone(), *lv)).collect(),
     }
 }

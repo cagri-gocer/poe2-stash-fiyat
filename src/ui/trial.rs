@@ -230,6 +230,13 @@ impl Trial {
                 let rgb: Vec<u8> = c.px.iter().flat_map(|p| [16, 8, 0].map(|s| ((p >> s & 0xff) + (255 - (p >> 24)) * 90 / 255) as u8)).collect();
                 image::save_buffer(file, &rgb, c.w as u32, c.h as u32, image::ColorType::Rgb8)?;
             }
+            // cark <tür> <png> [dilim]
+            "cark" => {
+                let w: Vec<&str> = rest.split(' ').collect();
+                let c = super::wheel::picture(&self.ui.app, w[0], w.get(2).and_then(|n| n.parse().ok())).with_context(|| format!("çark yok: {}", w[0]))?;
+                let rgb: Vec<u8> = c.px.iter().flat_map(|p| [16, 8, 0].map(|s| ((p >> s & 0xff) + (255 - (p >> 24)) * 90 / 255) as u8)).collect();
+                image::save_buffer(w.get(1).context("png?")?, &rgb, c.w as u32, c.h as u32, image::ColorType::Rgb8)?;
+            }
             "liste" => self.names().iter().for_each(|n| println!("  {:?} {:?}{}", n.0, n.1, if n.2 { "" } else { " (kapalı)" })),
             "gez" => self.crawl(self.ui.view),
             _ => bail!("bilinmeyen adım: {line}"),

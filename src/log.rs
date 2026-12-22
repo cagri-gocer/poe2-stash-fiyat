@@ -74,6 +74,8 @@ pub fn order(all: &[Trade]) -> Vec<&Trade> {
 
 #[derive(Default)]
 pub struct Tracker {
+    /// Where the time went.
+    pub visits: crate::visits::Visits,
     pub zone: Option<Zone>,
     pub runs: VecDeque<Run>,
     pub trades: Vec<Trade>,
@@ -188,6 +190,7 @@ impl Tracker {
             }));
         }
         self.entered = at;
+        self.visits.enter(at, code, kind, level);
         for t in &mut self.trades {
             t.here = false;
         }
@@ -224,6 +227,8 @@ impl Tracker {
     pub fn line(&mut self, line: &str) -> bool {
         if line.contains("LOG FILE OPENING") {
             self.leave(self.now);
+            self.visits.close(self.now);
+            self.visits.afk = false;
             self.away = None;
             self.zone = None;
             self.afk = false;
@@ -245,11 +250,13 @@ impl Tracker {
             self.afk = true;
             self.away = self.away.or(self.current);
             self.leave(before);
+            self.visits.away(before);
             self.version += 1;
             return false;
         }
         if body.starts_with(": AFK mode is now OFF") {
             self.afk = false;
+            self.visits.back(at);
             if let Some(i) = self.away.take() {
                 (self.current, self.entered) = (Some(i), at);
                 self.version += 1;

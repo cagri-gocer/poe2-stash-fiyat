@@ -2,9 +2,8 @@
 //! gelince neler olduğunu söyler, tıklayınca içine girilir.
 
 use super::art::{self, Scene, ASPECT, LAMPS};
-use super::guide::REWARDS;
 use super::kit::*;
-use super::{ago, count, filter, Live, Ui, View};
+use super::{ago, count, filter, guide, pins, Live, Ui, View};
 use crate::actions::Judged;
 use crate::app::{Scope, Worth};
 use crate::data;
@@ -178,17 +177,18 @@ fn pulse(u: &Ui, v: View) -> Pulse {
         }
         View::Guide => {
             let done = |z: &str| u.kept.rewards.iter().any(|r| r == z);
-            let sats = REWARDS.iter().map(|(z, what, how)| {
+            let sats = guide::rewards().map(|(z, what, how)| {
                 let act = z[1..2].parse().unwrap_or(1);
-                let area = data::tables().areas.get(*z).map_or("", |a| &a.0);
+                let area = data::tables().areas.get(z).map_or("", |a| &a.0);
                 sat(if done(z) { ON } else { None }, vec![what.to_string(), tf!("{area}, perde {act}", "{area}, act {act}"), how.to_string()], Go::Act(act))
             });
-            Pulse { lit: !u.kept.rewards.is_empty(), text: tf!("{} / {} kalıcı ödül", "{} / {} permanent rewards", u.kept.rewards.len(), REWARDS.len()), sats: sats.collect(), ..Default::default() }
+            Pulse { lit: !u.kept.rewards.is_empty(), text: tf!("{} / {} kalıcı ödül", "{} / {} permanent rewards", u.kept.rewards.len(), guide::rewards().len()), sats: sats.collect(), ..Default::default() }
         }
         View::Notes => {
-            let first = u.kept.note.trim().lines().next().unwrap_or("");
-            let text = if first.is_empty() { t("Boş", "Empty").into() } else { first.chars().take(34).collect() };
-            Pulse { lit: !first.is_empty(), text, ..Default::default() }
+            let all = pins::all();
+            let sats = all.iter().take(7).map(|n| sat(if super::hud::place(&pins::Pin::of(n.clone())).on { GREEN } else { ON }, vec![n.title(), n.klasor.clone()], Go::Page));
+            let text = if all.is_empty() { t("Boş", "Empty").into() } else { tf!("{} not", "{} notes", all.len()) };
+            Pulse { lit: !all.is_empty(), text, sats: sats.collect(), ..Default::default() }
         }
         View::Search => Pulse { text: t("Sitede ara, kaydet, izle", "Search, save and watch").into(), ..Default::default() },
         View::Clips => Pulse { text: t("Son anların kaydı", "Replays of your runs").into(), ..Default::default() },

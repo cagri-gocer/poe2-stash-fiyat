@@ -100,6 +100,12 @@ unsafe extern "system" fn panel_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     0
 }
 
+impl Drop for Overlay {
+    fn drop(&mut self) {
+        unsafe { DestroyWindow(self.hwnd) };
+    }
+}
+
 impl Overlay {
     /// Only one overlay needs to `tick`; the message loop is shared.
     pub fn new(tick: bool) -> Result<Overlay> {
@@ -139,7 +145,7 @@ impl Overlay {
                 null(),
             );
             if hwnd.is_null() {
-                bail!("katman penceresi açılamadı ({})", GetLastError());
+                bail!(tf!("katman penceresi açılamadı ({})", "the overlay window could not be opened ({})", GetLastError()));
             }
             Ok(Overlay { hwnd, shown: false })
         }
@@ -147,6 +153,11 @@ impl Overlay {
 
     pub fn id(&self) -> isize {
         self.hwnd as isize
+    }
+
+    /// Milliseconds between ticks of the window that ticks.
+    pub fn pace(&self, ms: u32) {
+        unsafe { SetTimer(self.hwnd, 1, ms, None) };
     }
 
     /// Lets clicks through to what is behind, or takes them.
@@ -230,7 +241,7 @@ impl Overlay {
                 ULW_ALPHA,
             );
             if ok == 0 {
-                eprintln!("Katman çizilemedi ({})", GetLastError());
+                eprintln!("{}", tf!("Katman çizilemedi ({})", "The overlay could not be drawn ({})", GetLastError()));
             }
             SelectObject(dc, old);
             DeleteObject(bmp);
@@ -274,14 +285,14 @@ pub fn parse_key(s: &str) -> Result<Key> {
                 vk = match (f, p.as_bytes()) {
                     (Some(n), _) => Some(VK_F1 as u32 + n - 1),
                     (None, [c]) if c.is_ascii_alphanumeric() => Some(*c as u32),
-                    _ => bail!("tanınmayan tuş: '{s}'"),
+                    _ => bail!(tf!("tanınmayan tuş: '{s}'", "unknown key: '{s}'")),
                 };
             }
         }
     }
     match vk {
         Some(vk) => Ok(Key { mods, vk }),
-        None => bail!("tanınmayan tuş: '{s}'"),
+        None => bail!(tf!("tanınmayan tuş: '{s}'", "unknown key: '{s}'")),
     }
 }
 
@@ -376,6 +387,11 @@ pub fn escape_down() -> bool {
 pub fn button_down() -> bool {
     // The left button of the hand the player uses.
     down(if unsafe { GetSystemMetrics(SM_SWAPBUTTON) } != 0 { VK_RBUTTON } else { VK_LBUTTON })
+}
+
+/// Whether the main key of a shortcut is held.
+pub fn held(k: &Key) -> bool {
+    down(k.vk as VIRTUAL_KEY)
 }
 
 pub fn ctrl_down() -> bool {
@@ -508,6 +524,31 @@ pub fn open(target: &str) -> bool {
     }
     let t: Vec<u16> = target.encode_utf16().chain([0]).collect();
     unsafe { ShellExecuteW(null_mut(), w!("open"), t.as_ptr(), null(), null(), SW_SHOWNORMAL) as usize > 32 }
+}
+
+/// Lets the user choose a picture; blocks until the dialog is closed.
+pub fn pick_picture() -> Option<String> {
+    use windows_sys::Win32::UI::Controls::Dialogs::*;
+    if trial().is_some() {
+        return None;
+    }
+    let filter: Vec<u16> = "PNG, JPG, WebP, GIF, BMP\0*.png;*.jpg;*.jpeg;*.webp;*.gif;*.bmp\0\0".encode_utf16().collect();
+    let mut path = [0u16; 1024];
+    unsafe {
+        let mut o: OPENFILENAMEW = std::mem::zeroed();
+        o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
+        o.hwndOwner = FindWindowW(w!("StashFiyatPencere"), w!("Stash Fiyat"));
+        o.lpstrFilter = filter.as_ptr();
+        o.lpstrFile = path.as_mut_ptr();
+        o.nMaxFile = path.len() as u32;
+        // Without NOCHANGEDIR the dialog would move the whole program to another folder.
+        o.Flags = OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR | OFN_HIDEREADONLY;
+        if GetOpenFileNameW(&mut o) == 0 {
+            return None;
+        }
+    }
+    let len = path.iter().position(|c| *c == 0).unwrap_or(path.len());
+    Some(String::from_utf16_lossy(&path[..len]))
 }
 
 pub fn alert(text: &str) {
