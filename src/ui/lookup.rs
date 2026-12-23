@@ -217,9 +217,33 @@ impl hud::Panel for Lookup {
         "arama"
     }
     fn title(&self) -> String {
-        let league = self.app.as_ref().map_or(String::new(), |a| a.lock().league.clone());
-        let title = t("Fiyat ve ilanlar", "Price and listings");
-        if league.is_empty() { title.into() } else { format!("{title} · {league}") }
+        t("Fiyat ve ilanlar", "Price and listings").into()
+    }
+    /// The league the prices are of; a press changes it.
+    fn beside(&mut self, ui: &mut Ui, w: &World) {
+        let (now, all) = {
+            let s = w.app.lock();
+            (s.league.clone(), s.leagues.clone())
+        };
+        if now.is_empty() {
+            return;
+        }
+        ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+        let r = link(ui, &format!("{now} ▾"));
+        name(ui, &r, "panel ligi");
+        Popup::menu(&r).show(|ui| {
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+            if all.is_empty() {
+                muted(ui, t("Lig listesi siteden henüz gelmedi", "The list of leagues has not come from the site yet"));
+            }
+            for l in &all {
+                let r = ui.selectable_label(*l == now, l.as_str());
+                name(ui, &r, l);
+                if r.clicked() && *l != now {
+                    w.app.set_league(l);
+                }
+            }
+        });
     }
     fn first(&self) -> hud::Place {
         // Between the stash and the inventory, covering neither.

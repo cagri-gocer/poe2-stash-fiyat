@@ -545,7 +545,8 @@ impl Ui {
         let meta = if d.ready {
             format!("{} · 1 div = {} ex = {} c", d.league, num(d.exalted), num(d.chaos))
         } else {
-            d.activity.clone().unwrap_or(t("Piyasa verisi yükleniyor…", "Loading market prices…").into())
+            let doing = d.activity.clone().unwrap_or(t("Piyasa verisi yükleniyor…", "Loading market prices…").into());
+            if d.league.is_empty() { doing } else { format!("{} · {doing}", d.league) }
         };
         let home = |ui: &mut egui::Ui| {
             let g = ui.painter().layout_no_wrap("Stash Fiyat".into(), display(17.0), INK);

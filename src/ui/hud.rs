@@ -108,6 +108,8 @@ pub trait Panel {
     /// Name in the saved places and for the trial driver.
     fn id(&self) -> &'static str;
     fn title(&self) -> String;
+    /// Something of the panel's own in its first line, in the room behind the title.
+    fn beside(&mut self, _: &mut egui::Ui, _: &World) {}
     /// How it is shown before the player changes anything.
     fn first(&self) -> Place {
         Place::default()
@@ -287,7 +289,10 @@ impl Shown {
                 ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
                 let margin = Margin { left: 12, right: 10, top: 7, bottom: 10 };
                 plaque(ui, margin, fade(VOID, 0.93), Some(if at.pin { AXIS } else { MOLTEN }), |ui| {
-                    (head, pin) = top(ui, &panel.title(), at, inside);
+                    let room;
+                    (head, pin, room) = top(ui, &panel.title(), at, inside);
+                    let line = Layout::left_to_right(Align::Center);
+                    panel.beside(&mut ui.new_child(UiBuilder::new().id_salt("yanında").max_rect(room).layout(line)), world);
                     panel.draw(ui, world, at.small);
                 });
             });
@@ -443,11 +448,12 @@ impl Shown {
 }
 
 /// Title and the signs at its right: small, pin, close. Dragging the title moves the panel.
-fn top(ui: &mut egui::Ui, title: &str, at: &Place, inside: bool) -> (Head, Rect) {
+fn top(ui: &mut egui::Ui, title: &str, at: &Place, inside: bool) -> (Head, Rect, Rect) {
     let mut head = Head::default();
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::drag());
     head.drag = resp.dragged() && !at.pin;
     let g = ui.painter().layout_no_wrap(title.into(), display(15.0), if at.pin { INK2 } else { MOLTEN });
+    let room = r.with_min_x(r.left() + g.size().x + 8.0).with_max_x(r.right() - 66.0);
     ui.painter().galley(pos2(r.left(), r.center().y - g.size().y / 2.0), g, MOLTEN);
     let sign = |n: usize, label: &str, draw: &dyn Fn(&Painter, Pos2, Stroke)| {
         let c = pos2(r.right() - 8.0 - 21.0 * n as f32, r.center().y);
@@ -478,7 +484,7 @@ fn top(ui: &mut egui::Ui, title: &str, at: &Place, inside: bool) -> (Head, Rect)
         }
     });
     (head.pin, head.small, head.close) = (pin.0, fold.0 && !at.pin, close.0 && !at.pin);
-    (head, pin.1)
+    (head, pin.1, room)
 }
 
 /// All panels, driven by the loop over the game.
