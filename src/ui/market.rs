@@ -207,12 +207,21 @@ fn spark(ui: &mut egui::Ui, v: &[Option<f64>], change: Option<f64>) {
     }
 }
 
+/// A signed number as a percentage, the sign of it where the language has it: "−%5", "−5%".
+fn percent(n: &str) -> String {
+    if crate::lang::en() {
+        return format!("{n}%");
+    }
+    let digits = n.trim_start_matches(['+', '-', '−', '>']);
+    format!("{}%{digits}", &n[..n.len() - digits.len()])
+}
+
 fn change(v: Option<f64>) -> (String, Color32) {
     let Some(v) = v else { return ("–".into(), INK2) };
     let c = if v > 0.0 { GOOD } else if v < 0.0 { BAD } else { INK };
     // A thing sold once can jump by any amount; the exact number says nothing then.
     let t = if v > 9999.0 { tr(">9.999", ">9,999").into() } else { format!("{}{}", if v > 0.0 { "+" } else { "" }, whole(v)) };
-    (t + "%", c)
+    (percent(&t), c)
 }
 
 pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
@@ -374,7 +383,7 @@ fn sky(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
         }
         last = y;
         p.hline(plot.x_range(), y, Stroke::new(1.0_f32, if v == 0.0 { AXIS } else { LINE }));
-        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, if v == 0.0 { "0%".into() } else { change(Some(v)).0 }, body(12.0), INK2);
+        p.text(pos2(plot.left() - 8.0, y), Align2::RIGHT_CENTER, if v == 0.0 { percent("0") } else { change(Some(v)).0 }, body(12.0), INK2);
     }
     if sky.all.is_empty() {
         p.text(plot.center(), Align2::CENTER_CENTER, if air == Air::Stars { tr("Yıldızladığın eşyalar burada yüzer.", "Things you star float here.") } else { tr("Gösterecek hareket yok.", "Nothing moved.") }, body(BODY), INK2);

@@ -180,7 +180,7 @@ pub fn haggle(asked: &str, said: &str, m: Option<&Market>) -> Option<(f64, Strin
         return None;
     }
     let end = low[at..].find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').map_or(low.len(), |e| at + e);
-    let n: f64 = low[at..end].trim_end_matches(['.', ',']).replace(',', ".").parse().ok()?;
+    let n = crate::data::typed_number(low[at..end].trim_end_matches(['.', ',']))?;
     let word: String = low[end..].trim_start().chars().take_while(|c| c.is_alphabetic()).collect();
     let currency = match word.as_str() {
         "d" | "div" | "divs" | "divine" | "divines" => "divine".to_string(),
@@ -370,6 +370,7 @@ mod tests {
             assert_eq!(h(said), None, "{said}");
         }
         assert_eq!(haggle("", "2 div", None), None);
+        assert_eq!(haggle("1500 exalted", "1.000 ex?", None), Some((1000.0, "exalted".into())));
         // Another currency can only be compared by its rate.
         assert_eq!(h("200 ex?"), None);
     }

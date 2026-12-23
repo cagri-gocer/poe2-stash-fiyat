@@ -1112,8 +1112,6 @@ impl App {
         true
     }
 
-    /// Searches for what the count left out as probably cheap: one item, by its tab and place there, or
-    /// all of them. They are counted with the rest from then on, until the program ends.
     /// Counts one kind of thing before the rest; "" for what may be dear first.
     pub fn count_first(&self, group: &str) {
         let mut s = self.lock();
@@ -1131,6 +1129,8 @@ impl App {
         self.wake.notify_all();
     }
 
+    /// Searches for what the count left out as probably cheap: one item, by its tab and place there, or
+    /// all of them. They are counted with the rest from then on, until the program ends.
     pub fn price_skipped(&self, one: Option<(usize, usize)>) {
         let mut s = self.lock();
         let keys: Vec<String> = match one {
