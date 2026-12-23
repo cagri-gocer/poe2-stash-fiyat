@@ -387,10 +387,62 @@ pub fn from_trade(
     Ok(trimmed_mean(prices))
 }
 
+/// Takes a question such as "5 div in ex", "5 div kaç ex" or "how many ex is 5 div" apart: the amount
+/// alone, and the currency asked for. Anything else comes back as it is, with `None`.
+pub fn asked(text: &str) -> (String, Option<&'static str>) {
+    let unit = |w: &str| match w {
+        "d" | "div" | "divs" | "divine" | "divines" => Some("divine"),
+        "e" | "ex" | "exa" | "exalt" | "exalts" | "exalted" => Some("exalted"),
+        "c" | "chaos" => Some("chaos"),
+        _ => None,
+    };
+    let low = text.to_lowercase().replace(['?', '='], " = ");
+    let words: Vec<&str> = low.split_whitespace().collect();
+    let link = |w: &str| matches!(w, "in" | "to" | "as" | "is" | "how" | "many" | "kaç" | "kac" | "ne" | "kadar" | "eder" | "=");
+    let whole = || (text.to_string(), None);
+    let is_amount = |w: &[&str]| w.first().is_some_and(|w| w.starts_with(|c: char| c.is_ascii_digit() || c == '-'));
+
+    // "how many ex is 5 div"
+    if let ["how", "many", to, rest @ ..] = &words[..] {
+        let skip = rest.iter().take_while(|w| link(w)).count();
+        let rest = &rest[skip..];
+        let end = rest.iter().rposition(|w| !link(w)).map_or(0, |n| n + 1);
+        return match unit(to) {
+            Some(to) if is_amount(&rest[..end]) => (rest[..end].join(" "), Some(to)),
+            _ => whole(),
+        };
+    }
+    let Some(last) = words.iter().rposition(|w| !link(w)) else { return whole() };
+    let Some(to) = unit(words[last]) else { return whole() };
+    let Some(end) = words[..last].iter().rposition(|w| !link(w)).map(|n| n + 1) else { return whole() };
+    if end == last || !is_amount(&words[..end]) {
+        return whole();
+    }
+    (words[..end].join(" "), Some(to))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::item::parse_clipboard;
+
+    #[test]
+    fn questions_about_money_are_understood() {
+        for (q, amount, to) in [
+            ("5 div in ex", "5 div", "exalted"),
+            ("5 div kaç ex", "5 div", "exalted"),
+            ("5 div kaç ex eder?", "5 div", "exalted"),
+            ("2,5 DIV + 300 ex to chaos", "2,5 div + 300 ex", "chaos"),
+            ("300ex = ? d", "300ex", "divine"),
+            ("how many ex is 5 div?", "5 div", "exalted"),
+            ("2 orb of annulment in div", "2 orb of annulment", "divine"),
+        ] {
+            assert_eq!(asked(q), (amount.into(), Some(to)), "{q}");
+        }
+        for no in ["", "5 div", "Ring in ex", "in ex", "5 div + 3 ex", "how many", "how many ex"] {
+            assert_eq!(asked(no), (no.into(), None), "{no}");
+        }
+    }
 
     fn market() -> Market {
         let mut m = Market {
