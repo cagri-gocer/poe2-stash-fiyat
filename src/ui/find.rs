@@ -76,7 +76,7 @@ fn tally(text: &str, exalted: f64, chaos: f64, market: Option<&Market>) -> Optio
     for (sign, p) in parts {
         let p = p.trim();
         let end = p.find(|c: char| !c.is_ascii_digit() && c != ',' && c != '.').unwrap_or(p.len());
-        let n: f64 = p[..end].replace(',', ".").parse().ok()?;
+        let n = crate::data::typed_number(&p[..end])?;
         let name = p[end..].trim().to_lowercase();
         let name = name.strip_prefix("x ").or(name.strip_prefix('×')).unwrap_or(&name).trim();
         let each = match UNITS.iter().find(|u| u.0 == name).map(|u| u.1) {
@@ -359,6 +359,8 @@ mod tests {
         let near = |s: &str, v: f64| assert!(t(s).is_some_and(|x| (x - v).abs() < 1e-9), "{s}: {:?}", t(s));
         near("2,5 div + 300 ex - 15 chaos", 3.0);
         near("150ex", 0.5);
+        near("1.000 ex", 1000.0 / 300.0);
+        near("1,000 ex + 1.5 div", 1000.0 / 300.0 + 1.5);
         near("-1 d + 2 divine", 1.0);
         near("2 orb of annulment", 2.0 * m.entries[0].divine);
         near("2 orb of ann", 2.0 * m.entries[0].divine);
