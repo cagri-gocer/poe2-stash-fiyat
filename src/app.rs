@@ -183,11 +183,12 @@ pub struct Left {
 }
 
 /// Requests one item takes on average: its search, and its share of one that reads listings of several.
-/// 42 of a real stash take 53.
+/// 42 of a real stash take 51.
 const PER_ITEM: f64 = 1.3;
 
-/// The way a stash is counted now, for [`Worth::rule`]: 1 leaves out what looks cheap.
-const RULE: u32 = 1;
+/// The way a stash is counted now, for [`Worth::rule`]: 1 leaves out what looks cheap, 2 goes by the middle
+/// of the listings instead of their mean.
+const RULE: u32 = 2;
 
 const WORTH_EVERY: u64 = 10 * 60;
 

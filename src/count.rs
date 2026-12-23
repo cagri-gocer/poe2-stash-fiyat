@@ -139,11 +139,11 @@ mod tests {
     #[test]
     fn dear_items_are_read_in_full_and_cheap_ones_by_two() {
         let one = |l: &[f64]| count(&[l.to_vec()]);
-        // Ten of them: the third and the eighth.
+        // Ten of them: the fifth and the sixth.
         let ten: Vec<f64> = (1..=10).map(|n| n as f64 / 100.0).collect();
         assert_eq!(one(&ten), (vec![Some(Price { divine: 0.055, samples: 10, rough: false })], 2));
-        // The dearer of the two is just below the limit, and at it.
-        let at = |v: f64| [0.1, 0.1, 0.1, v, 9.0];
+        // The one in the middle is just below the limit, and at it.
+        let at = |v: f64| [0.1, 0.12, v, 0.4, 0.5];
         assert_eq!(one(&at(0.2499)).1, 2);
         let full = one(&at(0.25));
         assert_eq!((full.0[0].map(|p| p.samples), full.1), (middle(at(0.25).to_vec()).map(|p| p.samples), 3));
@@ -151,7 +151,10 @@ mod tests {
         let bait = [0.003, 0.003, 0.003, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0];
         assert_eq!(one(&bait).0[0].unwrap().divine, 2.0);
         // Cheap but far apart.
-        assert_eq!((one(&[0.01, 0.01, 0.01, 0.0400]).1, one(&[0.01, 0.01, 0.01, 0.0401]).1), (2, 3));
+        assert_eq!((one(&[0.01, 0.01, 0.0400, 0.05]).1, one(&[0.01, 0.01, 0.0401, 0.05]).1), (2, 3));
+        // A few dear ones pull nothing up, and what is read of ten says the same as all ten.
+        let skewed = [0.024, 0.030, 0.030, 0.036, 0.046, 0.046, 0.061, 0.067, 0.070, 0.091];
+        assert_eq!(one(&skewed).0[0].unwrap().divine, middle(skewed.to_vec()).unwrap().divine);
         // One, two, three or none for sale.
         for l in [&[0.02][..], &[0.02, 0.03], &[5.0], &[5.0, 6.0]] {
             assert_eq!(one(l), (vec![middle(l.to_vec())], 2));
@@ -163,13 +166,13 @@ mod tests {
     #[test]
     fn a_listing_that_is_gone_is_made_up_for() {
         let mut b = Batch::default();
-        b.add("a".into(), "q".into(), (0..5).map(|n| n.to_string()).collect());
+        b.add("a".into(), "q".into(), (0..6).map(|n| n.to_string()).collect());
         let (q, ids) = b.next().unwrap();
-        assert_eq!((q.as_str(), ids.clone()), ("q", vec!["1".to_string(), "3".into()]));
-        assert!(b.take(&ids, |i| (i == "1").then_some(0.02)).is_empty());
+        assert_eq!((q.as_str(), ids.clone()), ("q", vec!["2".to_string(), "3".into()]));
+        assert!(b.take(&ids, |i| (i == "2").then_some(0.02)).is_empty());
         let (_, rest) = b.next().unwrap();
-        assert_eq!(rest, ["0", "2", "4"]);
-        assert_eq!(b.take(&rest, |_| Some(0.02)), [("a".into(), Some(Price { divine: 0.02, samples: 4, rough: false }))]);
+        assert_eq!(rest, ["0", "1", "4", "5"]);
+        assert_eq!(b.take(&rest, |_| Some(0.02)), [("a".into(), Some(Price { divine: 0.02, samples: 5, rough: false }))]);
         // All gone: nothing for sale.
         b.add("b".into(), "q".into(), vec!["7".into()]);
         assert_eq!(b.take(&["7".into()], |_| None), [("b".into(), None)]);
@@ -195,7 +198,7 @@ mod tests {
         let (found, now) = count(&items);
         // Then: a search and a reading for each.
         let before = 2 * items.len();
-        assert_eq!((before, now), (84, 53));
+        assert_eq!((before, now), (84, 51));
         // Seven hours later all of them were asked for again; now only those worth it are.
         let again: Vec<Vec<f64>> = REAL.iter().zip(items.iter()).filter(|(r, _)| crate::price::keeps(Some(r.0)) < 7 * 3600).map(|(_, l)| l.clone()).collect();
         assert_eq!((again.len(), count(&again).1), (9, 13));
