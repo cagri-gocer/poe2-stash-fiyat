@@ -41,7 +41,20 @@ pub fn set_alarms(app: &App, list: Vec<Alarm>) -> Done {
     if list.len() > 50 || list.iter().any(|a| !a.sinir.is_finite() || a.sinir <= 0.0) {
         return Err(tr("Alarm için sıfırdan büyük bir sınır yaz", "Enter a limit above zero for the alarm").into());
     }
-    app.set_alarms(list);
+    let had = app.lock().prefs.alarmlar.len();
+    let adds = list.len() > had;
+    let same = |a: &Alarm, b: &Alarm| (&a.ad, &a.tur, a.ustune, a.sinir, &a.birim) == (&b.ad, &b.tur, b.ustune, b.sinir, &b.birim);
+    let mut own: Vec<Alarm> = vec![];
+    for a in list {
+        match own.iter_mut().find(|o| same(o, &a)) {
+            // One that went off is set again rather than kept beside the new one.
+            Some(o) if o.caldi.is_some() => *o = a,
+            Some(_) if adds => return Err(tr("Bu alarm zaten kurulu", "This alarm is set already").into()),
+            Some(_) => {}
+            None => own.push(a),
+        }
+    }
+    app.set_alarms(own);
     Ok(())
 }
 
@@ -451,6 +464,16 @@ pub mod tests {
         assert!(set_alarms(&app, vec![alarm(0.0)]).is_err() && set_alarms(&app, vec![alarm(f64::NAN)]).is_err());
         set_alarms(&app, vec![alarm(300.0)]).unwrap();
         assert_eq!(app.lock().prefs.alarmlar.len(), 1);
+        // The same one twice is refused, another limit is not.
+        assert!(set_alarms(&app, vec![alarm(300.0), alarm(300.0)]).unwrap_err().contains("zaten"));
+        set_alarms(&app, vec![alarm(300.0), alarm(310.0)]).unwrap();
+        // One that went off makes way for the new one, and doubles of old files go with the next change.
+        let rang = Alarm { caldi: Some(5), ..alarm(300.0) };
+        set_alarms(&app, vec![rang, alarm(310.0), alarm(300.0)]).unwrap();
+        assert_eq!(app.lock().prefs.alarmlar, [alarm(300.0), alarm(310.0)]);
+        app.lock().prefs.alarmlar = vec![alarm(1.0), alarm(1.0), alarm(2.0)];
+        set_alarms(&app, vec![alarm(1.0), alarm(1.0)]).unwrap();
+        assert_eq!(app.lock().prefs.alarmlar, [alarm(1.0)]);
 
         assert!(check_text(&app, "selam").is_err() && check_listed(&app, 5, 0).is_err());
         assert!(open_site("https://example.com/").is_err() && open_site("https://poe2db.tw/\"x").is_err());

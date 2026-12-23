@@ -223,6 +223,66 @@ pub struct Buy {
     pub from: Vec<(usize, u32)>,
 }
 
+/// So much more a purchase may cost when it saves sellers to deal with.
+const EASE: f64 = 1.05;
+
+/// Pieces from each listing so that `goal` of them come from as few as possible, at most `most`, for up
+/// to `limit`. `can` is the trades each can still make, `order` the places cheapest first.
+fn fewest(price: &dyn Fn(usize) -> f64, lot: &dyn Fn(usize) -> u32, can: &[u32], order: &[usize], goal: u32, most: usize, limit: f64) -> Option<Vec<u32>> {
+    /// Larger numbers are counted in steps, always to the safe side.
+    const WIDE: u32 = 2000;
+    let most = most.min(8);
+    if most == 0 || goal == 0 {
+        return None;
+    }
+    let step = goal.div_ceil(WIDE);
+    let wide = goal.div_ceil(step) as usize;
+    let at = |k: usize, w: usize| k * wide + w;
+    let all = |n: usize| can[n].saturating_mul(lot(n));
+    // All but the dearest seller give everything they have: what so many of them cost by pieces.
+    let mut cost = vec![f64::INFINITY; most * wide];
+    cost[0] = 0.0;
+    let mut part = vec![false; order.len() * most * wide];
+    let mut best: Vec<Option<(f64, usize, usize)>> = vec![None; most];
+    for (i, &n) in order.iter().enumerate() {
+        for k in 0..most {
+            for w in 0..wide {
+                let trades = (goal - w as u32 * step).div_ceil(lot(n));
+                let sum = cost[at(k, w)] + price(n) * trades as f64 * lot(n) as f64;
+                if trades <= can[n] && sum < best[k].map_or(f64::INFINITY, |b| b.0) {
+                    best[k] = Some((sum, i, w));
+                }
+            }
+        }
+        let gives = (all(n) / step) as usize;
+        if gives > 0 {
+            for k in 1..most {
+                for w in gives..wide {
+                    // From the row before, which this seller is not in yet: `k` goes down below.
+                    let k = most - k;
+                    let with = cost[at(k - 1, w - gives)] + price(n) * all(n) as f64;
+                    if with < cost[at(k, w)] {
+                        cost[at(k, w)] = with;
+                        part[i * most * wide + at(k, w)] = true;
+                    }
+                }
+            }
+        }
+    }
+    let (mut k, (_, last, mut w)) = best.into_iter().enumerate().find_map(|(k, b)| Some((k, b.filter(|b| b.0 <= limit)?)))?;
+    let mut taken = vec![0u32; can.len()];
+    for i in (0..last).rev() {
+        if k > 0 && part[i * most * wide + at(k, w)] {
+            let n = order[i];
+            taken[n] = all(n);
+            (k, w) = (k - 1, w - (all(n) / step) as usize);
+        }
+    }
+    let n = order[last];
+    taken[n] = goal.saturating_sub(taken.iter().sum()).div_ceil(lot(n)) * lot(n);
+    Some(taken)
+}
+
 /// From this many times the going price on, a seller is dear.
 const DEAR: f64 = 1.5;
 
@@ -241,6 +301,10 @@ pub struct Plan {
     pub dear_divine: f64,
     /// The cheapest listing, by its place, when the plan does without it.
     pub skipped: Option<(usize, Skip)>,
+    /// The plan has the fewest sellers that cost next to nothing more; the very cheapest way has so many
+    /// and costs so much, in divine.
+    pub cheapest_sellers: usize,
+    pub cheapest_divine: f64,
 }
 
 /// What one seller is paid for all pieces, in the currency they ask for.
@@ -265,6 +329,8 @@ pub enum Skip {
     Least(u32),
     /// Sells only multiples of this, which come dearer for the number wanted.
     Lots(u32),
+    /// Has only this many, fewer than wanted, and the rest would take more sellers or cost more.
+    Short(u32),
 }
 
 /// Ready-made ways to look for similar items.
@@ -350,6 +416,8 @@ pub struct Listing {
     ask: String,
     /// The estimate rests on it, see [`Check::counted`].
     counted: bool,
+    /// What each of `mods` is ("implicit", "explicit"…); "" where that is not known.
+    kinds: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -398,6 +466,8 @@ pub struct Check {
     /// The question on show, and when the site was asked it.
     shown: Option<Value>,
     pub seen: u64,
+    /// See [`Check::unknown_mods`].
+    unknown: Vec<String>,
 }
 
 fn round(v: f64) -> f64 {
@@ -544,13 +614,19 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
             (o.en_az, o.taban) = (None, true);
             // A unique is no base to craft on, but others of its base are.
             o.isim = false;
-            if kind_of(item).category.is_some() {
-                o.rarity = "nonunique".into();
+            if let Some(kind) = kind_of(item).category {
+                // A finished rare is no base either. Jewels only come with modifiers.
+                o.rarity = if kind.starts_with("jewel") { "nonunique" } else { "normal" }.into();
             }
         }
     }
     o.onayar = preset;
     (rows, o)
+}
+
+/// A search for a base to craft on that finds too little, widened to magic and rare ones of it.
+pub fn wider_base(o: &Options) -> Option<Options> {
+    (o.onayar == Preset::Taban && o.rarity == "normal").then(|| Options { rarity: "nonunique".into(), ..o.clone() })
 }
 
 fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
@@ -701,6 +777,13 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         }
     }
     out
+}
+
+/// Modifiers the site's list has no name for. Only the advanced text tells them from other lines.
+fn unknown(item: &Item, stats: &Stats) -> Vec<String> {
+    let k = kind_of(item);
+    let plain = |m: &&crate::item::Mod| !matches!(m.kind.as_str(), "rune" | "augmented") && !m.text.is_empty() && !m.text.starts_with('(');
+    item.mods.iter().filter(|_| item.affixes.is_some()).filter(plain).filter(|m| stats.resolve(m, k.weapon || k.armour).is_none()).map(|m| m.text.clone()).collect()
 }
 
 pub fn options(item: &Item, rows: &[Row]) -> Options {
@@ -910,6 +993,7 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
         ilvl: it.item_level,
         corrupted: it.corrupted,
         props: it.props,
+        kinds: it.mods.iter().map(|m| m.kind.clone()).collect(),
         mods: it.mods.into_iter().map(|m| (m.text, m.tier)).collect(),
         whisper: x["whisper"].as_str().unwrap_or("").into(),
         ask: String::new(),
@@ -997,6 +1081,7 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             corrupted: false,
             props: vec![],
             mods: vec![],
+            kinds: vec![],
             whisper: fill(&ask, lot, amount),
             ask,
             counted: false,
@@ -1107,13 +1192,22 @@ impl Listing {
             _ => 1.0,
         };
         let turned = if own.contains("reduced") { own.replace("reduced", "increased") } else { own.replace("increased", "reduced") };
-        let mut found = self.mods.iter().filter_map(|m| {
-            let (t, v) = data::template(&m.0);
-            let side = if t == own { sign } else if t == turned { -sign } else { return None };
-            Some(mean(&v)? * side)
-        });
-        // The same line twice, once as an implicit: which one was meant is not known here.
-        found.next().filter(|_| found.next().is_none())
+        // An implicit, an enchantment and a rune are searched for apart from all others.
+        let apart = |k: &str| if matches!(k, "implicit" | "enchant" | "rune") { k.to_string() } else { String::new() };
+        let found: Vec<(f64, Option<String>)> = self
+            .mods
+            .iter()
+            .enumerate()
+            .filter_map(|(n, m)| {
+                let (t, v) = data::template(&m.0);
+                let side = if t == own { sign } else if t == turned { -sign } else { return None };
+                Some((mean(&v)? * side, self.kinds.get(n).filter(|k| !k.is_empty()).map(|k| apart(k))))
+            })
+            .collect();
+        let kind = apart(if row.kind == "augmented" { "rune" } else { &row.kind });
+        let mut of = found.iter().filter(|f| f.1.as_ref().is_none_or(|k| *k == kind)).map(|f| f.0);
+        // The same line twice and nothing to tell them apart: which one was meant is not known.
+        of.next().filter(|_| of.next().is_none())
     }
 
     /// A filter of the site that is not a modifier, measured the way `rows` does.
@@ -1156,6 +1250,7 @@ impl Check {
         Check {
             id,
             at: unix_now(),
+            unknown: unknown(&item, stats),
             item,
             rows,
             first,
@@ -1226,7 +1321,9 @@ impl Check {
             ilvl: l["ilvl"].as_u64().unwrap_or(0) as u32,
             corrupted: false,
             props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
-            mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
+            // Text, tier and, where it matters, the kind.
+            mods: l["mods"].as_array().into_iter().flatten().map(|m| (text(&m[0]), m[1].as_str().map(Into::into))).collect(),
+            kinds: l["mods"].as_array().into_iter().flatten().map(|m| text(&m[2])).collect(),
             whisper: text(&l["whisper"]),
             ask: text(&l["ask"]),
             counted: false,
@@ -1241,6 +1338,7 @@ impl Check {
         let mut c = Check {
             id: 1,
             at: unix_now(),
+            unknown: unknown(&item, stats),
             options,
             first,
             rows,
@@ -1376,7 +1474,7 @@ impl Check {
     /// Makes the estimate from these listings.
     fn rest_on(&mut self, used: Vec<usize>) {
         self.prices = used.iter().filter_map(|n| self.listings[*n].divine).collect();
-        self.estimate = price::trimmed_mean(self.prices.clone());
+        self.estimate = if self.bulk.is_some() { price::trimmed_mean(self.prices.clone()) } else { price::middle(self.prices.clone()) };
         let near = price::near_median(&self.prices);
         for (n, l) in self.listings.iter_mut().enumerate() {
             l.counted = used.contains(&n) && l.divine.is_some_and(|d| near.contains(&d));
@@ -1396,7 +1494,7 @@ impl Check {
 
     /// Puts the listings in the wanted order where the site could not.
     fn arrange(&mut self) {
-        if self.options.sira != Sort::Fiyat && site_order(&self.rows, &self.options).is_none() {
+        if !self.as_given() {
             self.sort();
         }
     }
@@ -1435,22 +1533,42 @@ impl Check {
         self.listings.iter().map(|l| l.counted && self.estimate.is_some() && !self.by_market()).collect()
     }
 
-    /// Whether a press on this heading needs no request: the first one sorts, the next turns it round.
-    /// [`App::check_again`](crate::app::App::check_again) sees to it by itself when only the order changed.
-    #[cfg(test)]
-    pub fn sorts_here(&self, s: &Sort) -> bool {
-        self.at_hand(s, self.options.sira == *s && !self.options.ters)
+    /// Whether listings are on show that can be put in another order.
+    pub fn at_hand(&self) -> bool {
+        self.shown.is_some() && !self.busy && self.error.is_none()
     }
 
-    /// Whether the listings loaded so far can stand in this order: all there are, or the very ones the
-    /// site would give for it.
-    pub fn at_hand(&self, s: &Sort, ters: bool) -> bool {
-        let Some(shown) = self.shown.as_ref().filter(|_| !self.busy && self.error.is_none()) else { return false };
-        if self.rest.is_empty() || matches!(s, Sort::Stok | Sort::EnAz) {
-            return true;
-        }
-        let o = Options { sira: s.clone(), ters, ..self.options.clone() };
-        shown[0]["sort"] == cheapest() && query(&self.item, &self.rows, &o)["sort"] == cheapest()
+    /// Whether the order on show is the one the site gave the listings in.
+    fn as_given(&self) -> bool {
+        let given = self.shown.as_ref().is_none_or(|s| s[0]["sort"] == query(&self.item, &self.rows, &self.options)["sort"]);
+        given && self.site_sorts()
+    }
+
+    /// Whether only the listings at hand are in this order, while the site has more of them.
+    pub fn partly_sorted(&self) -> bool {
+        self.at_hand() && self.bulk.is_none() && !self.rest.is_empty() && !self.as_given()
+    }
+
+    /// Whether the site can put all of them in this order, see [`App::sort_on_site`](crate::app::App::sort_on_site).
+    pub fn site_sorts(&self) -> bool {
+        self.options.sira == Sort::Fiyat || site_order(&self.rows, &self.options).is_some()
+    }
+
+    /// How many of the listings the estimate rests on ask for less than the price to be written.
+    pub fn cheaper(&self) -> usize {
+        let Some(price) = self.best().map(|b| if b.divine >= WHOLE { b.divine.round() } else { b.divine }) else { return 0 };
+        self.listings.iter().zip(self.counted()).filter(|(l, on)| *on && l.divine.is_some_and(|d| d < price * (1.0 - 1e-6))).count()
+    }
+
+    /// Modifiers of the item that no search asks for, because the site's list does not have them.
+    pub fn unknown_mods(&self) -> Vec<String> {
+        self.unknown.clone()
+    }
+
+    /// Takes in the listings of a later page, in the order now on show.
+    pub fn grow(&mut self, listings: Vec<Listing>, rest: Vec<String>) {
+        (self.listings, self.rest) = (listings, rest);
+        self.arrange();
     }
 
     pub fn sort_here(&mut self, s: Sort, ters: bool) {
@@ -1479,7 +1597,8 @@ impl Check {
         (self.note(r, true).as_ref() != Some(&quick)).then_some(quick)
     }
 
-    /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
+    /// The way to buy so many pieces of a stackable from the listings at hand: from the fewest sellers
+    /// that cost at most a twentieth more than the cheapest way.
     /// Not for every frame: ask again only when the number or the listings change.
     #[cfg(test)]
     pub fn buy(&self, want: u32) -> Option<Buy> {
@@ -1508,6 +1627,7 @@ impl Check {
             return None;
         }
 
+        let (goal, can) = (left, trades.clone());
         let mut taken = vec![0u32; trades.len()];
         let mut cheapest: Vec<usize> = (0..trades.len()).filter(|n| trades[*n] > 0).collect();
         cheapest.sort_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
@@ -1551,6 +1671,16 @@ impl Check {
             }
         }
 
+        let cost = |t: &[u32]| t.iter().enumerate().filter(|t| *t.1 > 0).map(|(n, p)| price(n).unwrap_or(0.0) * *p as f64).sum::<f64>();
+        let sellers = |t: &[u32]| {
+            let used = || t.iter().enumerate().filter(|t| *t.1 > 0).map(|(n, _)| self.listings[n].seller.as_str());
+            used().filter(|s| !s.is_empty()).collect::<std::collections::HashSet<_>>().len() + used().filter(|s| s.is_empty()).count()
+        };
+        let (cheapest_sellers, cheapest_divine) = (sellers(&taken), cost(&taken));
+        if let Some(t) = fewest(&|n| price(n).unwrap_or(0.0), &lot, &can, &cheapest, goal, cheapest_sellers - 1, cheapest_divine * EASE) {
+            taken = t;
+        }
+
         let from: Vec<(usize, u32)> = cheapest.iter().filter(|n| taken[**n] > 0).map(|n| (*n, taken[*n])).collect();
         let sum = |of: &dyn Fn(usize) -> bool| from.iter().filter(|f| of(f.0)).map(|(n, p)| price(*n).unwrap_or(0.0) * *p as f64).sum::<f64>();
         let pay = from.iter().map(|(n, p)| Pay { listing: *n, pieces: *p, amount: self.listings[*n].amount * (*p / lot(*n)) as f64, currency: self.listings[*n].currency.clone(), whisper: self.listings[*n].whisper_for(*p) });
@@ -1563,6 +1693,7 @@ impl Check {
                 _ if away(l) => Skip::Away,
                 _ if l.stock.is_some_and(|s| s < lot(n)) => Skip::Stock,
                 _ if lot(n) > want => Skip::Least(lot(n)),
+                _ if l.stock.is_some_and(|s| s / lot(n) * lot(n) < want) => Skip::Short(l.stock.unwrap_or(0)),
                 _ => Skip::Lots(lot(n)),
             };
             (n, why)
@@ -1575,6 +1706,8 @@ impl Check {
             dear,
             dear_divine: sum(&|n| !near(n)),
             skipped,
+            cheapest_sellers,
+            cheapest_divine,
             buy: Buy { pieces: from.iter().map(|f| f.1).sum(), divine: sum(&|_| true), from },
         })
     }
@@ -1791,6 +1924,9 @@ fn stack_note(divine: f64, stack: u32, r: Rates, fixed: bool) -> Option<Note> {
     note(n, (each * n as f64).round(), currency)
 }
 
+/// From this many divines on nobody asks for exalted.
+const WHOLE: f64 = 3.0;
+
 /// A price for one thing as a whole number of the unit people use.
 fn whole_price(divine: f64, r: Rates) -> Option<(u32, &'static str)> {
     if !(divine.is_finite() && divine > 0.0) {
@@ -1799,7 +1935,7 @@ fn whole_price(divine: f64, r: Rates) -> Option<(u32, &'static str)> {
     let ex = divine * r.exalted;
     let whole = divine.round();
     // 1.4 divine is better asked in exalted than as 1 divine.
-    let (n, unit) = if divine >= 10.0 || whole >= 1.0 && (divine / whole - 1.0).abs() < 0.06 || r.exalted <= 0.0 {
+    let (n, unit) = if divine >= WHOLE || whole >= 1.0 && (divine / whole - 1.0).abs() < 0.06 || r.exalted <= 0.0 {
         (whole.max(1.0), "divine")
     } else {
         (ex.round().max(1.0), "exalted")
@@ -1922,7 +2058,7 @@ Item Level: 80
             (c.note(R, true).map(|n| n.text), c.quick_note(R).map(|n| n.text))
         };
         let price = |n: &str| Some(format!("~price {n}"));
-        assert_eq!(of(&[24.0, 25.0, 30.0, 32.0, 34.0], 1), (price("29 exalted"), price("24 exalted")));
+        assert_eq!(of(&[24.0, 25.0, 30.0, 32.0, 34.0], 1), (price("30 exalted"), price("24 exalted")));
         // The same as the other, too few to tell, and a stack.
         assert_eq!(of(&[24.0, 24.0, 24.0, 24.0], 1), (price("24 exalted"), None));
         assert_eq!(of(&[24.0, 30.0], 1).1, None);
@@ -2023,6 +2159,15 @@ Item Level: 80
         assert_eq!(l.value_of(&row("alan:type_filters/ilvl", "", 80.0)), Some(81.0));
         let w = sale(1.0, &[("Physical Damage", "100-300"), ("Attacks per Second", "1.50"), ("Quality", "+20%")], &[]);
         assert_eq!((w.value_of(&row("alan:equipment_filters/pdps", "", 1.0)), w.value_of(&row("alan:equipment_filters/edps", "", 1.0))), (Some(300.0), None));
+        // Once as an implicit and once not, as the site tells them: each line has its own.
+        let mods = json!({ "listing": { "price": { "amount": 1.0, "currency": "divine" }, "account": { "name": "a" } },
+            "item": { "rarity": "Unique", "baseType": "Gold Ring", "ilvl": 80, "implicitMods": ["12% increased [ItemRarity|Rarity of Items] found"], "explicitMods": ["52% increased Rarity of Items found", "+20 to maximum Life"] } });
+        let ring = listing(&mods, &Market::rates(&[("divine", 1.0)])).unwrap();
+        let of = |kind: &str| Row { kind: kind.into(), ..row(&format!("{kind}.rar"), "40% increased Rarity of Items found", 40.0) };
+        assert_eq!((ring.value_of(&of("explicit")), ring.value_of(&of("implicit")), ring.value_of(&of("desecrated"))), (Some(52.0), Some(12.0), Some(52.0)));
+        // The implicit alone is not what an explicit line asks for.
+        let plain = Listing { mods: ring.mods[..1].to_vec(), kinds: ring.kinds[..1].to_vec(), ..ring };
+        assert_eq!((plain.value_of(&of("explicit")), plain.value_of(&of("implicit"))), (None, Some(12.0)));
         // The same line twice: unclear which one is meant.
         let twice = sale(1.0, &[], &["+10 to maximum Life", "+20 to maximum Life"]);
         assert_eq!(twice.value_of(&row("explicit.life", "+90 to maximum Life", 90.0)), None);
@@ -2089,10 +2234,10 @@ Item Level: 80
         let speed = Sort::Mod("explicit.ms".into());
         // Nothing was asked yet.
         c.shown = None;
-        assert!(!c.sorts_here(&Sort::Yeni));
+        assert!(!c.at_hand());
         c.shown = Some(c.question());
         let mut order = |s: &Sort, ters| {
-            assert!(c.at_hand(s, ters));
+            assert!(c.at_hand());
             c.sort_here(s.clone(), ters);
             assert_eq!(c.shown, Some(c.question()));
             c.listings.iter().map(|l| l.divine.unwrap() as u32).collect::<Vec<_>>()
@@ -2104,17 +2249,27 @@ Item Level: 80
         assert_eq!((order(&Sort::Stok, false), order(&Sort::EnAz, false)), (vec![3, 1, 2], vec![2, 1, 3]));
         assert_eq!((order(&Sort::Fiyat, false), order(&Sort::Fiyat, true)), (vec![1, 2, 3], vec![3, 2, 1]));
 
-        // With more on the site only what it cannot order itself is sorted here.
+        assert!(!c.partly_sorted());
+
+        // With more on the site what is at hand is sorted all the same, and said to be only that.
         c.options = options(&i, &c.rows);
         c.rest = vec!["a".into()];
         c.shown = Some(c.question());
-        assert_eq!([Sort::Yeni, Sort::Seviye, speed, Sort::Fiyat].map(|s| c.sorts_here(&s)), [false; 4]);
-        assert!(c.sorts_here(&Sort::Stok) && c.sorts_here(&Sort::EnAz) && c.at_hand(&Sort::Fiyat, false));
-        // The newest ones by stock are still not the cheapest.
-        c.options.sira = Sort::Yeni;
-        c.shown = Some(c.question());
-        c.sort_here(Sort::Stok, false);
-        assert!(!c.sorts_here(&Sort::Fiyat));
+        assert!(!c.partly_sorted());
+        c.sort_here(Sort::Yeni, false);
+        assert_eq!(c.listings.iter().map(|l| l.divine.unwrap() as u32).collect::<Vec<_>>(), [3, 1, 2]);
+        assert!(c.partly_sorted() && c.site_sorts() && c.shown != Some(c.question()));
+        // More of them take their places, and the order they came in is whole again.
+        let more = [c.listings.clone(), vec![Listing { age: Some(5), ..sale(4.0, &[], &[]) }]].concat();
+        c.grow(more, vec!["b".into()]);
+        assert_eq!(c.listings.iter().map(|l| l.divine.unwrap() as u32).collect::<Vec<_>>(), [4, 3, 1, 2]);
+        c.sort_here(Sort::Fiyat, false);
+        assert!(!c.partly_sorted() && c.shown == Some(c.question()));
+        // The other way round, and an order the site does not know.
+        c.sort_here(Sort::Fiyat, true);
+        assert!(c.partly_sorted() && c.site_sorts());
+        c.sort_here(Sort::Mod("pseudo.pseudo_total_life".into()), false);
+        assert!(c.partly_sorted() && !c.site_sorts());
     }
 
     #[test]
@@ -2325,6 +2480,67 @@ Item Level: 80
     }
 
     #[test]
+    fn one_seller_is_worth_a_little_more() {
+        let market = Market::rates(&[("divine", 1.0)]);
+        let of = |list: &[(f64, u32, u32)]| {
+            let found: Vec<Value> = list.iter().enumerate().map(|(n, (pay, lot, stock))| offer(&format!("s{n}"), *pay, "divine", *lot, *stock)).collect();
+            let mut c = regal(1);
+            c.take_offers(found.iter(), "", &market);
+            c
+        };
+        let plan = |c: &Check, want: u32| {
+            let p = c.plan(want).unwrap();
+            let from: Vec<(String, u32)> = p.buy.from.iter().map(|(n, k)| (c.listings[*n].seller.clone(), *k)).collect();
+            (p.buy.pieces, (p.buy.divine * 100.0).round() / 100.0, from, p.cheapest_sellers, (p.cheapest_divine * 100.0).round() / 100.0)
+        };
+        let s = |n: usize, p: u32| (format!("s{n}"), p);
+        // A hundred for 100, or for 105 and 106 from one.
+        let two = |one: f64| of(&[(1.0, 1, 50), (1.0, 1, 50), (one, 1, 500)]);
+        assert_eq!(plan(&two(1.05), 100), (100, 105.0, vec![s(2, 100)], 2, 100.0));
+        assert_eq!(plan(&two(1.051), 100), (100, 100.0, vec![s(0, 50), s(1, 50)], 2, 100.0));
+        // Two instead of five, the dearest only giving what is missing.
+        let five = of(&[(1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.02, 1, 60), (1.06, 1, 80)]);
+        assert_eq!(plan(&five, 100), (100, 103.6, vec![s(5, 60), s(6, 40)], 5, 100.0));
+        // One seller with too few is no plan, and neither are all together when more is wanted.
+        assert_eq!(plan(&of(&[(1.0, 1, 50), (1.0, 1, 50), (1.0, 1, 99)]), 100).2.iter().map(|f| f.1).sum::<u32>(), 100);
+        assert_eq!(plan(&two(1.05), 900), (600, 625.0, vec![s(0, 50), s(1, 50), s(2, 500)], 3, 625.0));
+        // Large numbers are counted in steps and still never come out short.
+        let many = of(&[(1.0, 1, 7001), (1.0, 1, 7002), (1.0, 1, 7003), (1.02, 7, 14_000), (1.03, 1, 8000)].map(|(p, l, s)| (p * l as f64, l, s)));
+        let p = many.plan(21_001).unwrap();
+        assert!(p.buy.pieces >= 21_001 && p.buy.from.len() == 2 && p.buy.divine <= p.cheapest_divine * EASE + 1e-6, "{p:?}");
+        // The left out one has too few; that they only sell by the hundred is not why.
+        let lots = of(&[(100.0, 100, 237), (1.02, 1, 900)]);
+        let p = lots.plan(300).unwrap();
+        assert_eq!(p.skipped.map(|x| (lots.listings[x.0].seller.clone(), x.1)), Some(("s0".into(), Skip::Short(237))));
+        // Whole lots that do not fit.
+        let lots = of(&[(100.0, 100, 900), (1.02, 1, 900)]);
+        assert_eq!(lots.plan(150).unwrap().skipped.map(|x| x.1), Some(Skip::Lots(100)));
+        assert_eq!(lots.plan(50).unwrap().skipped.map(|x| x.1), Some(Skip::Least(100)));
+    }
+
+    #[test]
+    fn the_price_to_write_is_not_above_most_others() {
+        let mut c = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [] }));
+        assert_eq!(c.cheaper(), 0);
+        c.listings = [24.0, 30.0, 30.0, 36.0, 46.0, 46.0, 61.0, 67.0, 91.0].iter().map(|ex| sale(ex / R.exalted, &[], &[])).collect();
+        c.judge(json!("one"));
+        assert_eq!((c.note(R, true).unwrap().text.as_str(), c.cheaper()), ("~price 46 exalted", 4));
+        // Bait is not counted, and 4.6 is written as 5.
+        c.listings = [0.1, 4.2, 4.6, 4.8, 5.5, 4.4].iter().map(|d| sale(*d, &[], &[])).collect();
+        c.judge(json!("one"));
+        assert_eq!((c.estimate.map(|e| (e.divine, e.samples)), c.cheaper()), (Some((4.6, 5)), 4));
+    }
+
+    #[test]
+    fn modifiers_nobody_knows_are_named() {
+        let of = |mods: &str| Check::new(1, parse_clipboard(&format!("Item Class: Rings\nRarity: Rare\nX Y\nGold Ring\n--------\nItem Level: 80\n--------\n{mods}")).unwrap(), &stats(), &Market::default(), Preset::Hizli, 10.0).unknown_mods();
+        assert_eq!(of("{ Prefix Modifier \"A\" (Tier: 1) }\n+130 to maximum Life\n{ Suffix Modifier \"B\" (Tier: 1) }\nAllocates Something New\n(Reminder of what that is)\n"), ["Allocates Something New"]);
+        assert!(of("{ Prefix Modifier \"A\" (Tier: 1) }\n+130 to maximum Life\n").is_empty());
+        // The plain text does not tell modifiers from other lines.
+        assert!(of("+130 to maximum Life\nA line of a poem\n").is_empty());
+    }
+
+    #[test]
     fn a_plan_says_what_is_dear_and_who_is_left_out() {
         let market = Market::rates(&[("divine", 1.0), ("exalted", 0.005)]);
         let of = |list: &[(f64, &str, u32, u32)]| {
@@ -2339,6 +2555,7 @@ Item Level: 80
         // 7: the seller of hundreds is left out, and so is the one who has too few for a trade.
         let p = c.plan(7).unwrap();
         assert_eq!((p.pay.len(), p.pay[0].amount, p.pay[0].currency.as_str(), p.dear), (1, 28.0, "exalted", 0));
+        assert_eq!((p.cheapest_sellers, p.cheapest_divine), (1, p.buy.divine));
         assert_eq!(p.skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s4".into(), Skip::Stock)));
         c.listings.retain(|l| l.seller != "s4");
         assert_eq!(c.plan(7).unwrap().skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s3".into(), Skip::Least(100))));
@@ -2455,7 +2672,7 @@ Item Level: 80
         let u = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 80\n").unwrap();
         let (r, o) = apply(&u, &rows(&u, &stats()), Preset::Taban, 10.0);
         let q = &query(&u, &r, &o)["query"];
-        assert_eq!((&q["name"], &q["type"], &q["filters"]["type_filters"]["filters"]["rarity"]["option"]), (&Value::Null, &json!("Gold Ring"), &json!("nonunique")));
+        assert_eq!((&q["name"], &q["type"], &q["filters"]["type_filters"]["filters"]["rarity"]["option"]), (&Value::Null, &json!("Gold Ring"), &json!("normal")));
         assert_eq!(q["filters"]["type_filters"]["filters"]["ilvl"]["min"], 80.0);
     }
 
@@ -2678,7 +2895,14 @@ Item Level: 80
         let (base, o) = apply(&i, &first, Preset::Taban, 10.0);
         let q = &query(&i, &base, &o)["query"];
         assert_eq!((&q["type"], &q["filters"]["type_filters"]["filters"]["ilvl"]["min"]), (&json!("Feathered Sandals"), &json!(80.0)));
-        assert_eq!((&q["filters"]["type_filters"]["filters"]["rarity"]["option"], &q["stats"][0]["filters"]), (&json!("nonunique"), &json!([])));
+        assert_eq!((&q["filters"]["type_filters"]["filters"]["rarity"]["option"], &q["stats"][0]["filters"]), (&json!("normal"), &json!([])));
+        let wide = wider_base(&o).unwrap();
+        assert_eq!(query(&i, &base, &wide)["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"], "nonunique");
+        // Once is all, and only for this search.
+        assert_eq!((wider_base(&wide), wider_base(&apply(&i, &first, Preset::Hizli, 10.0).1)), (None, None));
+        // There are no jewels without modifiers.
+        let jewel = parse_clipboard("Item Class: Jewels\nRarity: Rare\nX Y\nRuby\n--------\nItem Level: 80\n").unwrap();
+        assert_eq!(apply(&jewel, &rows(&jewel, &stats()), Preset::Taban, 10.0).1.rarity, "nonunique");
         assert_eq!(family(&i), "zirh");
     }
 
@@ -2696,6 +2920,11 @@ Item Level: 80
         let r = Rates { exalted: 300.0, chaos: 27.0 };
         let n = |d: f64| note(d, r, true).unwrap();
         assert_eq!([n(12.4), n(3.05), n(1.4), n(0.1), n(0.0001)], ["~price 12 divine", "~price 3 divine", "~price 420 exalted", "~price 30 exalted", "~price 1 exalted"]);
+        // From three divines on whole ones, below as close as exalted come.
+        assert_eq!([n(4.6), n(3.49), n(3.5), n(3.0), n(2.7), n(2.5)], ["~price 5 divine", "~price 3 divine", "~price 4 divine", "~price 3 divine", "~price 810 exalted", "~price 750 exalted"]);
+        // Something clearly dearer is never written cheaper.
+        let worth = |d: f64| whole_price(d, r).map(|(n, u)| n as f64 * if u == "divine" { 300.0 } else { 1.0 }).unwrap();
+        assert!((110..2000).map(|i| i as f64 / 100.0).all(|d| worth(d) <= worth(d + 0.12)));
         assert_eq!(note(2.0, r, false).unwrap(), "~b/o 2 divine");
         assert_eq!((note(0.0, r, true), note(f64::NAN, r, true)), (None, None));
     }

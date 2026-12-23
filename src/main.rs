@@ -182,7 +182,8 @@ fn run(quiet: bool) -> Result<()> {
             // It catches the key without claiming it, so both programs would answer.
             (looked, other) = (Some(std::time::Instant::now()), window::running(OTHER_OVERLAY));
         }
-        let mut wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game, !other);
+        let ours = app.lock().prefs.alt_e_bizde;
+        let mut wanted = wanted_keys(&app.lock().prefs, &keys, focused, in_game, second_key(other, ours));
         // A field being typed into needs Escape itself.
         if in_game && !panels.typing() && app.lock().lookup {
             wanted.push((CLOSE_KEY, window::ESCAPE, "Esc".into()));
@@ -190,7 +191,7 @@ fn run(quiet: bool) -> Result<()> {
         let now: Vec<(usize, window::Key)> = wanted.iter().map(|(i, k, _)| (*i, *k)).collect();
         if now != registered {
             registered.iter().for_each(|(i, _)| overlay.unregister(*i));
-            let taken: Vec<String> = wanted.iter().filter(|(i, k, _)| !overlay.register(*i, *k) && *i != SECOND_CHECK_KEY).map(|(_, _, n)| n.clone()).collect();
+            let taken: Vec<String> = wanted.iter().filter(|(i, k, _)| !overlay.register(*i, *k) && (*i != SECOND_CHECK_KEY || ours)).map(|(_, _, n)| n.clone()).collect();
             registered = now;
             if !taken.is_empty() && taken != refused {
                 app.lock().say(tf!("Başka bir programın kullandığı tuşlar: {}", "Keys another program is using: {}", taken.join(", ")));
@@ -416,6 +417,11 @@ fn wanted_keys(p: &config::Prefs, fixed: &[(String, window::Key)], focused: bool
         }
     }
     out
+}
+
+/// Whether Alt+E is ours: another overlay that runs keeps it, unless the player decided otherwise.
+fn second_key(other: bool, ours: bool) -> bool {
+    !other || ours
 }
 
 /// Runs slow work off the message loop, one piece at a time.
@@ -653,6 +659,9 @@ mod tests {
         assert_eq!(id(&p, true, true), Some(SECOND_CHECK_KEY));
         // The other overlay runs, or the game is not in front.
         assert_eq!((id(&p, true, false), id(&p, false, true)), (None, None));
+        // Out of the box it is left to the other one, and the player can turn that round.
+        assert!(!p.alt_e_bizde);
+        assert_eq!([second_key(false, false), second_key(true, false), second_key(true, true), second_key(false, true)], [true, false, true, true]);
         p.alt_e = false;
         assert_eq!(id(&p, true, true), None);
         // The player's own use of the key wins.

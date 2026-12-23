@@ -210,6 +210,53 @@ fn parse_number(s: &str) -> f64 {
     cleaned.parse().unwrap_or(0.0)
 }
 
+/// A number as people type it: "1.000", "1,000" and "12.345,5" group thousands, "1,5" and "0.125" do not.
+pub fn typed_number(text: &str) -> Option<f64> {
+    let text = text.trim();
+    let (sign, digits) = match text.strip_prefix('-') {
+        Some(rest) => (-1.0, rest),
+        None => (1.0, text.strip_prefix('+').unwrap_or(text)),
+    };
+    if !digits.contains(|c: char| c.is_ascii_digit()) || digits.contains(|c: char| !c.is_ascii_digit() && c != '.' && c != ',') {
+        return None;
+    }
+    // Groups of three behind a first one of up to three, which does not begin with a zero.
+    let grouped = |s: &str, by: char| {
+        let mut parts = s.split(by);
+        let first = parts.next().unwrap_or("");
+        (1..=3).contains(&first.len()) && !first.starts_with('0') && parts.all(|p| p.len() == 3 && !p.contains(['.', ',']))
+    };
+    let plain = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let number = match digits.rfind(['.', ',']) {
+        None => digits.to_string(),
+        Some(at) => {
+            let (mark, other) = if digits[at..].starts_with('.') { ('.', ',') } else { (',', '.') };
+            let (whole, part) = (&digits[..at], &digits[at + 1..]);
+            if grouped(digits, mark) {
+                plain(digits)
+            } else if whole.contains(mark) || whole.contains(other) && !grouped(whole, other) {
+                return None;
+            } else {
+                format!("{}.{part}", plain(whole))
+            }
+        }
+    };
+    number.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v * sign)
+}
+
+/// A number for a field to be edited in, so that [`typed_number`] reads the same from it.
+pub fn number_text(v: f64, mark: &str) -> String {
+    let s = format!("{v}");
+    // "1.234" would be read as a thousand and more.
+    let s = if typed_number(&s) == Some(v) { s } else { s + "0" };
+    s.replace('.', mark)
+}
+
+/// The highest tier of waystones there is.
+pub fn top_waystone() -> u32 {
+    base_names().filter_map(|(n, _)| n.strip_prefix("Waystone (Tier ")?.strip_suffix(')')?.parse().ok()).max().unwrap_or(16)
+}
+
 /// Replaces numbers with '#', returning the lowercase template and the values.
 pub fn template(text: &str) -> (String, Vec<f64>) {
     let chars: Vec<char> = text.chars().collect();
@@ -338,6 +385,34 @@ mod tests {
 
     fn m(text: &str) -> Mod {
         Mod { kind: "explicit".into(), text: text.into(), ..Mod::default() }
+    }
+
+    #[test]
+    fn typed_numbers() {
+        for (text, n) in [
+            ("1.000", 1000.0), ("1,000", 1000.0), ("1.200", 1200.0), ("1.000.000", 1e6), ("12.345,5", 12345.5), ("12,345.5", 12345.5), ("1.234,567", 1234.567), ("999.999", 999_999.0),
+            ("0,125", 0.125), ("0.125", 0.125), ("1.5", 1.5), ("1,5", 1.5), ("1.2345", 1.2345), ("1234.567", 1234.567), ("00.125", 0.125), (".125", 0.125), ("1.", 1.0), ("12", 12.0), (" 7 ", 7.0), ("-1.000", -1000.0), ("-1,5", -1.5), ("+3", 3.0), ("0", 0.0),
+        ] {
+            assert_eq!(typed_number(text), Some(n), "{text}");
+        }
+        for text in ["", "-", ".", ",", "abc", "-5abc", "1.00.000", "1.000.00", "1,2,3", "1.000,000,0", "1e5", "inf", "NaN", "1 000", "--5", "12.34,5"] {
+            assert_eq!(typed_number(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_number_put_up_for_editing_reads_the_same() {
+        for v in [1.234, 12.345, 999.999, 0.125, 0.911, 1.5, 1234.567, 1000.0, 1e6, -1.234, -12.0, 0.0, 3.05, 1.2345, 100.125] {
+            for mark in [".", ","] {
+                assert_eq!(typed_number(&number_text(v, mark)), Some(v), "{v} {mark}");
+            }
+        }
+        assert_eq!((number_text(1.234, ","), number_text(1.5, ",")), ("1,2340".into(), "1,5".into()));
+    }
+
+    #[test]
+    fn waystones_end_at_a_tier() {
+        assert_eq!(top_waystone(), 16);
     }
 
     #[test]
