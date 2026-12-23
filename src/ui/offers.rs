@@ -154,6 +154,9 @@ fn card(ui: &mut egui::Ui, w: &hud::World, o: &Trade, answers: &[Answer], full: 
         }
         text(ui, &o.player, 13.0, if o.here { GOOD } else { INK });
         muted(ui, deals::age(o));
+        if let Some(v) = trades::known_worth(&w.app.lock(), o) {
+            text(ui, v, 13.0, MOLTEN);
+        }
         if let (Some(tab), Some((x, y))) = (&o.tab, o.place) {
             muted(ui, tf!("{tab}: {x}. sütun, {y}. satır", "{tab}: column {x}, row {y}"));
         }

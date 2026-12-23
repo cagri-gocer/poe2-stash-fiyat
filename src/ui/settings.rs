@@ -61,7 +61,7 @@ fn before(ui: &mut egui::Ui, s: &str) {
 }
 
 fn look(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, t("Dil ve boyut", "Language and size"));
+    part(ui, "dil", t("Dil ve boyut", "Language and size"));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
     chips(ui, |ui| {
@@ -87,25 +87,58 @@ fn look(u: &mut Ui, ui: &mut egui::Ui) {
     });
 }
 
+/// The parts of the page the search window knows: their name here, their title and other words for them.
+pub fn parts() -> [(&'static str, &'static str, &'static str); 5] {
+    [
+        ("lig", t("Lig ve fiyat araması", "League and price search"), "lig league hc hardcore softcore ssf fiyat price"),
+        ("gizlilik", t("Gizlilik", "Privacy"), "gizlilik privacy veri data"),
+        ("dil", t("Dil ve boyut", "Language and size"), "dil language türkçe english boyut size ölçek scale yazı font"),
+        ("paneller", t("Oyun içi paneller", "In-game panels"), "panel overlay"),
+        ("tuşlar", t("Oyun içi tuşlar", "In-game keys"), "tuş kısayol key hotkey shortcut"),
+    ]
+}
+
+/// Which part to show when the page opens.
+pub fn seek(ctx: &Context, id: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(Id::new("aranan ayar"), id));
+}
+
+/// The heading of a part; it comes into view when it was looked for.
+fn part(ui: &mut egui::Ui, id: &'static str, title: &str) {
+    let r = h2(ui, title);
+    let key = Id::new("aranan ayar");
+    if ui.data(|d| d.get_temp::<&'static str>(key)) == Some(id) {
+        r.scroll_to_me(Some(Align::Center));
+        ui.data_mut(|d| d.remove::<&'static str>(key));
+    }
+}
+
+/// The league whose prices are shown, or that the site's list has not come yet.
+pub fn league(u: &mut Ui, ui: &mut egui::Ui) {
+    let leagues = u.app.lock().leagues.clone();
+    if leagues.is_empty() {
+        muted(ui, t("Lig listesi siteden henüz gelmedi; gelince buradan seçilir", "The list of leagues has not come from the site yet; choose here once it has"));
+        return;
+    }
+    let newest = t("Kendiliğinden: en yeni lig", "By itself: the newest league");
+    let all: Vec<(String, &str)> = std::iter::once((String::new(), newest)).chain(leagues.iter().map(|l| (l.clone(), l.as_str()))).collect();
+    // A league that is over is no longer in the list, and the newest one is used.
+    let mut now = Some(u.d.prefs.lig.clone()).filter(|l| leagues.contains(l)).unwrap_or_default();
+    if combo(ui, "lig", &all, &mut now) {
+        u.app.set_league(&now);
+        u.refresh();
+    }
+}
+
 /// The league, and what every price check starts with.
 fn searches(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, t("Lig ve fiyat araması", "League and price search"));
+    part(ui, "lig", t("Lig ve fiyat araması", "League and price search"));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
-    let leagues = u.app.lock().leagues.clone();
-    if !leagues.is_empty() {
-        row(ui, |ui| {
-            before(ui, t("Lig", "League"));
-            let newest = t("Kendiliğinden: en yeni lig", "By itself: the newest league");
-            let all: Vec<(String, &str)> = std::iter::once((String::new(), newest)).chain(leagues.iter().map(|l| (l.clone(), l.as_str()))).collect();
-            // A league that is over is no longer in the list, and the newest one is used.
-            let mut now = Some(u.d.prefs.lig.clone()).filter(|l| leagues.contains(l)).unwrap_or_default();
-            if combo(ui, "lig", &all, &mut now) {
-                u.app.set_league(&now);
-                u.refresh();
-            }
-        });
-    }
+    row(ui, |ui| {
+        before(ui, t("Lig", "League"));
+        league(u, ui);
+    });
     let mut p = u.d.prefs.clone();
     row(ui, |ui| {
         before(ui, t("Arama", "Search"));
@@ -121,7 +154,7 @@ fn searches(u: &mut Ui, ui: &mut egui::Ui) {
 
 /// What leaves this computer, and where it goes.
 fn privacy(ui: &mut egui::Ui) {
-    h2(ui, t("Gizlilik", "Privacy"));
+    part(ui, "gizlilik", t("Gizlilik", "Privacy"));
     muted(ui, t("Dışarı yalnızca bunlar gider. Şifre ya da site çerezi istenmez, kullanım istatistiği toplanmaz.", "Only this leaves your computer. No password or site cookie is asked for, no usage statistics are collected."));
     ui.add_space(3.0);
     let all = [
@@ -329,7 +362,7 @@ fn strip(u: &mut Ui, ui: &mut egui::Ui) {
 }
 
 fn panels(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, t("Oyun içi paneller", "In-game panels"));
+    part(ui, "paneller", t("Oyun içi paneller", "In-game panels"));
     muted(ui, t(
         "Oyunun üstünde duran küçük pencereler. Başlığından sürükle; kilitlersen tıklamalar oyuna geçer. Notlarını Notlar sayfasından iğnele.",
         "Small windows over the game. Drag them by the title; once locked, clicks go through to the game. Pin your notes on the Notes page.",
@@ -345,7 +378,7 @@ fn panels(u: &mut Ui, ui: &mut egui::Ui) {
 }
 
 fn keys(u: &mut Ui, ui: &mut egui::Ui) {
-    h2(ui, t("Oyun içi tuşlar", "In-game keys"));
+    part(ui, "tuşlar", t("Oyun içi tuşlar", "In-game keys"));
     muted(ui, t("Kutuya tıklayıp tuşa bas; Backspace tuşu kaldırır. Yalnızca oyun öndeyken çalışırlar ve seçtiğin tuş o sırada oyuna gitmez.", "Click a box and press a key; Backspace clears it. They work only while the game is in front, and the game does not get the key then."));
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;

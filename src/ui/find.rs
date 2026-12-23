@@ -24,6 +24,8 @@ pub struct Find {
 #[derive(Clone)]
 enum Do {
     Page(View),
+    /// A part of the settings, and other words for it.
+    Setting(&'static str, &'static str),
     Count(String),
     Reload,
     Macro(usize),
@@ -103,10 +105,14 @@ fn index(u: &Ui) -> Vec<Hit> {
     let d = &u.d;
     let mut all: Vec<Hit> = vec![];
     let mut add = |text: String, right: String, icon: &str, weight: f32, what: Do| {
-        all.push(Hit { key: lower(&text), text, right, icon: icon.into(), weight, what });
+        let more = if let Do::Setting(_, words) = &what { lower(&format!(" {words}")) } else { String::new() };
+        all.push(Hit { key: lower(&text) + &more, text, right, icon: icon.into(), weight, what });
     };
     for v in View::ALL {
         add(v.title().into(), t("sayfa", "page").into(), v.id(), 3.0, Do::Page(v));
+    }
+    for (id, title, words) in super::settings::parts() {
+        add(title.into(), t("ayar", "setting").into(), "ayarlar", 2.5, Do::Setting(id, words));
     }
     for x in d.tabs.tabs.iter().filter(|x| x.count > 0) {
         add(tf!("{} sekmesini say", "Count tab {}", x.name), tf!("{} eşya", "{} items", x.count), "stash", 2.0, Do::Count(x.name.clone()));
@@ -293,6 +299,10 @@ pub fn show(u: &mut Ui, ctx: &Context) {
 fn act(u: &mut Ui, ctx: &Context, what: Do) {
     match what {
         Do::Page(v) => u.go(v),
+        Do::Setting(id, _) => {
+            super::settings::seek(ctx, id);
+            u.go(View::Settings);
+        }
         Do::Count(tab) => {
             u.app.select(Some(&tab));
             u.go(View::Stash);

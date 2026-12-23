@@ -140,6 +140,11 @@ pub fn beside(c: &Check, rates: Rates, unit: &str) -> Vec<String> {
     all.into_iter().find(|s| !s.ends_with(&format!(" {unit}"))).into_iter().collect()
 }
 
+/// What to do with a copied note.
+pub fn how() -> &'static str {
+    t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note")
+}
+
 /// The button that copies the note for the stash, or why there is none. `fresh`: the price belongs to the search on show.
 pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: Rates, fresh: bool, golden: bool) {
     let Some(n) = c.note(rates, true) else {
@@ -154,7 +159,7 @@ pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: Rates, fresh: bool, golden:
     }
     let quick = c.quick_note(rates);
     let sum = if n.pieces > 1 { tf!("{} tanesi {} {}", "{} for {} {}", n.pieces, n.amount, n.currency) } else { format!("{} {}", n.amount, n.currency) };
-    let how = t("Stash'te eşyaya sağ tıkla, not alanına yapıştır", "Right-click the item in your stash and paste it as its note");
+    let how = how();
     let r = copy_btn(ui, &tf!("{sum} · notu kopyala", "{sum} · copy note"), &n.text, golden);
     tip(r, &[n.text.clone(), how.into()]);
     if let Some(q) = quick {

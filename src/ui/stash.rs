@@ -142,6 +142,16 @@ fn worth<'a>(items: impl IntoIterator<Item = &'a Entry>) -> f64 {
     items.into_iter().filter_map(|i| i.total).sum()
 }
 
+/// What they are worth together, as far as they are counted.
+fn sum(items: &[&Entry], d: &Live) -> String {
+    let v = price(Some(worth(items.iter().copied())), d);
+    match waiting(items.iter().copied()) {
+        0 => v,
+        n if n == items.len() => "–".into(),
+        _ => tf!("en az {v}", "at least {v}"),
+    }
+}
+
 /// Those known to be worth at least `least` divines; all without a limit.
 fn above<'a>(items: &[&'a Entry], least: f64) -> Vec<&'a Entry> {
     items.iter().copied().filter(|i| least <= 0.0 || i.total.is_some_and(|t| t >= least)).collect()
@@ -380,7 +390,7 @@ fn cards(u: &mut Ui, ui: &mut egui::Ui, d: &Live, tabs: &[usize]) {
             };
             let (left, all) = (waiting(items.iter().copied()), items.len());
             let state = match left {
-                0 => price(Some(worth(items.iter().copied())), d),
+                0 => sum(&items, d),
                 _ if on => tf!("Sayılıyor: {} / {all}", "Counting: {} / {all}", all - left),
                 _ if left < all => tf!("{} / {all} sayıldı", "{} / {all} counted", all - left),
                 _ => tr("Sayılmadı", "Not counted").into(),
@@ -496,7 +506,7 @@ fn board(u: &mut Ui, ui: &mut egui::Ui, d: &Live, scoped: &[&Entry], fits: &BTre
                 let own: Vec<&Entry> = scoped.iter().copied().filter(|i| i.tab == *tab).collect();
                 ui.spacing_mut().item_spacing.y = 5.0;
                 if many {
-                    let line = format!("{}: {}", t.name, price(Some(worth(own.iter().copied())), d));
+                    let line = format!("{}: {}", t.name, sum(&own, d));
                     let w = ui.available_width();
                     let (r, _) = ui.allocate_exact_size(vec2(w, 17.0), Sense::hover());
                     cut(ui, r.min, w, &line, SMALL, INK2);
@@ -683,10 +693,17 @@ fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], near: &[&Entr
             text(ui, tf!("{unknown} eşyanın fiyatı henüz bilinmiyor", "{unknown} items have no known price yet"), 13.5, AMBER);
         }
     }
+    let left = waiting(items.iter().copied());
+    if left > 0 && left < items.len() && limit == Least::Any {
+        text(ui, tf!("en az bu kadar, {left} eşya daha sayılacak", "at least this much, {left} items are still to be counted"), 13.5, AMBER);
+    }
     ui.add_space(4.0);
     let total = worth(items.iter().copied());
-    tiles(ui, true, &[(num(total), "Divine"), (num(total * d.exalted), "Exalted"), (num(total * d.chaos), "Chaos")]);
-    if let Some((by, at)) = gain(d) {
+    let none_yet = left == items.len() && left > 0;
+    let tile = |k: f64| if none_yet { "–".into() } else { num(total * k) };
+    tiles(ui, true, &[(tile(1.0), "Divine"), (tile(d.exalted), "Exalted"), (tile(d.chaos), "Chaos")]);
+    // Half a count is less than the last one, which is no loss.
+    if let Some((by, at)) = gain(d).filter(|_| left == 0) {
         let c = if by > 0.0 { GOOD } else { BAD };
         let (by, at) = (format!("{}{}", if by > 0.0 { "+" } else { "−" }, num(by.abs())), when(to_local(at)));
         text(ui, tf!("Tüm stash: {} sayımından beri {} divine", "Whole stash: {1} divine since {0}", at, by), 13.5, c);
@@ -818,6 +835,8 @@ fn picked(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry) {
     tiles(ui, true, &[(tile(1.0), "Divine"), (tile(d.exalted), "Exalted"), (tile(d.chaos), "Chaos")]);
     muted(ui, source(i));
     let tab = &d.tabs.tabs[i.tab];
+    let place = i.place.filter(|_| tab.kind != TabKind::Special).map_or(String::new(), |[x, y, ..]| tf!(": {x}. sütun, {y}. satır", ": column {x}, row {y}"));
+    say(ui, tf!("Sekme {}{place}", "Tab {}{place}", tab.name));
     row(ui, |ui| {
         if main_btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
             look(u, i);
@@ -826,6 +845,13 @@ fn picked(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry) {
             if btn(ui, tr("Oyunda göster", "Show in the game")).clicked() {
                 u.point_at(&tab.name, x, y);
             }
+        }
+        // How the price of a stack has to be written is not settled yet, see `check::Check::note`.
+        let rates = crate::render::Rates { exalted: d.exalted, chaos: d.chaos };
+        let worthy = i.unit.filter(|v| i.stack <= 1 && v * d.exalted >= crate::check::LEAST_NOTE);
+        if let Some(note) = worthy.and_then(|v| crate::check::note(v, rates, true)) {
+            let r = copy_btn(ui, &tf!("{} · notu kopyala", "{} · copy note", note.trim_start_matches("~price ")), &note, false);
+            tip(r, &[note.clone(), super::check::how().into()]);
         }
     });
 }

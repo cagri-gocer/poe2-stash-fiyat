@@ -44,7 +44,7 @@ pub fn show(u: &mut Ui, ctx: &Context) {
             ui.spacing_mut().item_spacing.y = 10.0;
             let title = [
                 t("Hideout'una hoş geldin", "Welcome to your hideout"),
-                t("Hangi stash senin?", "Whose stash is it?"),
+                t("Hesabın ve ligin", "Your account and league"),
                 t("Oyunun içinde", "Inside the game"),
                 t("Lambalar yandı", "The lamps are lit"),
             ][step];
@@ -124,7 +124,7 @@ fn first(u: &mut Ui, ui: &mut egui::Ui) -> bool {
 
 fn second(u: &mut Ui, ui: &mut egui::Ui) -> bool {
     say(ui, t("Path of Exile hesabının adını yaz. Sonundaki # ile dört rakam da gerekli.", "Enter the name of your Path of Exile account, with the # and the four digits at its end."));
-    let r = field(ui, &mut u.intro.account, t("Isim#1234", "Name#1234"), ui.available_width());
+    let r = field(ui, &mut u.intro.account, t("Isim#1234 (boş bırakabilirsin)", "Name#1234 (may be left empty)"), ui.available_width());
     if !std::mem::replace(&mut u.intro.ready, true) {
         r.request_focus();
     }
@@ -134,7 +134,11 @@ fn second(u: &mut Ui, ui: &mut egui::Ui) -> bool {
     }
     muted(ui, t("Şifre istemem. Bu ad yalnızca pathofexile.com'a gider, herkese açık (public) sekmelerini bulmak için.", "No password is needed. The name goes only to pathofexile.com, to find your public tabs."));
     muted(ui, t("Oyunda bir sekmeyi açmak için: sekmeye sağ tıkla, Public'i seç. Fiyat koymadığın eşya satılmaz.", "To open a tab in the game: right click it and choose Public. Items without a price are not for sale."));
-    muted(ui, t("Boş bırakabilirsin; stash dışındaki her şey hesap adı olmadan da çalışır.", "You may leave it empty; everything except the stash works without it."));
+    ui.add_space(2.0);
+    row(ui, |ui| {
+        say(ui, t("Hangi ligde oynuyorsun?", "Which league do you play in?"));
+        super::settings::league(u, ui);
+    });
     enter
 }
 

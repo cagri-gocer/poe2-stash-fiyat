@@ -240,11 +240,34 @@ fn nothing(ui: &mut egui::Ui) {
     p.text(s.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, line, body(13.5), PEN2);
 }
 
+/// What the item asked for is worth, as last seen by a check or the count of the stash. Only for what is sold.
+pub fn known_worth(s: &crate::app::State, o: &Trade) -> Option<String> {
+    if !o.incoming {
+        return None;
+    }
+    let asked = o.item.replace(", ", " ");
+    let same = |name: &str, base: &str| asked == name || asked == format!("{name} {base}");
+    let looked = || s.recent.iter().rev().map(|r| &r.short).find(|x| x.stack <= 1 && x.divine.is_some() && same(&x.name, &x.base))?.divine;
+    let counted = || {
+        let page = s.pages.iter().find(|p| o.tab.as_ref() == Some(&p.name))?;
+        let at = |p: &crate::layout::Pos| matches!(p, crate::layout::Pos::Cell { x, y, .. } if o.place == Some((x + 1, y + 1)));
+        let i = &page.items.iter().find(|p| at(&p.pos) && same(p.item.label(), &p.item.base))?.item;
+        match s.label(i) {
+            crate::render::Label::Priced(p) => Some(p.divine * i.stack as f64),
+            _ => None,
+        }
+    };
+    let v = looked().or_else(counted)?;
+    let (n, unit) = total(v, 1, false, s.rates().exalted);
+    Some(tf!("tahmini değeri {n} {unit}", "worth about {n} {unit}"))
+}
+
 fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
     for s in [&o.player, &o.item, &o.note].into_iter().chain(&o.messages).chain(&o.tab) {
         need_letters(ui.ctx(), s);
     }
     let game = u.d.game;
+    let worth = known_worth(&u.app.lock(), o);
     let back = ui.painter().add(Shape::Noop);
     // Where the sheet was folded.
     let mut fold = 0.0;
@@ -260,6 +283,9 @@ fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
             let who = if o.incoming { tf!("{} yazdı", "From {}", o.player) } else { tf!("{} adlı oyuncuya yazdın", "To {}", o.player) };
             text(ui, format!("{who}  ·  {}", deals::age(o)), 13.0, PEN2);
             ui.add(Label::new(RichText::new(&o.item).font(display(21.0)).color(PEN)).wrap());
+            if let Some(v) = &worth {
+                text(ui, v, 14.0, PEN);
+            }
             if o.here {
                 text(ui, t("Şu an yanında", "Standing right here with you"), 14.0, hex(0x1f5c2c));
             }
