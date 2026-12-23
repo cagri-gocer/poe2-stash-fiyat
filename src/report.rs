@@ -81,6 +81,8 @@ pub struct Snapshot {
     pub notice: Option<String>,
     pub message: Option<String>,
     pub activity: Option<String>,
+    /// Items of the count that still need a search, and when it should be through.
+    pub left: Option<crate::app::Left>,
     pub scope: Scope,
     pub current: usize,
     /// Prices are shown over the game.
@@ -145,6 +147,7 @@ pub fn collect(s: &State) -> Snapshot {
         chaos: rates.chaos,
         account: s.account.clone(),
         loading: s.reload,
+        left: s.left,
         read_at: s.tabs_at,
         notice: s.notice.clone(),
         message: message.map(Into::into),

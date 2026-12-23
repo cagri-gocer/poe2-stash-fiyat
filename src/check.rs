@@ -368,6 +368,18 @@ const JUNK: [&str; 16] = [
     "stun recovery", "armour break", "bleeding on you", "poison on you", "freeze duration on you",
 ];
 
+/// How likely a rare is to be worth something, from its modifiers alone: good tiers of those that
+/// matter count, and the best far more than middling ones. Only says which to price first.
+pub fn promise(item: &Item) -> u32 {
+    let points = |m: &crate::item::Mod| {
+        let low = m.text.to_lowercase();
+        let tier = m.tier.as_deref().and_then(|t| t.get(1..)?.parse::<usize>().ok())?;
+        let good = !JUNK.iter().any(|j| low.contains(j));
+        [9, 5, 3, 1].get(tier.checked_sub(1)?).copied().filter(|_| good)
+    };
+    item.mods.iter().filter_map(points).sum()
+}
+
 /// Whether the modifier only feeds a number the item already shows (damage, armour).
 fn feeds_property(text: &str, weapon: bool, armour: bool) -> bool {
     let t = text.to_lowercase();

@@ -249,6 +249,14 @@ impl Net {
         self.search.delay_sparing(now, 1, 4).max(self.site.delay_sparing(now, BURST_SPARE, BURST_SPARE)).max(self.rest(now))
     }
 
+    /// About how long pricing takes for so many requests, which `rest` lets through evenly in the long run.
+    pub fn time_for(&self, requests: usize) -> Duration {
+        let now = Instant::now();
+        let used = self.recent.iter().filter(|t| now.saturating_duration_since(**t).as_secs() < QUIET.1).count();
+        let late = (used + requests).saturating_sub(QUIET.0) as u64;
+        Duration::from_secs(late * QUIET.1 / QUIET.0 as u64).max(self.search_delay())
+    }
+
     /// Requests the site should still take right now.
     fn stock(&self, now: Instant) -> f64 {
         let mut have = STORE;
@@ -551,6 +559,17 @@ mod tests {
         assert_eq!(net.tabs_delay(), Duration::ZERO); // full, but not refused
         net.site.block(t, 600);
         assert!(net.tabs_delay() > Duration::from_secs(590) && net.search_delay() > Duration::from_secs(590));
+    }
+
+    #[test]
+    fn the_time_pricing_takes_follows_the_limit() {
+        let mut net = Net::new();
+        assert_eq!(net.time_for(QUIET.0), Duration::ZERO);
+        assert_eq!(net.time_for(QUIET.0 + 12), Duration::from_secs(600));
+        net.recent.push_back(Instant::now());
+        assert_eq!(net.time_for(QUIET.0 + 12), Duration::from_secs(650));
+        net.site.block(Instant::now(), 3000);
+        assert!(net.time_for(1) > Duration::from_secs(2900));
     }
 
     #[test]
