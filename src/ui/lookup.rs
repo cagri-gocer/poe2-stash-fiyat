@@ -819,7 +819,7 @@ impl Lookup {
         if c.listings.is_empty() {
             return self.draft.as_mut().is_some_and(|x| nothing(ui, c, x, all));
         }
-        let picked = picked(&c.rows);
+        let picked = picked(c);
         let cols = Columns::new(all.left(), all.width(), picked.len(), c.bulk.is_some());
         let measure = c.bulk.as_ref().map(|_| page::measure(c, r.exalted));
         let counted = if self.why && page::estimated(c) { c.counted() } else { vec![] };
@@ -883,7 +883,7 @@ fn cheapest(b: Option<&Buy>, want: u32, r: Rates) -> (String, Color32, String) {
 fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
     let p = ui.painter();
     if c.busy {
-        let cols = Columns::new(all.left(), all.width(), picked(&c.rows).len(), c.bulk.is_some());
+        let cols = Columns::new(all.left(), all.width(), picked(c).len(), c.bulk.is_some());
         for n in 0..9 {
             let (y, a) = (all.top() + 26.0 * n as f32 + 7.0, 0.9 - 0.08 * n as f32);
             let stops: Vec<f32> = [cols.price].into_iter().chain(cols.values.iter().copied()).chain((cols.level < cols.age).then_some(cols.level)).chain([cols.age, cols.seller]).collect();
@@ -940,7 +940,7 @@ fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
 /// Item level, quality and rune sockets, which nearly every item has: short names for one line together.
 fn own_number(id: &str) -> Option<&'static str> {
     match id.strip_prefix("alan:")?.split_once('/')?.1 {
-        "ilvl" => Some(t("Item level", "Item level")),
+        "ilvl" => Some(t("Eşya seviyesi", "Item level")),
         "quality" => Some(t("Kalite", "Quality")),
         "rune_sockets" => Some(t("Rune yuvası", "Rune sockets")),
         _ => None,
@@ -1109,7 +1109,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         // How good the roll is within its tier.
         let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
         // The range of a tier says more than the share, and the bar shows the share anyway.
-        let says = r.range.filter(|_| r.tier.is_some()).map_or(percent(q * 100.0), span);
+        let says = r.range.filter(|(a, b)| a != b).map_or(percent(q * 100.0), span);
         let says = p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, says, body(TINY), c);
         let bar = Rect::from_min_max(pos2(right - 32.0, y + 6.0), pos2(right, y + 8.0));
         p.rect_filled(bar, 1.0, AXIS);
@@ -1162,14 +1162,35 @@ fn state(ui: &mut Ui, c: &Check, doing: Option<String>, why: Option<&mut bool>) 
 
 // ---- the listings ----
 
-/// The chosen lines whose values get a column.
-fn picked(rows: &[Row]) -> Vec<&Row> {
-    rows.iter().filter(|r| r.on && (r.value.is_some() || r.min.is_some() || r.max.is_some())).take(3).collect()
+/// The lines whose values get a column: the chosen ones, and for a unique what differs between two of them.
+fn picked(c: &Check) -> Vec<&Row> {
+    let mut out: Vec<&Row> = c.rows.iter().filter(|r| r.on && (r.value.is_some() || r.min.is_some() || r.max.is_some())).collect();
+    if c.item.rarity == Rarity::Unique {
+        let known = c.rows.iter().any(|r| r.range.is_some());
+        let rolls = |r: &&Row| !r.on && !r.id.starts_with("alan:") && r.value.is_some() && (!known || r.range.is_some_and(|(a, b)| a != b));
+        // An implicit belongs to the base, so it says less than the unique's own lines.
+        let (base, own): (Vec<&Row>, Vec<&Row>) = c.rows.iter().filter(rolls).partition(|r| r.kind == "implicit");
+        out.extend(own.into_iter().chain(base));
+    }
+    out.truncate(3);
+    out
+}
+
+/// Heads for these columns; those that would read the same say what sets them apart.
+fn heads(rows: &[&Row]) -> Vec<String> {
+    let plain: Vec<String> = rows.iter().map(|r| short(&r.text)).collect();
+    let apart = |(n, r): (usize, &&Row)| match r.kind.as_str() {
+        _ if plain.iter().filter(|p| **p == plain[n]).count() < 2 => plain[n].clone(),
+        "toplam" => tf!("Top. {}", "Total {}", plain[n]),
+        "implicit" => tf!("İmp. {}", "Imp. {}", plain[n]),
+        _ => plain[n].clone(),
+    };
+    rows.iter().enumerate().map(apart).collect()
 }
 
 /// A line's text short enough for the head of a column: without its number and small words.
 fn short(s: &str) -> String {
-    let skip = |w: &&str| w.chars().any(|c| c.is_ascii_digit() || c == '#') || matches!(w.to_lowercase().as_str(), "to" | "increased" | "reduced" | "of" | "the" | "maximum" | "total" | "toplam");
+    let skip = |w: &&str| w.chars().any(|c| c.is_ascii_digit() || c == '#') || matches!(w.to_lowercase().as_str(), "to" | "increased" | "reduced" | "of" | "the" | "maximum" | "total" | "toplam" | "items" | "found");
     let players = |w| match w {
         "Resistance" | "resistance" => "Res",
         "Elemental" | "elemental" => "Ele",
@@ -1215,11 +1236,14 @@ impl Columns {
 fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
     let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, AXIS));
-    let picked = picked(&c.rows);
+    let picked = picked(c);
     let cols = Columns::new(at.left(), at.width(), picked.len(), c.bulk.is_some());
     let mut new = None;
     let (now, ters) = (x.options.sira.clone(), x.options.ters);
     let any = !c.listings.is_empty();
+    let bulk = c.bulk.is_some();
+    let measured = page::measure(c, rates.exalted);
+    let falls = now == Sort::Fiyat && bulk && measured == Measure::PerEx;
     let mut put = |from: f32, to: f32, label: &str, sort: Option<Sort>, tip: &str| {
         let sort = sort.filter(|_| any);
         let r = Rect::from_min_max(pos2(from - 4.0, at.top()), pos2(to - 4.0, at.bottom()));
@@ -1231,7 +1255,8 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
             // Which way it is sorted: up means the smallest number first.
             let end = from + ui.painter().layout_no_wrap(label.into(), body(SMALL), ink).size().x + 8.0;
             let c = pos2(end.min(to - 10.0), at.center().y);
-            let d = if matches!(now, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != ters { -3.0 } else { 3.0 };
+            // Cheapest first is most pieces for one exalted first.
+            let d = if (matches!(now, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != falls) != ters { -3.0 } else { 3.0 };
             ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -d), c + vec2(4.0, -d), c + vec2(0.0, d)], MOLTEN, Stroke::NONE));
         }
         if sort.is_some() {
@@ -1242,19 +1267,19 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
             }
         }
     };
-    let bulk = c.bulk.is_some();
     let cheap = t("En ucuz önce", "Cheapest first");
     if bulk {
         put(cols.price, cols.worth, t("Teklif", "Offer"), None, "");
-        put(cols.worth, cols.values[0], page::measure(c, rates.exalted).head(), Some(Sort::Fiyat), cheap);
+        put(cols.worth, cols.values[0], measured.head(), Some(Sort::Fiyat), cheap);
         put(cols.values[0], cols.values[1], t("Stok", "Stock"), Some(Sort::Stok), t("En çok stok önce", "Most in stock first"));
         put(cols.values[1], cols.level, t("En az", "Min"), Some(Sort::EnAz), t("En küçük alım önce", "Smallest purchase first"));
     } else {
         put(cols.price, cols.worth, t("Fiyat", "Price"), Some(Sort::Fiyat), cheap);
     }
+    let heads = heads(&picked);
     for (n, r) in picked.iter().enumerate() {
         let tip = tf!("{}\nEn yüksek önce", "{}\nHighest first", r.text);
-        put(cols.values[n], cols.values[n] + VALUE, &short(&r.text), Some(Sort::Mod(r.id.clone())), &tip);
+        put(cols.values[n], cols.values[n] + VALUE, &heads[n], Some(Sort::Mod(r.id.clone())), &tip);
     }
     if !bulk {
         put(cols.level, cols.age, t("Sv", "Lvl"), Some(Sort::Seviye), t("En yüksek eşya seviyesi önce", "Highest item level first"));

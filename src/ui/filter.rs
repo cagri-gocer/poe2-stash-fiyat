@@ -687,7 +687,14 @@ fn about(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
 
 /// The deciding rule in words.
 fn rule(v: &Verdict) -> String {
+    // Our own blocks were written in the language of their day.
+    let own = v.own.map(|l| match l {
+        Level::Vurgula => tr("Stash Fiyat: vurgula", "Stash Fiyat: highlight"),
+        Level::Goster => tr("Stash Fiyat: göster", "Stash Fiyat: show"),
+        Level::Gizle => tr("Stash Fiyat: gizle", "Stash Fiyat: hide"),
+    });
     match v.line {
+        Some(l) if own.is_some() => tf!("satır {l} · {}", "line {l} · {}", own.unwrap_or_default()),
         Some(l) if v.note.is_empty() => tf!("satır {l}", "line {l}"),
         Some(l) => tf!("satır {l} · {}", "line {l} · {}", v.note),
         None => tr("hiçbir kural tutmuyor", "no rule matches").into(),

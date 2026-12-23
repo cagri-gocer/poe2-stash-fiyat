@@ -951,7 +951,9 @@ fn conditions(u: &mut Ui, ui: &mut egui::Ui, c: &Check) {
             });
         }
         together(ui, "ara", |ui| {
-            search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, t("Yeniden ara", "Search again"))).inner.clicked();
+            // The same words as in the panel.
+            let label = if x.rows != c.rows || *o != c.options { t("Ara", "Search") } else { t("Yenile", "Refresh") };
+            search |= ui.add_enabled_ui(!c.busy, |ui| main_btn(ui, label)).inner.clicked();
         });
     });
     if check::problem(&x.rows).is_some() {
