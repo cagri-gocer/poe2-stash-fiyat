@@ -121,6 +121,21 @@ fn word(v: &Value) -> String {
 }
 
 impl Search {
+    /// A new search among the same sellers of the same league.
+    pub fn anew(&self) -> Search {
+        Search { league: self.league.clone(), status: self.status.clone(), ..Search::default() }
+    }
+
+    /// The first pair of numbers nothing can lie between: "price", a key of `ranges` or the id of a modifier.
+    pub fn problem(&self) -> Option<&str> {
+        let wrong = |r: &Range| matches!(r, [Some(a), Some(b)] if a > b);
+        if wrong(&self.price) {
+            return Some("price");
+        }
+        let field = self.ranges.iter().find(|(_, r)| wrong(r)).map(|(k, _)| k.as_str());
+        field.or_else(|| self.groups.iter().flat_map(|g| &g.lines).find(|l| !l.off && wrong(&l.range)).map(|l| l.id.as_str()))
+    }
+
     pub fn option(&self, key: &str) -> &str {
         self.options.get(key).map_or("", String::as_str)
     }
@@ -518,6 +533,12 @@ pub fn stat_kind(id: &str) -> &str {
 
 /// Modifiers that hold every typed word, the likeliest first.
 pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a StatText> {
+    find_stats_for(all, typed, most, "")
+}
+
+/// The same for items of a kind, as the site names it ("accessory.ring"). Modifiers that change numbers
+/// of the item itself come first where the item has those, and last elsewhere.
+pub fn find_stats_for<'a>(all: &'a [StatText], typed: &str, most: usize, category: &str) -> Vec<&'a StatText> {
     let typed = typed.to_lowercase();
     let words: Vec<&str> = typed.split_whitespace().collect();
     if words.is_empty() {
@@ -525,8 +546,17 @@ pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a 
     }
     let rank = |s: &StatText| {
         let kind = ["pseudo", "explicit", "implicit", "fractured", "desecrated", "crafted", "enchant", "rune"].iter().position(|k| *k == stat_kind(&s.id)).unwrap_or(9);
+        let own = s.low.strip_suffix(" (local)").map(|t| {
+            let weapon = ["attack speed", "accuracy", "damage", "critical"].iter().any(|w| t.contains(w));
+            category.starts_with(if weapon { "weapon" } else { "armour" }) && category != "armour.quiver"
+        });
+        let place = match own {
+            Some(true) => 0,
+            None => 1,
+            Some(false) => 2,
+        };
         // Short texts are the plain modifiers, long ones special cases of them.
-        (kind > 2, kind > 0 && !s.rolls, s.low.len() / 12, kind)
+        (place, kind > 2, kind > 0 && !s.rolls, s.low.len() / 12, kind)
     };
     let mut hits: Vec<&StatText> = all.iter().filter(|s| words.iter().all(|w| s.low.contains(w) || stat_kind(&s.id).starts_with(w))).collect();
     hits.sort_by_key(|s| rank(s));
@@ -879,6 +909,41 @@ mod tests {
         assert_eq!(["movement speed", "maximum life", "fire resistance", "attack speed", "spirit"].map(first), ["#% increased Movement Speed", "# to maximum Life", "#% to Fire Resistance", "#% increased Attack Speed", "# to Spirit"]);
         let spirit: Vec<_> = find_stats(&all, "to spirit", 9).iter().map(|s| (s.id.as_str(), s.twins.clone())).collect();
         assert_eq!(spirit, [("explicit.9", vec!["explicit.10".to_string()])]);
+    }
+
+    #[test]
+    fn local_modifiers_are_offered_where_they_belong() {
+        let texts = ["#% increased Attack Speed (Local)", "#% increased Attack Speed", "# to Armour (Local)", "# to Armour", "# to maximum Life"];
+        let entries: Vec<Value> = texts.iter().enumerate().map(|(n, t)| json!({ "id": format!("explicit.{n}"), "text": t })).collect();
+        let all = stat_texts(&json!({ "result": [{ "entries": entries }] }));
+        let first = |q: &str, kind: &str| find_stats_for(&all, q, 9, kind)[0].id.clone();
+        for kind in ["accessory.ring", "armour.gloves", "armour.quiver", ""] {
+            assert_eq!(first("attack speed", kind), "explicit.1", "{kind}");
+        }
+        assert_eq!(first("attack speed", "weapon.bow"), "explicit.0");
+        assert_eq!(["armour.chest", "accessory.belt", "weapon.bow"].map(|k| first("to armour", k)), ["explicit.2", "explicit.3", "explicit.3"]);
+        // The other one can still be had.
+        assert_eq!(find_stats_for(&all, "attack speed", 9, "accessory.ring").len(), 2);
+    }
+
+    #[test]
+    fn numbers_the_wrong_way_round_are_named() {
+        let mut s = Search { groups: vec![Group { lines: vec![line("a", Some(5.0))], ..Group::default() }], ..Search::default() };
+        assert_eq!(s.problem(), None);
+        s.groups[0].lines[0].range = [Some(5.0), Some(4.0)];
+        assert_eq!(s.problem(), Some("a"));
+        s.groups[0].lines[0].off = true;
+        assert_eq!(s.problem(), None);
+        s.ranges.insert("req_filters/lvl".into(), [Some(90.0), Some(10.0)]);
+        assert_eq!(s.problem(), Some("req_filters/lvl"));
+        s.price = [Some(2.0), Some(1.0)];
+        assert_eq!(s.problem(), Some("price"));
+    }
+
+    #[test]
+    fn a_new_search_stays_in_its_league() {
+        let s = Search { league: "HC X".into(), status: "any".into(), name: "Y".into(), ..Search::default() }.anew();
+        assert_eq!((s.league.as_str(), s.status.as_str(), s.name.as_str()), ("HC X", "any", ""));
     }
 
     #[test]

@@ -631,6 +631,11 @@ impl App {
     /// Asks the trade site for something; a search still waiting is replaced.
     pub fn ask(&self, a: Ask) {
         let mut s = self.lock();
+        if matches!(&a, Ask::Run(q) if q.problem().is_some()) {
+            s.desk.error = Some(tr("Bir filtrede en az, en çoktan büyük", "One filter has a minimum above its maximum").into());
+            s.version += 1;
+            return;
+        }
         if let Ask::Run(q) = &a {
             Arc::make_mut(&mut s.desk.book).remember(q);
             self.save_book(&s.desk.book);
@@ -1795,6 +1800,19 @@ mod tests {
         (c.estimate, c.market) = (Some(listed), Some(list));
         worker.finish(c);
         assert!(matches!(app.lock().label(&ring), Label::Priced(p) if p == listed));
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn a_search_nothing_can_answer_is_not_sent() {
+        let app = test_app("ters-arama");
+        let q = Search { price: [Some(9.0), Some(1.0)], ..Search::default() };
+        app.ask(Ask::Run(q.clone()));
+        let s = app.lock();
+        assert!(s.ask.is_none() && !s.desk.busy && s.desk.error.is_some());
+        drop(s);
+        app.ask(Ask::Run(Search { price: [Some(1.0), Some(9.0)], ..q }));
+        assert!(app.lock().desk.busy && app.lock().desk.error.is_none());
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 
