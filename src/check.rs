@@ -503,6 +503,8 @@ fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
 pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     let k = kind_of(item);
     let modded = item.priced_by_mods();
+    // What a map gives is what it is bought for; its modifiers are the price of that.
+    let map = item.base.contains("Waystone");
     let mut out = Vec::new();
     let quality = quality(item);
 
@@ -554,7 +556,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         ("Waystone Drop Chance", "map_bonus", "Waystone Drop Chance"),
     ] {
         if let Some(v) = item.number(name) {
-            out.push(field("map_filters", key, text, v, false));
+            out.push(field("map_filters", key, text, v, map && modded && v > 0.0 && key != "map_rare_monsters"));
         }
     }
     if let Some(l) = item.gem_level.filter(|_| item.rarity == Rarity::Gem) {
@@ -599,6 +601,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             || (has_life && data::template(&low).0 == "# to maximum life");
         let weak_tier = m.tier.as_deref().and_then(|t| t[1..].parse::<u32>().ok()).is_some_and(|t| t > 5);
         let on = modded
+            && !map
             && !matches!(m.kind.as_str(), "rune" | "implicit" | "enchant" | "augmented")
             && !(summed && item.rarity == Rarity::Rare)
             && !feeds_property(&m.text, k.weapon && item.dps().is_some(), k.armour)
@@ -622,7 +625,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         r.min = least(&r, 10.0);
         out.push(r);
     }
-    if modded && !out.iter().any(|r| r.on) {
+    if modded && !map && !out.iter().any(|r| r.on) {
         // Nothing stood out: the item's own modifiers are all there is to go by.
         for r in out.iter_mut().filter(|r| r.kind == "explicit" || r.kind == "ozellik" && !["ilvl", "quality", "rune_sockets"].iter().any(|k| r.id.ends_with(k))) {
             r.on = true;
@@ -2294,6 +2297,20 @@ Item Level: 80
             (r[0].on, r[1].on)
         };
         assert_eq!([on(2), on(3), on(4)], [(true, false), (false, true), (true, true)]);
+    }
+
+    #[test]
+    fn a_waystone_is_searched_by_what_it_gives() {
+        let list = Stats::from_json(&json!({"result":[{"entries":[{"id":"explicit.res","text":"#% Monster Elemental Resistances"}]}]}));
+        let on = |props: &str| {
+            let w = parse_clipboard(&format!("Item Class: Waystones\nRarity: Rare\nX Y\nWaystone (Tier 15)\n--------\n{props}--------\nItem Level: 80\n--------\n+30% Monster Elemental Resistances\n")).unwrap();
+            let r = rows(&w, &list);
+            assert!(r.iter().any(|r| r.id == "explicit.res"));
+            r.into_iter().filter(|r| r.on).map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(on("Item Rarity: +12% (augmented)\nPack Size: +20% (augmented)\nMonster Rarity: +9% (augmented)\nWaystone Drop Chance: +95% (augmented)\n"), ["alan:map_filters/map_iir", "alan:map_filters/map_packsize", "alan:map_filters/map_bonus"]);
+        // One that gives nothing is one of its tier.
+        assert!(on("Revives Available: 3\n").is_empty());
     }
 
     #[test]
