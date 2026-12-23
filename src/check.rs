@@ -1366,6 +1366,10 @@ impl Check {
             item,
         };
         if searched && !v["eski"].as_bool().unwrap_or(false) {
+            // As in a real search; what the file says stands only where no listings are.
+            if c.bulk.is_none() && c.estimate.is_some() {
+                c.estimate = price::middle(c.prices.clone()).or(c.estimate);
+            }
             let near = price::near_median(&c.prices);
             c.listings.iter_mut().take(10).for_each(|l| l.counted = l.divine.is_some_and(|d| near.contains(&d)));
             c.asked = c.asks(&c.rows, &c.options);
@@ -2791,7 +2795,8 @@ Item Level: 80
         // Seen in the game: 33 ex estimated, many listings at 34 ex.
         let item = item::parse_clipboard("Item Class: Belts\nRarity: Rare\nSoul Lock\nRawhide Belt\n--------\nItem Level: 81\n").unwrap();
         let l = serde_json::json!({ "amount": 3, "currency": "chaos", "divine": 34.0 / 300.0 });
-        let c = Check::scene(item, &serde_json::json!({ "ilanlar": vec![l; 9], "toplam": 9, "tahmin": 32.9 / 300.0 }));
+        let mut c = Check::scene(item, &serde_json::json!({ "ilanlar": vec![l; 9], "toplam": 9, "tahmin": 32.9 / 300.0 }));
+        c.estimate = Some(Price { divine: 32.9 / 300.0, samples: 9, rough: false });
         let r = Rates { exalted: 300.0, chaos: 27.0 };
         assert_eq!(c.note(r, true).unwrap().amount, 33);
         assert!(c.quick_note(r).is_none(), "{:?}", c.quick_note(r));

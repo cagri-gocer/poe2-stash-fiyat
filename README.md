@@ -51,7 +51,7 @@ Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya
 | Tuş | Ne yapar |
 |---|---|
 | `Ctrl+D` | İmlecin altındaki eşyanın fiyatı, ilanları ve filtreleri (`Esc` kapatır) |
-| `Alt+E` | `Ctrl+D` ile aynı. PoE Overlay II açıkken ona bırakılır; Ayarlar'dan kapatılabilir |
+| `Alt+E` | `Ctrl+D` ile aynı. PoE Overlay II açıkken ona bırakılır; hangisinin alacağını Ayarlar'dan seçersin |
 | `Ctrl+Shift+D` | Pencereyi öne getirir |
 | `Ctrl+Shift+W` | Eşyanın poe2db sayfasını açar |
 | `Ctrl+Shift+F` | Eşyayı stash'inde arar |

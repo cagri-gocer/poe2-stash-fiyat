@@ -643,6 +643,10 @@ impl App {
         s.version += 1;
         drop(s);
         let mut log = self.log();
+        // One scene after another: their logs do not add up.
+        if v["gunluk"].is_array() {
+            *log = Tracker::default();
+        }
         for l in v["gunluk"].as_array().into_iter().flatten().filter_map(|l| l.as_str()) {
             log.line(l);
         }

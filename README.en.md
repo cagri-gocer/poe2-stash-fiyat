@@ -51,7 +51,7 @@ Two game settings are needed: the game language must be **English**, and the dis
 | Key | What it does |
 |---|---|
 | `Ctrl+D` | Price, listings and filters for the item under the cursor (`Esc` closes) |
-| `Alt+E` | Same as `Ctrl+D`. Left to PoE Overlay II while that is running; can be turned off in Settings |
+| `Alt+E` | Same as `Ctrl+D`. Left to PoE Overlay II while that is running; choose in Settings which one gets it |
 | `Ctrl+Shift+D` | Brings the window to the front |
 | `Ctrl+Shift+W` | Opens the item's poe2db page |
 | `Ctrl+Shift+F` | Looks for the item in your stash |
