@@ -154,8 +154,19 @@ fn card(ui: &mut egui::Ui, w: &hud::World, o: &Trade, answers: &[Answer], full: 
         }
         text(ui, &o.player, 13.0, if o.here { GOOD } else { INK });
         muted(ui, deals::age(o));
-        if let Some(v) = trades::known_worth(&w.app.lock(), o) {
+        let (worth, away) = {
+            let s = w.app.lock();
+            (trades::known_worth(&s, o), trades::league_of(&s, o).filter(|l| *l != s.league).map(str::to_string))
+        };
+        if let Some(l) = away {
+            // Prices here are of another league.
+            text(ui, l, 13.0, AMBER);
+        }
+        if let Some(v) = worth.about {
             text(ui, v, 13.0, MOLTEN);
+        }
+        if let Some(v) = worth.low {
+            text(ui, v, 13.0, BAD);
         }
         if let (Some(tab), Some((x, y))) = (&o.tab, o.place) {
             muted(ui, tf!("{tab}: {x}. sütun, {y}. satır", "{tab}: column {x}, row {y}"));

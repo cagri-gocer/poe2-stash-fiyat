@@ -161,6 +161,39 @@ pub fn price(text: &str) -> Option<(f64, String)> {
     (!short.is_empty()).then(|| (n, short.to_string()))
 }
 
+/// What a buyer offers instead of the asked price: "can you do 2.5?". Without a currency it is that of
+/// the price. `None` unless there is one number, and it is less than what is asked.
+pub fn haggle(asked: &str, said: &str, m: Option<&Market>) -> Option<(f64, String)> {
+    let (full, own) = price(asked)?;
+    let low = said.to_lowercase();
+    let start = |i: usize| low[..i].chars().next_back().is_none_or(|c| !c.is_ascii_digit());
+    let mut found = low.char_indices().filter(|(i, c)| c.is_ascii_digit() && start(*i)).filter(|(i, _)| {
+        // "2.5" is one number.
+        !(*i > 1 && low[..*i].ends_with(['.', ',']) && low[..*i - 1].ends_with(|c: char| c.is_ascii_digit()))
+    });
+    let (at, _) = found.next()?;
+    if found.next().is_some() {
+        return None;
+    }
+    // Part of a word, as in "t15".
+    if low[..at].ends_with(|c: char| c.is_alphabetic()) {
+        return None;
+    }
+    let end = low[at..].find(|c: char| !c.is_ascii_digit() && c != '.' && c != ',').map_or(low.len(), |e| at + e);
+    let n: f64 = low[at..end].trim_end_matches(['.', ',']).replace(',', ".").parse().ok()?;
+    let word: String = low[end..].trim_start().chars().take_while(|c| c.is_alphabetic()).collect();
+    let currency = match word.as_str() {
+        "d" | "div" | "divs" | "divine" | "divines" => "divine".to_string(),
+        "e" | "ex" | "exa" | "exalt" | "exalts" | "exalted" => "exalted".into(),
+        "c" | "chaos" => "chaos".into(),
+        "" | "ok" | "okay" | "please" | "pls" | "plz" | "instead" | "possible" | "for" | "olur" | "olurmu" | "yeter" | "versem" | "veririm" | "lütfen" => own.clone(),
+        // Not money: "5 min", "1 map", "2nd".
+        _ => return None,
+    };
+    let less = if currency == own { n < full } else { divines(n, &currency, m)? < divines(full, &own, m)? };
+    (n > 0.0 && less).then_some((n, currency))
+}
+
 /// The same in divines by today's rates.
 pub fn divines(n: f64, currency: &str, m: Option<&Market>) -> Option<f64> {
     if currency == "divine" {
@@ -325,6 +358,20 @@ mod tests {
         let mut t = crate::log::Tracker::default();
         t.line(&format!("2026/12/21 10:00:00 1 a [INFO Client 1] @From {player}: Hi, I would like to buy your {item} listed for {price} in Standard"));
         t.trades.remove(0)
+    }
+
+    #[test]
+    fn a_lower_offer_is_understood() {
+        let h = |said: &str| haggle("3 divine", said, None);
+        let div = |n: f64| Some((n, "divine".to_string()));
+        assert_eq!([h("can you do 2.5?"), h("2,5 olur mu"), h("2 div?"), h("would you take 2d")], [div(2.5), div(2.5), div(2.0), div(2.0)]);
+        // Not less, not a price, or more than one number.
+        for said in ["4 div?", "3 div ok", "in 2 min", "t15 map?", "1 map left", "2nd tab", "hi", "1 or 2 div", "2 more?"] {
+            assert_eq!(h(said), None, "{said}");
+        }
+        assert_eq!(haggle("", "2 div", None), None);
+        // Another currency can only be compared by its rate.
+        assert_eq!(h("200 ex?"), None);
     }
 
     #[test]

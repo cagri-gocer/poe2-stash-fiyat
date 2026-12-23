@@ -22,6 +22,11 @@ const BURST: (usize, u64) = (8, 10);
 /// background starts nothing beyond this number in this many seconds, so price checks still
 /// get through.
 const QUIET: (usize, u64) = (12, 10 * 60);
+
+/// How long so many requests take at that pace, where nothing was asked before.
+pub fn rested(requests: usize) -> Duration {
+    Duration::from_secs(requests.saturating_sub(QUIET.0) as u64 * QUIET.1 / QUIET.0 as u64)
+}
 /// Requests of a burst that pricing leaves to price checks and to reading the stash.
 const BURST_SPARE: usize = 5;
 /// The store of requests measured above, a little on the safe side, and its refill per second.
@@ -253,8 +258,7 @@ impl Net {
     pub fn time_for(&self, requests: usize) -> Duration {
         let now = Instant::now();
         let used = self.recent.iter().filter(|t| now.saturating_duration_since(**t).as_secs() < QUIET.1).count();
-        let late = (used + requests).saturating_sub(QUIET.0) as u64;
-        Duration::from_secs(late * QUIET.1 / QUIET.0 as u64).max(self.search_delay())
+        rested(used + requests).max(self.search_delay())
     }
 
     /// Requests the site should still take right now.

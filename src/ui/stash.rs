@@ -173,8 +173,13 @@ fn skipped(items: &[&Entry]) -> usize {
     items.iter().filter(|i| i.known == Known::Skipped).count()
 }
 
-/// Looks one of them up after all, where that is what it is.
-fn after_all(u: &mut Ui, ui: &mut egui::Ui, i: &Entry) {
+/// Looks one of them up after all, or before the rest.
+fn after_all(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry) {
+    if i.known == Known::Waiting && (d.scope == Scope::All || i.tab == d.current) && btn(ui, tr("Önce bunu say", "Count this next")).clicked() {
+        u.app.count_next(i.tab, i.n);
+        u.app.lock().say(tf!("Sırada: {}", "Next: {}", i.name));
+        u.run(Ok(()));
+    }
     if i.known == Known::Skipped && btn(ui, tr("Yine de ara", "Look it up anyway")).on_hover_text(tr("Tier'ları düşük olduğu için siteye sorulmadı", "Its tiers are low, so the site was not asked")).clicked() {
         u.app.price_skipped(Some((i.tab, i.n)));
         u.run(Ok(()));
@@ -436,21 +441,20 @@ fn cards(u: &mut Ui, ui: &mut egui::Ui, d: &Live, tabs: &[usize]) {
     }
 }
 
-/// Seconds an item of the count takes on average, by the site's limits.
-const USUAL: u64 = 65;
-
 /// How the counting goes and how the open tab is drawn over the game.
 fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
     let one = d.scope == Scope::Tab;
     let Some(page) = d.tabs.tabs.get(d.current) else { return };
     let items: Vec<&Entry> = d.items.iter().filter(|i| !one || i.tab == d.current).collect();
     let cheap = skipped(&items);
-    let (all, left) = (items.len() - cheap, waiting(items));
+    let (all, left) = (items.len() - cheap, waiting(items.iter().copied()));
+    let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
+    items.iter().filter(|i| i.known == Known::Waiting).for_each(|i| *kinds.entry(i.group).or_default() += 1);
     let what = if one { &page.name } else { tr("Tüm sekmeler", "All tabs") };
     let state = if left > 0 {
         let done = tf!("{what}: {} / {all} eşya fiyatlandı", "{what}: {} / {all} items priced", all - left);
         // Said by the worker once it knows how busy the site is; until then by what an item usually takes.
-        let secs = d.left.map_or(left as u64 * USUAL, |l| l.until.saturating_sub(crate::app::unix_now()));
+        let secs = d.left.map_or(crate::app::usual_time(left).as_secs(), |l| l.until.saturating_sub(crate::app::unix_now()));
         let mins = secs.div_ceil(60).max(1);
         let long = if mins < 90 { tf!("{mins} dakika", "{mins} minutes") } else { tf!("{} saat", "{} hours", num((mins as f64 / 6.0).round() / 10.0)) };
         tf!("{done} · tahminen {long} kaldı", "{done} · about {long} left")
@@ -473,8 +477,24 @@ fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
             box_glow(ui.painter(), done.shrink(2.0));
             ui.painter().rect_filled(done, 0.0, MOLTEN);
         }
+        if kinds.len() > 1 || !d.first.is_empty() {
+            let names: Vec<(String, String)> = std::iter::once((String::new(), tr("değerli olabilecekler", "what may be dear").to_string()))
+                .chain(kinds.iter().map(|(g, n)| (g.to_string(), format!("{} ({n})", group_name(g)))))
+                .chain((!d.first.is_empty() && !kinds.contains_key(d.first.as_str())).then(|| (d.first.clone(), group_name(&d.first).to_string())))
+                .collect();
+            let list: Vec<(String, &str)> = names.iter().map(|(g, t)| (g.clone(), t.as_str())).collect();
+            let mut first = d.first.clone();
+            row(ui, |ui| {
+                say(ui, tr("Önce say:", "Count first:"));
+                if combo(ui, "önce say", &list, &mut first) {
+                    u.app.count_first(&first);
+                    u.run(Ok(()));
+                }
+                muted(ui, tr("Toplam ve “Önce bunları sat” sayım sürerken dolar", "The total and “Sell these first” fill while it counts"));
+            });
+        }
         if left > 5 {
-let rest = tr("Sayım kendiliğinden sürer, bu sırada oyunda fiyat bakabilirsin.", "Counting goes on by itself; you can check prices in the game meanwhile.");
+            let rest = tr("Sayım kendiliğinden sürer, bu sırada oyunda fiyat bakabilirsin.", "Counting goes on by itself; you can check prices in the game meanwhile.");
             let line = match d.left {
                 Some(l) => {
                     tf!("Saat {} gibi biter, {} farklı eşya aranacak. {rest}", "Done near {}, {} different items to look up. {rest}", hour(to_local(l.until)), l.items)
@@ -663,8 +683,9 @@ fn cell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry, r: Rect, fits: bool)
         let at = r.center() - g.size().min(r.size() - Vec2::splat(4.0)) / 2.0;
         ui.painter().with_clip_rect(r.intersect(ui.clip_rect())).galley(at, g, INK2);
     }
-    // In a quad tab there is no room for digits; light and tooltip tell the value.
-    if r.width() >= 30.0 {
+    // In a quad tab there is no room for digits; light and tooltip tell the value. Where there is
+    // little, only what is known is written.
+    if r.width() >= 30.0 || r.width() >= 17.0 && i.total.is_some() {
         let (t, c) = match i.total {
             None => (match i.known { Known::Waiting => "…", Known::Skipped => "?", _ => "–" }.into(), INK2),
             Some(v) if v >= 1.0 => (format!("{}d", num(v)), MOLTEN),
@@ -808,21 +829,32 @@ fn gain(d: &Live) -> Option<(f64, u64)> {
     (d.scope == Scope::All && by.abs() >= 0.05).then_some((by, before.at))
 }
 
-/// The few things that hold most of the worth.
-fn sell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
-    let mut best: Vec<&Entry> = items.iter().copied().filter(|i| i.total.is_some_and(|t| t * d.chaos >= 1.0)).collect();
+/// The few things that hold most of the worth. Those priced by one or two listings come after the others.
+fn first_to_sell<'a>(items: &[&'a Entry], chaos: f64) -> Vec<&'a Entry> {
+    let mut best: Vec<&Entry> = items.iter().copied().filter(|i| i.total.is_some_and(|t| t * chaos >= 1.0)).collect();
     best.sort_by(|a, b| order(a, b, Sort::default()));
-    if best.len() < 3 {
+    best.truncate(5);
+    best.sort_by_key(|i| i.samples < 3);
+    best
+}
+
+fn sell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
+    let best = first_to_sell(items, d.chaos);
+    if best.is_empty() {
         return;
     }
     let total = worth(items.iter().copied());
-    best.truncate(5);
     let share = worth(best.iter().copied()) / total * 100.0;
     ui.add_space(10.0);
-    text(ui, tf!("Önce bunları sat: değerin %{} kadarı", "Sell these first: {}% of the worth", whole(share)), 13.0, INK2);
+    let line = match waiting(items.iter().copied()) {
+        0 => tf!("Önce bunları sat: değerin %{} kadarı", "Sell these first: {}% of the worth", whole(share)),
+        _ => tr("Önce bunları sat: şimdiye kadar sayılanlardan", "Sell these first: of what is counted so far").into(),
+    };
+    text(ui, line, 13.0, INK2);
+    let tabs = d.scope == Scope::All;
     ui.spacing_mut().item_spacing.y = 2.0;
     for i in best {
-        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), if tabs { 36.0 } else { 30.0 }), Sense::click());
         name(ui, &resp, &format!("sat {}", i.name));
         let p = ui.painter();
         if resp.hovered() {
@@ -836,7 +868,11 @@ fn sell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry]) {
         if few {
             at = p.text(pos2(at.left() - 10.0, r.center().y), Align2::RIGHT_CENTER, if i.samples == 1 { tr("1 ilan", "1 listing").into() } else { tf!("{} ilan", "{} listings", i.samples) }, body(SMALL), AMBER);
         }
-        cut(ui, pos2(r.left() + 34.0, r.center().y - 9.0), at.left() - r.left() - 44.0, &i.name, BODY, rarity(i.rarity));
+        let up = if tabs { 17.0 } else { 9.0 };
+        cut(ui, pos2(r.left() + 34.0, r.center().y - up), at.left() - r.left() - 44.0, &i.name, BODY, rarity(i.rarity));
+        if tabs {
+            cut(ui, pos2(r.left() + 34.0, r.center().y + 1.0), at.left() - r.left() - 44.0, &d.tabs.tabs[i.tab].name, SMALL, INK2);
+        }
         focus_ring(ui, &resp, r, 2.0);
         let resp = hand(resp);
         let resp = if few { resp.on_hover_text(source(i)) } else { resp };
@@ -893,7 +929,7 @@ fn picked(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry) {
     let place = i.place.filter(|_| tab.kind != TabKind::Special).map_or(String::new(), |[x, y, ..]| tf!(": {x}. sütun, {y}. satır", ": column {x}, row {y}"));
     say(ui, tf!("Sekme {}{place}", "Tab {}{place}", tab.name));
     row(ui, |ui| {
-        after_all(u, ui, i);
+        after_all(u, ui, d, i);
         if main_btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
             look(u, i);
         }
@@ -922,16 +958,28 @@ fn look(u: &mut Ui, i: &Entry) {
 
 // ---- the list ----
 
-/// The shown items as plain text, the dearest first.
+/// The shown items as plain text, the dearest first, and how many have no price yet.
 fn price_list(items: &[&Entry], d: &Live) -> String {
     let mut priced: Vec<&Entry> = items.iter().copied().filter(|i| i.total.is_some()).collect();
     priced.sort_by(|a, b| order(a, b, Sort::default()));
     let line = |i: &&Entry| {
         let v = i.total.unwrap_or(0.0);
         let price = if v >= 1.0 { format!("{} div", num(v)) } else { format!("{} ex", num(v * d.exalted)) };
-        format!("{}{} — {price}", if i.stack > 1 { format!("{}x ", i.stack) } else { String::new() }, i.name)
+        let tab = if d.scope == Scope::All { format!(" · {}", d.tabs.tabs[i.tab].name) } else { String::new() };
+        format!("{}{} — {price}{tab}", if i.stack > 1 { format!("{}x ", i.stack) } else { String::new() }, i.name)
     };
-    priced.iter().map(line).collect::<Vec<_>>().join("\n")
+    let mut out: Vec<String> = priced.iter().map(line).collect();
+    if d.scope == Scope::Tab {
+        out.insert(0, format!("{}: {}", d.tabs.tabs[d.current].name, sum(items, d)));
+    }
+    let [_, none, unknown] = progress(items);
+    if unknown > 0 {
+        out.push(tf!("({unknown} eşyanın fiyatı bilinmiyor)", "({unknown} items without a known price)"));
+    }
+    if none > 0 {
+        out.push(tf!("({none} eşyanın benzer ilanı yok)", "({none} items without a similar listing)"));
+    }
+    out.join("\n")
 }
 
 fn goods(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], all: bool) {
@@ -1083,7 +1131,7 @@ fn details(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry, cols: &[Field]) {
             }
             ui.add_space(7.0);
             row(ui, |ui| {
-                after_all(u, ui, i);
+                after_all(u, ui, d, i);
                 if btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
                     look(u, i);
                 }
@@ -1114,6 +1162,7 @@ fn history(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
         })
         .collect();
     let last = b.at as f64;
+    let counting = waiting(&d.items) > 0;
     // The curve is what was counted; growth is only what changed in tabs both counts knew.
     let counts = crate::pace::counts(&d.worth, &d.league);
     let since = |days: f64| {
@@ -1135,6 +1184,9 @@ fn history(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
             let now = points.last().map_or(b.divine, |p| p.1);
             text(ui, tf!("{} divine. Bir sonraki sayımdan sonra grafik çizilecek; tüm sekmelerin sayıldıkça buraya eklenir.", "{} divine. The chart starts with the next count; every count of all tabs is added here.", num(now)), BODY, INK2);
             return;
+        }
+        if counting {
+            muted(ui, tf!("Sayım sürüyor. Aşağıdakiler son tam sayımı ({}) öncekilerle karşılaştırır; yarım sayım katılmaz.", "Still counting. This compares the last full count ({}) with earlier ones; the unfinished count is not in it.", when(to_local(b.at))));
         }
         chips(ui, |ui| {
             for (days, before, label) in [(1.0, 0.0, tr("1 gün", "1 day")), (7.0, 1.0, tr("7 gün", "7 days")), (30.0, 7.0, tr("30 gün", "30 days"))] {
@@ -1273,6 +1325,16 @@ mod tests {
         let near: Vec<&Entry> = all.iter().collect();
         assert_eq!((above(&near, 1.0).len(), above(&near, 0.0).len()), (1, 4));
         assert_eq!(progress(&near), [2, 1, 1]);
+    }
+
+    #[test]
+    fn thin_prices_are_sold_last() {
+        let mut one = entry("One", Some(9.0));
+        one.samples = 1;
+        let all = [one, entry("A", Some(3.0)), entry("B", Some(5.0)), entry("Cheap", Some(0.001)), entry("Not yet", None)];
+        let names = |v: &[&Entry]| v.iter().map(|i| i.name.clone()).collect::<Vec<_>>().join(" ");
+        assert_eq!(names(&first_to_sell(&all.iter().collect::<Vec<_>>(), 30.0)), "B A One");
+        assert_eq!(names(&first_to_sell(&[&all[2]], 30.0)), "B");
     }
 
     #[test]

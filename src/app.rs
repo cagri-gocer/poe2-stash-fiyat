@@ -72,6 +72,9 @@ pub struct State {
     prices: HashMap<String, Outcome>,
     /// Items that look cheap and are to be searched for all the same, by their key.
     wanted: HashSet<String>,
+    /// Counted before the rest: single items by price key, and a group as in `report::group`; "" for none.
+    front: HashSet<String>,
+    pub first: String,
     market: Option<Arc<Market>>,
     pub account: String,
     pub league: String,
@@ -186,6 +189,16 @@ pub struct Left {
 /// 42 of a real stash take 51.
 const PER_ITEM: f64 = 1.3;
 
+/// Requests a count of so many items takes.
+fn requests(items: usize) -> usize {
+    (items as f64 * PER_ITEM).ceil() as usize
+}
+
+/// How long a count of so many items usually takes, as long as the worker has not said it.
+pub fn usual_time(items: usize) -> Duration {
+    crate::net::rested(requests(items))
+}
+
 /// The way a stash is counted now, for [`Worth::rule`]: 1 leaves out what looks cheap, 2 goes by the middle
 /// of the listings instead of their mean.
 const RULE: u32 = 2;
@@ -253,6 +266,13 @@ fn alarm_text(s: &str) -> bool {
 }
 
 impl State {
+    /// A price as if it had been counted.
+    #[cfg(test)]
+    pub fn know(&mut self, item: &Item, divine: f64) {
+        self.market.get_or_insert_with(Arc::default);
+        self.prices.insert(item.price_key(), Outcome::Priced(Price { divine, samples: 9, rough: false }, u64::MAX));
+    }
+
     pub fn page(&self) -> &Page {
         &self.pages[self.current]
     }
@@ -503,7 +523,10 @@ impl State {
 
     /// The most promising of them, but for those already on their way.
     fn next_search(&self, on_way: &Batch) -> Option<Item> {
-        search_pick(self.unpriced().filter(|i| !on_way.holds(&i.price_key())))
+        let left = || self.unpriced().filter(|i| !on_way.holds(&i.price_key()));
+        search_pick(left().filter(|i| self.front.contains(&i.price_key())))
+            .or_else(|| search_pick(left().filter(|i| crate::report::group(i) == self.first)))
+            .or_else(|| search_pick(left()))
     }
 
     /// Equal items are searched once.
@@ -557,6 +580,8 @@ impl App {
                 activity: Some(tr("piyasa verisi yükleniyor", "loading market prices").into()),
                 prices: HashMap::new(),
                 wanted: HashSet::new(),
+                front: HashSet::new(),
+                first: String::new(),
                 market: None,
                 account,
                 league: String::new(),
@@ -777,6 +802,7 @@ impl App {
         s.prefs.save(&self.cfg);
         s.prices.clear();
         s.wanted.clear();
+        s.front.clear();
         // Tabs are listed by league, and so are their prices.
         s.reload = !s.account.is_empty();
         s.pages.truncate(1);
@@ -1088,6 +1114,23 @@ impl App {
 
     /// Searches for what the count left out as probably cheap: one item, by its tab and place there, or
     /// all of them. They are counted with the rest from then on, until the program ends.
+    /// Counts one kind of thing before the rest; "" for what may be dear first.
+    pub fn count_first(&self, group: &str) {
+        let mut s = self.lock();
+        s.first = group.into();
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
+    /// Looks up one item of the count next.
+    pub fn count_next(&self, tab: usize, n: usize) {
+        let mut s = self.lock();
+        let Some(key) = s.pages.get(tab).and_then(|p| p.items.get(n)).map(|p| p.item.price_key()) else { return };
+        s.front.insert(key);
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
     pub fn price_skipped(&self, one: Option<(usize, usize)>) {
         let mut s = self.lock();
         let keys: Vec<String> = match one {
@@ -1753,8 +1796,7 @@ impl<'a> Worker<'a> {
 
     /// Tells how much is left; an estimate that is a little off is not worth drawing again for.
     fn note_left(&self, items: usize) {
-        let need = (items as f64 * PER_ITEM).ceil() as usize;
-        let new = (items > 0).then(|| Left { items, until: unix_now() + self.net.time_for(need).as_secs() });
+        let new = (items > 0).then(|| Left { items, until: unix_now() + self.net.time_for(requests(items)).as_secs() });
         let old = self.app.lock().left;
         let same = matches!((old, new), (Some(a), Some(b)) if a.items == b.items && a.until.abs_diff(b.until) < 60);
         if old != new && !same {
@@ -2134,6 +2176,41 @@ mod tests {
         assert_eq!((crate::check::promise(&list[0]), crate::check::promise(&list[1])), (0, 14));
         assert_eq!(search_pick(list.iter()).unwrap().name, "Gem");
         assert_eq!(search_pick(list[..2].iter()).unwrap().name, "Good");
+    }
+
+    #[test]
+    fn the_player_says_what_is_counted_first() {
+        let app = test_app("once-say");
+        let thing = |rarity: &str, name: &str, base: &str| parse_clipboard(&format!("Item Class: X\nRarity: {rarity}\n{name}\n{base}\n--------\nItem Level: 80\n")).unwrap();
+        let mut page = tab("A");
+        page.items.clear();
+        for (x, i) in [thing("Unique", "Andvarius", "Gold Ring"), thing("Rare", "Doom Edge", "Iron Greaves"), thing("Rare", "Dire Loop", "Gold Ring")].into_iter().enumerate() {
+            page.put(Pos::Cell { x: x as u32, y: 0, w: 1, h: 1 }, i);
+        }
+        app.lock().adopt(vec![page]);
+        assert!(app.select(Some("A")));
+        let next = || app.lock().next_search(&Batch::default()).unwrap().name;
+        assert_eq!(next(), "Andvarius");
+        app.count_first("Zırh");
+        assert_eq!(next(), "Doom Edge");
+        let (at, n) = {
+            let s = app.lock();
+            (s.current, s.page().items.iter().position(|p| p.item.name == "Dire Loop").unwrap())
+        };
+        app.count_next(at, n);
+        assert_eq!(next(), "Dire Loop");
+        app.count_first("");
+        assert_eq!(next(), "Dire Loop");
+        // What is known already does not hold up the rest.
+        let key = app.lock().page().items[n].item.price_key();
+        app.lock().prices.insert(key, Outcome::NoListing(u64::MAX));
+        assert_eq!(next(), "Andvarius");
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
+    fn a_count_is_said_to_take_as_long_as_it_does() {
+        assert_eq!([usual_time(5), usual_time(42)].map(|d| d.as_secs().div_ceil(60)), [0, 36]);
     }
 
     #[test]

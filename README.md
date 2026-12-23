@@ -36,7 +36,13 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya da **Windowed**.
 
-**Güncellemek için** yeni zip'teki dosyaları eskilerinin üzerine kopyala; ayarların kalır. **Silmek için** programı kapatıp klasörü sil. Windows'la başlamasını açtıysan önce Ayarlar'dan kapat.
+**Güncellemek için** yeni zip'teki dosyaları eskilerinin üzerine kopyala; ayarların kalır.
+
+**Kaldırmak için**
+
+1. Loot filtreni programla değiştirdiysen **Loot filtresi › Değiştirdiklerim › Kurallarımın hepsini kaldır** de; yoksa programın filtreye yazdığı bölüm orada kalır. Filtrenin yedekleri program klasöründedir (`cache/filtre-yedek`), klasörle birlikte silinir.
+2. Windows'la başlamasını açtıysan Ayarlar'dan kapat.
+3. Programı kapat ve klasörünü sil. Başka yerde dosyası kalmaz; kayıtlar için ayrı bir klasör seçtiysen videoların orada durur.
 
 ## İlk beş dakika
 
@@ -84,13 +90,13 @@ Hepsi **Ayarlar**'dan değişir ya da kapatılır. Yalnızca oyun öndeyken çal
 | **Hikâye** | Perde perde yol, kalıcı ödüller, perde sürelerin |
 | **Notlar** | Notlar ve resimler; oyunun üstüne iğnelenir |
 
-Fiyatlar en yeni ligden gelir; başka ligde oynuyorsan **Ayarlar › Lig ve fiyat araması**'ndan seç.
+Fiyatlar en yeni ligden gelir; başka ligde oynuyorsan oyundaki fiyat panelinin başlığından ya da **Ayarlar › Lig ve fiyat araması**'ndan seç. Hardcore ve Standard da listededir.
 
 Program Türkçe ve İngilizce'dir; Windows'un dilini kendisi seçer, **Ayarlar › Dil ve boyut**'tan değişir.
 
 ## Güvenli mi?
 
-- Oyunun belleğini okumaz, oyun dosyalarını değiştirmez, fareyi oynatmaz.
+- Oyunun belleğini okumaz, fareyi oynatmaz. Oyun dosyalarını değiştirmez; tek istisna, sen istersen loot filtrendir.
 - Bir basış, oyuna en çok bir komut gönderir. Kendi kendine mesaj atmaz.
 - Loot filtrende değişiklik yaparsan önce yedeğini alır ve yalnızca kendi bölümünü yazar.
 - Şifre ya da site çerezi istemez.
@@ -133,7 +139,7 @@ Get-FileHash StashFiyat.zip
 
 **Sekmem listede yok.** Sekme public olmalı ve içinde eşya bulunmalı. Siteye düşmesi birkaç dakika, bazen daha uzun sürer.
 
-**Rare eşyalar neden yavaş sayılıyor?** Trade sitesi az soru kabul eder: sayarken eşya başına yaklaşık bir dakika. Program açık kaldıkça sayım sürer; currency ve unique'ler hemen gelir. Sonraki sayımlar çok daha kısadır, çünkü fiyatlar 6-24 saat saklanır. Tier'ları düşük, muhtemelen ucuz eşyalar aranmaz ve "?" görünür; **Yine de ara** dersen onlar da sayılır.
+**Rare eşyalar neden yavaş sayılıyor?** Trade sitesi az soru kabul eder: 10 eşya birkaç dakika, 40 eşya yarım saatten biraz fazla sürer. Değerli olabilecekler önce sayılır, **Önce say** ile sırayı sen de seçebilirsin; toplam ve "Önce bunları sat" listesi sayım sürerken dolar. Program açık kaldıkça sayım sürer; currency ve unique'ler hemen gelir. Sonraki sayımlar çok daha kısadır, çünkü fiyatlar 6-24 saat saklanır. Tier'ları düşük, muhtemelen ucuz eşyalar aranmaz ve "?" görünür; **Yine de ara** dersen onlar da sayılır.
 
 **Fiyatlar kesin mi?** Rare fiyatları tahmindir, en ucuz benzer ilanlara dayanır. Güven yazısına bak.
 
