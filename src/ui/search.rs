@@ -879,6 +879,14 @@ fn saved(u: &mut Ui, ui: &mut egui::Ui, p: &mut Page, s: &Saved, folders: &[(Str
                     again = true;
                 }
             }
+            // The site gives an address to what was searched, so there is none before.
+            let page = u.d.desk.found.as_ref().filter(|f| f.search == s.search).map(|f| f.link());
+            let live = ui.add_enabled_ui(page.is_some(), |ui| link(ui, t("Sitede canlı izle", "Watch live on the site"))).inner;
+            let about = t("Tarayıcında giriş yapmışsan canlı aramayı sitenin kendisinde başlatabilirsin. Bu program girişini görmez.", "If you are signed in in your browser, you can start the live search on the site itself. This program does not see your sign-in.");
+            let live = live.on_hover_text(about).on_disabled_hover_text(format!("{about}\n{}", t("Önce Ara'ya bas: adresi site aramayla verir.", "Press Search first: the site gives the address with the search.")));
+            if let Some(page) = page.filter(|_| live.clicked()) {
+                u.run(actions::open_site(&page));
+            }
             copy_btn(ui, t("Kod", "Code"), &s.search.code(), false);
             if link(ui, t("Üstüne yaz", "Overwrite")).on_hover_text(t("Formdaki aramayı buraya kaydeder", "Saves the search in the form here")).clicked() && !p.form.is_empty() {
                 u.app.book(|b| b.get(s.id).map(|s| s.search = p.form.clone()));
