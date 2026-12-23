@@ -532,6 +532,7 @@ pub fn stat_kind(id: &str) -> &str {
 }
 
 /// Modifiers that hold every typed word, the likeliest first.
+#[cfg(test)]
 pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a StatText> {
     find_stats_for(all, typed, most, "")
 }

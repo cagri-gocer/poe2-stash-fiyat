@@ -1404,6 +1404,7 @@ impl Check {
 
     /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
     /// Not for every frame: ask again only when the number or the listings change.
+    #[cfg(test)]
     pub fn buy(&self, want: u32) -> Option<Buy> {
         self.plan(want).map(|p| p.buy)
     }
