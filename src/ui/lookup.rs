@@ -1207,7 +1207,7 @@ impl Columns {
         let worth = price + 92.0;
         let first = worth + 64.0;
         let level = first + VALUE * values as f32;
-        Columns { price, worth, values: (0..values).map(|n| first + VALUE * n as f32).collect(), level, age: level + 42.0, seller: level + 114.0, end: left + width - 12.0 }
+        Columns { price, worth, values: (0..values).map(|n| first + VALUE * n as f32).collect(), level, age: level + 36.0, seller: level + 106.0, end: left + width - 12.0 }
     }
 }
 

@@ -151,6 +151,8 @@ struct Shown {
     ctx: Option<Context>,
     raster: Raster,
     canvas: Canvas,
+    /// Height of the last picture in points.
+    high: f32,
     window: Option<Overlay>,
     events: Vec<Event>,
     /// What the last picture was made of.
@@ -207,6 +209,7 @@ impl Shown {
             ctx: None,
             raster: Raster::default(),
             canvas: Canvas::default(),
+            high: 0.0,
             window: None,
             events: vec![],
             made: None,
@@ -252,8 +255,11 @@ impl Shown {
             c
         });
         let width = self.panel.width(at.small).round();
+        let room = Rect::from_min_size(Pos2::ZERO, vec2(width, TALLEST));
+        // Tips and lists open where the picture ends as at the edge of a screen: they turn upwards.
+        let seen = if self.high > 0.0 { room.with_max_y(self.high) } else { room };
         let mut raw = RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(width, TALLEST))),
+            screen_rect: Some(seen),
             time: Some(self.born.elapsed().as_secs_f64()),
             focused: true,
             events: std::mem::take(&mut self.events),
@@ -264,9 +270,10 @@ impl Shown {
         let (panel, inside) = (&mut self.panel, self.inside);
         let out = ctx.run(raw, |ctx| {
             ctx.data_mut(|d| d.remove::<Vec<(String, Rect, bool)>>(Id::new("adlar")));
-            let area = Area::new(Id::new("panel")).fixed_pos(Pos2::ZERO).constrain(false).fade_in(false).show(ctx, |ui| {
+            let area = Area::new(Id::new("panel")).fixed_pos(Pos2::ZERO).constrain_to(room).constrain(false).fade_in(false).show(ctx, |ui| {
                 ui.set_width(width);
                 ui.set_max_width(width);
+                ui.set_max_height(TALLEST);
                 ui.spacing_mut().item_spacing = vec2(8.0, 5.0);
                 let margin = Margin { left: 12, right: 10, top: 7, bottom: 10 };
                 plaque(ui, margin, fade(VOID, 0.93), Some(if at.pin { AXIS } else { MOLTEN }), |ui| {
@@ -285,6 +292,7 @@ impl Shown {
                 }
             }
         }
+        self.high = size.y.min(TALLEST);
         let wait = out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         self.again = Instant::now().checked_add(wait);
         self.raster.update(&out.textures_delta);
