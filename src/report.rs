@@ -15,6 +15,8 @@ pub enum Known {
     Waiting,
     NoListing,
     Failed,
+    /// Looks cheap, so the site was not asked; see [`crate::app::App::price_skipped`].
+    Skipped,
 }
 
 impl Known {
@@ -24,6 +26,7 @@ impl Known {
             Known::Waiting => tr("bekliyor", "waiting"),
             Known::NoListing => tr("ilan yok", "no listing"),
             Known::Failed => tr("hata, yeniden denenecek", "error, will be tried again"),
+            Known::Skipped => tr("bakılmadı, muhtemelen ucuz", "not looked up, probably cheap"),
         }
     }
 }
@@ -107,6 +110,7 @@ pub fn collect(s: &State) -> Snapshot {
                 Label::Priced(x) => (Known::Priced, Some(x.divine), x.samples, x.rough),
                 Label::NoListing => (Known::NoListing, None, 0, false),
                 Label::Failed => (Known::Failed, None, 0, false),
+                Label::Skipped => (Known::Skipped, None, 0, false),
                 Label::Pending => (Known::Waiting, None, 0, false),
             };
             let place = match p.pos {

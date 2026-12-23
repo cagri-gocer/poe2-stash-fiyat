@@ -531,6 +531,63 @@ pub fn stat_kind(id: &str) -> &str {
     id.split('.').next().unwrap_or("")
 }
 
+/// Turkish words players use, without their special letters, and the game's own. Longer sayings first.
+const TURKISH: [(&str, &str); 64] = [
+    ("buyu hizi", "cast speed"), ("buyu yapma hizi", "cast speed"), ("enerji kalkani", "energy shield"), ("hareket hizi", "movement speed"),
+    ("saldiri hizi", "attack speed"), ("esya nadirligi", "rarity of items"), ("can yenilenmesi", "life regeneration"), ("mana yenilenmesi", "mana regeneration"),
+    ("tum direncler", "all elemental resistances"), ("yan etki", "ailment"), ("can calma", "leech life"), ("mana calma", "leech mana"),
+    ("can", "life"), ("cani", "life"), ("yasam", "life"), ("ruh", "spirit"), ("ruhu", "spirit"), ("direnc", "resistance"), ("direnci", "resistance"), ("dayaniklilik", "resistance"),
+    ("saldiri", "attack"), ("saldirilar", "attack"), ("hiz", "speed"), ("hizi", "speed"), ("kritik", "critical"), ("sans", "chance"), ("sansi", "chance"),
+    ("hasar", "damage"), ("hasari", "damage"), ("ates", "fire"), ("soguk", "cold"), ("buz", "cold"), ("yildirim", "lightning"), ("simsek", "lightning"),
+    ("kaos", "chaos"), ("fiziksel", "physical"), ("buyu", "spell"), ("zirh", "armour"), ("kacinma", "evasion"), ("blok", "block"), ("isabet", "accuracy"),
+    ("hareket", "movement"), ("seviye", "level"), ("seviyesi", "level"), ("yetenek", "skill"), ("beceri", "skill"), ("guc", "strength"), ("ceviklik", "dexterity"),
+    ("zeka", "intelligence"), ("nadirlik", "rarity"), ("nadirligi", "rarity"), ("esya", "item"), ("yenilenme", "regeneration"), ("calma", "leech"),
+    ("sersemletme", "stun"), ("zehir", "poison"), ("kanama", "bleeding"), ("tutusma", "ignite"), ("donma", "freeze"), ("mermi", "projectile"),
+    ("minyon", "minion"), ("maksimum", "maximum"), ("azami", "maximum"), ("lanet", "curse"),
+];
+
+/// The words of a text typed in Turkish, or in English, or in both.
+fn from_turkish(typed: &str) -> Vec<Vec<&str>> {
+    let plain = |s: &str| -> String {
+        s.chars()
+            .filter_map(|c| match c {
+                'ı' => Some('i'),
+                'ş' => Some('s'),
+                'ğ' => Some('g'),
+                'ç' => Some('c'),
+                'ö' => Some('o'),
+                'ü' => Some('u'),
+                // What is left of a capital İ in lower case.
+                '\u{307}' => None,
+                c => Some(c),
+            })
+            .collect()
+    };
+    let words: Vec<&str> = typed.split_whitespace().collect();
+    let bare: Vec<String> = words.iter().map(|w| plain(w)).collect();
+    let mut out = vec![];
+    let mut at = 0;
+    while at < words.len() {
+        let known = TURKISH.iter().find_map(|(tr, en)| {
+            let n = tr.split(' ').count();
+            bare.get(at..at + n).filter(|b| b.join(" ") == *tr).map(|_| (n, *en))
+        });
+        if let Some((n, en)) = known {
+            out.extend(en.split(' ').map(|w| vec![w]));
+            at += n;
+            continue;
+        }
+        // Still being typed: what it may become, besides what it is.
+        let mut may = vec![words[at]];
+        if bare[at].len() >= 3 {
+            may.extend(TURKISH.iter().filter(|(tr, _)| !tr.contains(' ') && tr.starts_with(&bare[at])).map(|t| t.1));
+        }
+        out.push(may);
+        at += 1;
+    }
+    out
+}
+
 /// Modifiers that hold every typed word, the likeliest first.
 #[cfg(test)]
 pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a StatText> {
@@ -541,7 +598,8 @@ pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a 
 /// of the item itself come first where the item has those, and last elsewhere.
 pub fn find_stats_for<'a>(all: &'a [StatText], typed: &str, most: usize, category: &str) -> Vec<&'a StatText> {
     let typed = typed.to_lowercase();
-    let words: Vec<&str> = typed.split_whitespace().collect();
+    // Each word with what it may stand for; one of them has to be there.
+    let words: Vec<Vec<&str>> = if crate::lang::en() { typed.split_whitespace().map(|w| vec![w]).collect() } else { from_turkish(&typed) };
     if words.is_empty() {
         return vec![];
     }
@@ -559,7 +617,7 @@ pub fn find_stats_for<'a>(all: &'a [StatText], typed: &str, most: usize, categor
         // Short texts are the plain modifiers, long ones special cases of them.
         (place, kind > 2, kind > 0 && !s.rolls, s.low.len() / 12, kind)
     };
-    let mut hits: Vec<&StatText> = all.iter().filter(|s| words.iter().all(|w| s.low.contains(w) || stat_kind(&s.id).starts_with(w))).collect();
+    let mut hits: Vec<&StatText> = all.iter().filter(|s| words.iter().all(|w| w.iter().any(|w| s.low.contains(w) || stat_kind(&s.id).starts_with(w)))).collect();
     hits.sort_by_key(|s| rank(s));
     hits.truncate(most);
     hits
@@ -925,6 +983,25 @@ mod tests {
         assert_eq!(["armour.chest", "accessory.belt", "weapon.bow"].map(|k| first("to armour", k)), ["explicit.2", "explicit.3", "explicit.3"]);
         // The other one can still be had.
         assert_eq!(find_stats_for(&all, "attack speed", 9, "accessory.ring").len(), 2);
+    }
+
+    #[test]
+    fn turkish_words_find_modifiers() {
+        let texts = [
+            "# to maximum Life", "Arcane Surge gives # to Mana", "#% to Fire Resistance", "#% increased Attack Speed", "#% increased Critical Hit Chance", "# to maximum Mana",
+            "# to Spirit", "#% to all Elemental Resistances", "#% increased Cast Speed", "#% increased Energy Shield", "Enemies can have less Armour",
+        ];
+        let entries: Vec<Value> = texts.iter().enumerate().map(|(n, t)| json!({ "id": format!("explicit.{n}"), "text": t })).collect();
+        let all = stat_texts(&json!({ "result": [{ "entries": entries }] }));
+        let first = |q: &str| find_stats(&all, q, 9).first().map_or(String::new(), |s| s.text.clone());
+        for (q, want) in [
+            ("can", 0), ("CAN", 0), ("maksimum can", 0), ("ateş direnci", 2), ("ates diren", 2), ("saldırı hızı", 3), ("SALDIRI HIZI", 3), ("kritik şans", 4), ("mana", 5), ("ruh", 6),
+            ("tüm dirençler", 7), ("büyü hızı", 8), ("enerji kalkanı", 9), ("maximum life", 0), ("fire resist", 2), ("arcane", 1),
+        ] {
+            assert_eq!(first(q), all[want].text, "{q}");
+        }
+        assert!(find_stats(&all, "can", 9).iter().all(|s| s.low.contains("life")));
+        assert!(find_stats(&all, "elma", 9).is_empty());
     }
 
     #[test]

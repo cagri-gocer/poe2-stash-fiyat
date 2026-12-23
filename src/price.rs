@@ -354,37 +354,38 @@ fn build_query(item: &Item, stats: &Stats, share: f64) -> Value {
     json!({ "query": query, "sort": { "price": "asc" } })
 }
 
-/// Averages the cheapest trade listings for an item. `None` means nothing is listed.
-pub fn from_trade(
-    net: &mut Net,
-    market: &Market,
-    stats: &Stats,
-    league: &str,
-    own_account: &str,
-    item: &Item,
-) -> Result<Option<Price>> {
-    let modded = item.priced_by_mods();
-    let mut found = None;
+/// Searches for listings like the item: the search's id and its cheapest listings. A second search takes
+/// fewer of the item's modifiers, and is only made when the first finds next to nothing.
+pub fn look(net: &mut Net, stats: &Stats, league: &str, item: &Item) -> Result<(String, Vec<String>)> {
+    let mut found = Default::default();
     for share in [0.8, 0.5] {
         let (id, ids, total) = net.search(league, &build_query(item, stats, share))?;
         if total > 0 {
-            found = Some((id, ids));
+            found = (id, ids);
         }
-        if total >= 3 || !modded {
+        if total >= 3 || !item.priced_by_mods() {
             break;
         }
     }
-    let Some((id, ids)) = found else { return Ok(None) };
-    let listings = net.fetch(&id, &ids[..ids.len().min(10)])?;
-    let prices = listings
-        .iter()
-        .filter(|l| own_account.is_empty() || l["listing"]["account"]["name"] != own_account)
-        .filter_map(|l| {
-            let p = &l["listing"]["price"];
-            market.to_divine(p["amount"].as_f64()?, p["currency"].as_str()?)
-        })
-        .collect();
-    Ok(trimmed_mean(prices))
+    Ok(found)
+}
+
+/// What a listing asks for in divine; `None` for the player's own.
+pub fn asking(l: &Value, market: &Market, own_account: &str) -> Option<f64> {
+    let l = &l["listing"];
+    if !own_account.is_empty() && l["account"]["name"] == own_account {
+        return None;
+    }
+    market.to_divine(l["price"]["amount"].as_f64()?, l["price"]["currency"].as_str()?)
+}
+
+/// How long a price stays good, in seconds: the less an item is worth, the less it matters.
+pub fn keeps(divine: Option<f64>) -> u64 {
+    match divine {
+        Some(v) if v >= 0.25 => 6 * 3600,
+        Some(v) if v >= 0.05 => 12 * 3600,
+        _ => 24 * 3600,
+    }
 }
 
 /// Takes a question such as "5 div in ex", "5 div kaç ex" or "how many ex is 5 div" apart: the amount
@@ -424,6 +425,19 @@ pub fn asked(text: &str) -> (String, Option<&'static str>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cheap_prices_are_kept_longer() {
+        let h = |v| keeps(v) / 3600;
+        assert_eq!([h(Some(9.0)), h(Some(0.25)), h(Some(0.2499)), h(Some(0.05)), h(Some(0.0499)), h(None)], [6, 6, 12, 12, 24, 24]);
+    }
+
+    #[test]
+    fn own_listings_have_no_price() {
+        let m = Market::rates(&[("divine", 1.0)]);
+        let l = json!({ "listing": { "account": { "name": "Me#1" }, "price": { "amount": 2.0, "currency": "divine" } } });
+        assert_eq!((asking(&l, &m, ""), asking(&l, &m, "You#1"), asking(&l, &m, "Me#1")), (Some(2.0), Some(2.0), None));
+    }
     use crate::item::parse_clipboard;
 
     #[test]

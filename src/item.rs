@@ -67,6 +67,9 @@ pub struct Item {
     /// Address of the item's picture; only the trade site gives one.
     #[serde(default)]
     pub icon: String,
+    /// Prefixes and suffixes; only the game's advanced text names every single one.
+    #[serde(default)]
+    pub affixes: Option<(u8, u8)>,
 }
 
 impl Item {
@@ -200,6 +203,7 @@ pub fn parse_clipboard(text: &str) -> Option<Item> {
         props: Vec::new(),
         class: class.to_string(),
         icon: String::new(),
+        affixes: None,
     };
     match (rarity, names.get(1)) {
         (Rarity::Rare | Rarity::Unique, Some(base)) => {
@@ -216,6 +220,8 @@ pub fn parse_clipboard(text: &str) -> Option<Item> {
     let mut past_item_level = false;
     // The advanced view announces every modifier; anything else down there is flavour text.
     let advanced = text.lines().any(|l| l.starts_with("{ "));
+    let side = |s: &str| text.lines().filter(|l| l.starts_with("{ ") && l.split(['"', '(', '—']).next().is_some_and(|l| l.contains(s))).count() as u8;
+    item.affixes = advanced.then(|| (side("Prefix Modifier"), side("Suffix Modifier")));
     for section in &sections[1..] {
         let mut head: Option<Head> = None;
         for line in section {
@@ -420,6 +426,7 @@ pub fn parse_api(v: &Value) -> Item {
         props,
         class: String::new(),
         icon: s("icon"),
+        affixes: None,
     }
 }
 

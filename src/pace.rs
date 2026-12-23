@@ -24,6 +24,10 @@ impl Pace {
 /// What changed between two counts. A tab only one of them has seen came or went as a whole, which is
 /// no gain and no loss.
 fn change(old: &Worth, new: &Worth) -> f64 {
+    // Counted in another way: what changed cannot be told.
+    if old.rule != new.rule {
+        return 0.0;
+    }
     if old.tabs.is_empty() || new.tabs.is_empty() {
         return new.divine - old.divine;
     }
@@ -92,12 +96,17 @@ mod tests {
 
     #[test]
     fn tabs_that_come_and_go_are_no_gain() {
-        let w = |at: u64, league: &str, tabs: &[(&str, f64)]| Worth { at, league: league.into(), divine: tabs.iter().map(|t| t.1).sum(), items: 1, exalted: 300.0, tabs: tabs.iter().map(|t| (t.0.to_string(), t.1)).collect() };
+        let w = |at: u64, league: &str, tabs: &[(&str, f64)]| Worth { at, league: league.into(), divine: tabs.iter().map(|t| t.1).sum(), items: 1, exalted: 300.0, rule: 0, tabs: tabs.iter().map(|t| (t.0.to_string(), t.1)).collect() };
         let old = Worth { divine: 9.0, ..w(1, "A", &[]) };
         let all = [old, w(2, "A", &[("x", 10.0)]), w(3, "B", &[("x", 99.0)]), w(4, "A", &[("x", 12.0), ("y", 20.0)]), w(5, "A", &[("y", 21.0)])];
         let c = counts(&all, "A");
         assert_eq!(c.iter().map(|c| c.1).collect::<Vec<_>>(), [17.0, 18.0, 20.0, 21.0]);
         assert_eq!(c.iter().map(|x| x.0 - c[0].0).collect::<Vec<_>>(), [0, 1, 3, 4]);
+        // A new way of counting is neither, and growth goes on from there.
+        let new = Worth { rule: 1, ..w(6, "A", &[("y", 5.0)]) };
+        let next = Worth { rule: 1, ..w(7, "A", &[("y", 6.0)]) };
+        let both = counts(&[all[3].clone(), all[4].clone(), new, next], "A");
+        assert_eq!(both.iter().map(|c| c.1).collect::<Vec<_>>(), [4.0, 5.0, 5.0, 6.0]);
         assert_eq!((gain(&c, c[1].0, c[3].0), gain(&c, c[3].0, i64::MAX), counts(&all, "C")), (Some(3.0), None, vec![]));
     }
 

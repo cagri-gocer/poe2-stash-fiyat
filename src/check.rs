@@ -69,6 +69,38 @@ pub struct Options {
     /// Currency to pay stackables with, one of [`PAY`]; "" is any of them.
     #[serde(default)]
     pub odeme: String,
+    /// Rows, by their id, that every listing must match whatever `en_az` lets go.
+    #[serde(default)]
+    pub sart: Vec<String>,
+}
+
+impl Options {
+    pub fn must(&self, id: &str) -> bool {
+        self.sart.iter().any(|s| s == id)
+    }
+
+    pub fn toggle_must(&mut self, id: &str) {
+        if self.must(id) {
+            self.sart.retain(|s| s != id);
+        } else {
+            self.sart.push(id.into());
+        }
+    }
+}
+
+/// Free places for prefixes and suffixes, where the text of the item leaves no doubt.
+pub fn open_affixes(item: &Item) -> Option<(u8, u8)> {
+    let (p, s) = item.affixes?;
+    let kind = kind_of(item).category?;
+    let most = match item.rarity {
+        Rarity::Magic => 1,
+        Rarity::Rare if kind.starts_with("jewel") => 2,
+        Rarity::Rare if ["weapon", "armour", "accessory"].iter().any(|k| kind.starts_with(k)) => 3,
+        _ => return None,
+    };
+    // Some bases and corruptions change how many there can be.
+    let odd = item.mods.iter().any(|m| m.text.to_lowercase().contains("modifier allowed") || m.text.to_lowercase().contains("modifiers allowed"));
+    (item.identified && !item.corrupted && !odd && p <= most && s <= most).then(|| (most - p, most - s))
 }
 
 /// What stackables are paid with, as the trade site names them.
@@ -110,7 +142,8 @@ pub fn problem(rows: &[Row]) -> Option<Problem> {
 /// Brings the options in line with the rows: no more modifiers can be asked for than are chosen.
 pub fn tidy(rows: &[Row], o: &mut Options) {
     let chosen = chosen(rows);
-    o.en_az = o.en_az.filter(|_| chosen > 0).map(|n| n.clamp(1, chosen));
+    o.sart.retain(|s| rows.iter().any(|r| r.on && r.id == *s && !r.id.starts_with("alan:")));
+    o.en_az = o.en_az.filter(|_| chosen > 0).map(|n| n.clamp(o.sart.len().max(1), chosen));
 }
 
 /// Rows that are modifiers and are searched for.
@@ -169,6 +202,14 @@ pub fn ladder(item: &Item, row: &Row) -> Vec<Step> {
         .collect();
     found.dedup();
     if found.len() == 1 { found.remove(0) } else { vec![] }
+}
+
+/// An old price for want of a new one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Guess {
+    pub divine: f64,
+    /// Unix time; `None`: from the last count of the stash.
+    pub at: Option<u64>,
 }
 
 /// The cheapest way to buy a number of pieces.
@@ -325,6 +366,8 @@ pub struct Check {
     pub options: Options,
     /// Earlier answers for the same item: unix time and divine.
     pub past: Vec<(u64, f64)>,
+    /// What the count of the stash last found for it, in divine.
+    pub stash: Option<f64>,
     /// Price of the exact thing from the market snapshot (currency, uniques).
     pub market: Option<Price>,
     pub estimate: Option<Price>,
@@ -378,6 +421,30 @@ pub fn promise(item: &Item) -> u32 {
         [9, 5, 3, 1].get(tier.checked_sub(1)?).copied().filter(|_| good)
     };
     item.mods.iter().filter_map(points).sum()
+}
+
+/// Up to this much promise a rare or magic item is not worth a search. Of 42 priced in a real stash two
+/// were below it, at 0.0007 and 0.05 divine; that is too few to promise more than "probably".
+const LITTLE: u32 = 6;
+
+/// Whether an item is probably cheap, so that the count leaves it out until the player asks for it.
+/// Anything that is not fully known is not.
+pub fn looks_cheap(item: &Item) -> bool {
+    let known = |m: &crate::item::Mod| match m.kind.as_str() {
+        "implicit" | "rune" | "enchant" | "augmented" => true,
+        _ => m.tier.is_some(),
+    };
+    let sought = |m: &crate::item::Mod| {
+        let low = m.text.to_lowercase();
+        // Dear at any tier, or a best tier.
+        m.tier.as_deref().is_some_and(|t| t.get(1..) == Some("1")) || low.contains("to level of ") || low.contains("rarity of items")
+    };
+    matches!(item.rarity, Rarity::Rare | Rarity::Magic)
+        && item.identified
+        && !item.corrupted
+        && item.mods.iter().any(|m| m.tier.is_some())
+        && item.mods.iter().all(|m| known(m) && !sought(m))
+        && promise(item) <= LITTLE
 }
 
 /// Whether the modifier only feeds a number the item already shows (damage, armour).
@@ -475,7 +542,9 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
         }
         Preset::Taban => {
             (o.en_az, o.taban) = (None, true);
-            if item.rarity != Rarity::Unique && kind_of(item).category.is_some() {
+            // A unique is no base to craft on, but others of its base are.
+            o.isim = false;
+            if kind_of(item).category.is_some() {
                 o.rarity = "nonunique".into();
             }
         }
@@ -650,6 +719,7 @@ pub fn options(item: &Item, rows: &[Row]) -> Options {
         sira: Sort::Fiyat,
         ters: false,
         odeme: String::new(),
+        sart: vec![],
     }
 }
 
@@ -688,22 +758,27 @@ pub fn query(item: &Item, rows: &[Row], o: &Options) -> Value {
                 if r.value.is_some() || r.min.is_some() || r.max.is_some() {
                     f["value"] = bounds(r);
                 }
-                stats.push(crate::search::with_twins(f, &r.twins));
+                stats.push((o.must(&r.id), crate::search::with_twins(f, &r.twins)));
             }
         }
     }
     let mut q = json!({ "status": { "option": o.durum }, "stats": [{ "type": "and", "filters": [] }] });
     if !stats.is_empty() {
-        q["stats"] = match o.en_az.filter(|n| *n < stats.len()) {
+        // Those that must be there stand apart, and count towards the number asked for.
+        let few = o.en_az.filter(|n| *n < stats.len());
+        let (must, may): (Vec<_>, Vec<_>) = stats.into_iter().partition(|s| few.is_none() || s.0);
+        let left = few.map_or(0, |n| n.max(1).saturating_sub(must.len()));
+        let (one, several): (Vec<_>, Vec<_>) = must.into_iter().map(|s| s.1).partition(|f| f.len() == 1);
+        let mut all = vec![];
+        if !one.is_empty() || !several.is_empty() {
+            all.push(json!({ "type": "and", "filters": one.concat() }));
+        }
+        all.extend(several.into_iter().map(|f| json!({ "type": "count", "value": { "min": 1 }, "filters": f })));
+        if left > 0 {
             // An item with one modifier under two ids would count twice; none is known.
-            Some(n) => json!([{ "type": "count", "value": { "min": n.max(1) }, "filters": stats.concat() }]),
-            None => {
-                let (one, several): (Vec<_>, Vec<_>) = stats.into_iter().partition(|f| f.len() == 1);
-                let mut all = vec![json!({ "type": "and", "filters": one.concat() })];
-                all.extend(several.into_iter().map(|f| json!({ "type": "count", "value": { "min": 1 }, "filters": f })));
-                json!(all)
-            }
-        };
+            all.push(json!({ "type": "count", "value": { "min": left }, "filters": may.into_iter().map(|s| s.1).collect::<Vec<_>>().concat() }));
+        }
+        q["stats"] = json!(all);
     }
     if !o.rarity.is_empty() {
         groups[0].1["rarity"] = json!({ "option": o.rarity });
@@ -1043,7 +1118,7 @@ impl Listing {
 
     /// A filter of the site that is not a modifier, measured the way `rows` does.
     fn field(&self, name: &str) -> Option<f64> {
-        let i = Item { name: String::new(), base: String::new(), rarity: Rarity::Rare, stack: 1, item_level: self.ilvl, gem_level: None, identified: true, corrupted: self.corrupted, mods: vec![], props: self.props.clone(), class: String::new(), icon: String::new() };
+        let i = Item { name: String::new(), base: String::new(), rarity: Rarity::Rare, stack: 1, item_level: self.ilvl, gem_level: None, identified: true, corrupted: self.corrupted, mods: vec![], props: self.props.clone(), class: String::new(), icon: String::new(), affixes: None };
         let q = quality(&i);
         let hurts = |pick: fn([f64; 3], f64) -> f64| i.dps().map(|d| pick(d, q)).filter(|v| *v > 0.0);
         let v = match name {
@@ -1087,6 +1162,7 @@ impl Check {
             bulk: None,
             options,
             past: vec![],
+            stash: None,
             market,
             estimate: None,
             listings: vec![],
@@ -1169,6 +1245,7 @@ impl Check {
             first,
             rows,
             past: serde_json::from_value(v["gecmis"].clone()).unwrap_or_default(),
+            stash: v["stash"].as_f64(),
             market: v["piyasa"].as_f64().map(|divine| Price { divine, samples: 99, rough: false }),
             estimate: v["tahmin"].as_f64().map(|divine| Price { divine, samples: 8, rough: false }),
             prices: listings.iter().filter_map(|l| l.divine).take(10).collect(),
@@ -1595,6 +1672,16 @@ impl Check {
             return self.market;
         }
         self.estimate.filter(|e| self.market.is_none() || e.samples >= 5).or(self.market).or(self.estimate)
+    }
+
+    /// Something to go by while there is no price, for want of an answer from the site: what the same
+    /// item was worth earlier. `None` once there is a price or nothing is known.
+    pub fn guess(&self) -> Option<Guess> {
+        if self.best().is_some() {
+            return None;
+        }
+        let old = self.past.iter().max_by_key(|p| p.0).map(|p| Guess { divine: p.1, at: Some(p.0) });
+        old.or(self.stash.map(|divine| Guess { divine, at: None })).filter(|g| g.divine.is_finite() && g.divine > 0.0)
     }
 
     /// Short text for the clipboard or chat.
@@ -2314,6 +2401,93 @@ Item Level: 80
         assert_eq!(on("Item Rarity: +12% (augmented)\nPack Size: +20% (augmented)\nMonster Rarity: +9% (augmented)\nWaystone Drop Chance: +95% (augmented)\n"), ["alan:map_filters/map_iir", "alan:map_filters/map_packsize", "alan:map_filters/map_bonus"]);
         // One that gives nothing is one of its tier.
         assert!(on("Revives Available: 3\n").is_empty());
+    }
+
+    #[test]
+    fn chosen_modifiers_can_be_a_must() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let mut r = rows(&i, &stats());
+        r.iter_mut().for_each(|r| r.on = !r.id.starts_with("alan:"));
+        let all = chosen(&r);
+        let ask = |o: &Options| query(&i, &r, o)["query"]["stats"].take();
+        let mut o = Options { en_az: Some(2), ..options(&i, &r) };
+        assert_eq!((ask(&o).as_array().unwrap().len(), &ask(&o)[0]["type"], &ask(&o)[0]["value"]["min"]), (1, &json!("count"), &json!(2)));
+        let ids: Vec<String> = r.iter().filter(|r| r.on).map(|r| r.id.clone()).collect();
+        o.toggle_must(&ids[0]);
+        let s = ask(&o);
+        assert_eq!((&s[0]["type"], &s[0]["filters"][0]["id"], &s[1]["value"]["min"], s[1]["filters"].as_array().unwrap().len()), (&json!("and"), &json!(ids[0]), &json!(1), all - 1));
+        // As many musts as are wanted: the rest does not matter.
+        o.toggle_must(&ids[1]);
+        assert_eq!(ask(&o).as_array().unwrap().len(), 1);
+        // All wanted: a must changes nothing.
+        assert_eq!(ask(&Options { en_az: None, ..o.clone() }), ask(&Options { en_az: None, sart: vec![], ..o.clone() }));
+        // Fewer than the musts cannot be asked for, and a line switched off is none.
+        o.en_az = Some(1);
+        tidy(&r, &mut o);
+        assert_eq!(o.en_az, Some(2));
+        r.iter_mut().filter(|r| r.id == ids[0]).for_each(|r| r.on = false);
+        tidy(&r, &mut o);
+        assert_eq!(o.sart, [ids[1].clone()]);
+        o.toggle_must(&ids[1]);
+        assert!(o.sart.is_empty());
+    }
+
+    #[test]
+    fn free_places_are_told_only_when_sure() {
+        let of = |rarity: &str, class: &str, base: &str, mods: &str, end: &str| {
+            open_affixes(&parse_clipboard(&format!("Item Class: {class}\nRarity: {rarity}\nX Y\n{base}\n--------\nItem Level: 80\n--------\n{mods}{end}")).unwrap())
+        };
+        let (p, s) = ("{ Prefix Modifier \"A\" (Tier: 1) }\n+130 to maximum Life\n", "{ Desecrated Suffix Modifier \"B\" (Tier: 2) }\n+40% to Fire Resistance\n+5 to Strength\n");
+        let two = format!("{p}{s}");
+        assert_eq!(of("Rare", "Rings", "Gold Ring", &two, ""), Some((2, 2)));
+        assert_eq!(of("Rare", "Rings", "Gold Ring", &format!("{p}{p}{p}{s}"), ""), Some((0, 2)));
+        assert_eq!(of("Rare", "Jewels", "Ruby", &two, ""), Some((1, 1)));
+        // More than there can be, a corrupted one, one that says so itself, the plain text, a unique.
+        assert_eq!(of("Rare", "Jewels", "Ruby", &p.repeat(3), ""), None);
+        assert_eq!(of("Rare", "Rings", "Gold Ring", &two, "--------\nCorrupted\n"), None);
+        assert_eq!(of("Rare", "Rings", "Gold Ring", &format!("{{ Implicit Modifier }}\n+1 Suffix Modifier allowed\n{two}"), ""), None);
+        assert_eq!(of("Rare", "Rings", "Gold Ring", "+130 to maximum Life\n", ""), None);
+        assert_eq!(of("Unique", "Rings", "Gold Ring", &two, ""), None);
+    }
+
+    #[test]
+    fn a_unique_as_a_base_is_neither_named_nor_unique() {
+        let u = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 80\n").unwrap();
+        let (r, o) = apply(&u, &rows(&u, &stats()), Preset::Taban, 10.0);
+        let q = &query(&u, &r, &o)["query"];
+        assert_eq!((&q["name"], &q["type"], &q["filters"]["type_filters"]["filters"]["rarity"]["option"]), (&Value::Null, &json!("Gold Ring"), &json!("nonunique")));
+        assert_eq!(q["filters"]["type_filters"]["filters"]["ilvl"]["min"], 80.0);
+    }
+
+    #[test]
+    fn an_old_price_stands_in_for_none() {
+        let mut c = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [] }));
+        assert_eq!(c.guess(), None);
+        c.stash = Some(0.5);
+        assert_eq!(c.guess(), Some(Guess { divine: 0.5, at: None }));
+        c.past = vec![(5, 1.0), (9, 2.0), (7, 3.0)];
+        assert_eq!(c.guess(), Some(Guess { divine: 2.0, at: Some(9) }));
+        c.market = Some(Price { divine: 9.0, samples: 40, rough: true });
+        assert_eq!(c.guess(), None);
+    }
+
+    #[test]
+    fn only_what_is_surely_poor_looks_cheap() {
+        let of = |rarity: &str, mods: &[(&str, &str)], end: &str| {
+            let mods: String = mods.iter().map(|(tier, text)| if tier.is_empty() { format!("{text}\n") } else { format!("{{ Prefix Modifier \"A\" (Tier: {tier}) }}\n{text}\n") }).collect();
+            looks_cheap(&parse_clipboard(&format!("Item Class: Rings\nRarity: {rarity}\nX Y\nGold Ring\n--------\nItem Level: 80\n--------\n{mods}{end}")).unwrap())
+        };
+        let (life, fire) = ("+50 to maximum Life", "+20% to Fire Resistance");
+        // Points: 5 for a second tier, 3 for a third, 1 for a fourth.
+        assert!(of("Rare", &[("2", life), ("4", fire)], ""));
+        assert!(!of("Rare", &[("2", life), ("3", fire)], ""));
+        assert!(of("Magic", &[("5", life)], "") && of("Rare", &[("9", life)], ""));
+        // One best tier, even of something of no use, or what sells at any tier.
+        assert!(!of("Rare", &[("1", life)], "") && !of("Rare", &[("1", "+9 to Accuracy Rating")], ""));
+        assert!(!of("Rare", &[("5", "+1 to Level of all Minion Skills")], "") && !of("Magic", &[("5", "8% increased Rarity of Items found")], ""));
+        // Not known well enough, corrupted, or of another kind.
+        assert!(!of("Rare", &[("", life)], "") && !of("Rare", &[("5", life)], "--------\nCorrupted\n") && !of("Unique", &[("5", life)], ""));
+        assert!(!of("Rare", &[], "") && !of("Rare", &[("5", life)], "--------\nUnidentified\n"));
     }
 
     #[test]
