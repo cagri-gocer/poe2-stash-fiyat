@@ -156,6 +156,8 @@ struct Shown {
     canvas: Canvas,
     /// Height of the last picture in points.
     high: f32,
+    /// The most that has been since the panel came up.
+    tallest: f32,
     window: Option<Overlay>,
     events: Vec<Event>,
     /// What the last picture was made of.
@@ -215,6 +217,7 @@ impl Shown {
             raster: Raster::default(),
             canvas: Canvas::default(),
             high: 0.0,
+            tallest: 0.0,
             window: None,
             events: vec![],
             made: None,
@@ -242,6 +245,7 @@ impl Shown {
             self.events.push(Event::PointerGone);
         }
         (self.made, self.drag, self.inside, self.held) = (None, None, false, None);
+        self.tallest = 0.0;
         self.stop_typing();
         if std::mem::take(&mut self.typing) {
             window::focus_game();
@@ -303,6 +307,7 @@ impl Shown {
             }
         }
         self.high = size.y.min(TALLEST);
+        self.tallest = self.tallest.max(self.high);
         let wait = out.viewport_output.get(&ViewportId::ROOT).map_or(Duration::MAX, |v| v.repaint_delay);
         self.again = Instant::now().checked_add(wait);
         self.raster.update(&out.textures_delta);
@@ -327,7 +332,7 @@ impl Shown {
             self.window = Overlay::panel().ok();
         }
         let Some(hwnd) = self.window.as_ref().map(|w| w.id()) else { return };
-        let k = k * at.scale.clamp(0.6, 2.0);
+        let k = within(k * at.scale.clamp(0.6, 2.0), self.tallest, screen.h as f32);
 
         // A click into the game ends the typing.
         if self.typing && !self.window.as_ref().is_some_and(|w| w.has_keys()) {
@@ -683,9 +688,20 @@ fn target(s: &Shown, label: &str) -> anyhow::Result<Pos2> {
     anyhow::bail!("\"{label}\" yok. Olanlar:\n{}", list.join("\n"))
 }
 
+/// The size of a panel, smaller where its height would not fit on the screen.
+fn within(k: f32, high: f32, screen: f32) -> f32 {
+    if high > 0.0 { k.min(screen / high) } else { k }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_panel_ends_with_the_screen() {
+        // 200% on 1080 lines: a panel of 600 points would be 900 high, one of 800 no more than the screen.
+        assert_eq!((within(1.5, 0.0, 1080.0), within(1.5, 600.0, 1080.0), within(1.5, 800.0, 1080.0)), (1.5, 1.5, 1.35));
+    }
 
     #[test]
     fn panels_stay_inside_the_game() {
