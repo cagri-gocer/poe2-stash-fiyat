@@ -50,13 +50,6 @@ fn best(c: &Check) -> Option<Price> {
     c.best()
 }
 
-/// "tanesi 4,55 ex" or "1 ex'e 1,75 tane"
-pub fn apiece_line(divine: f64, exalted: f64) -> String {
-    let m = Measure::of(divine, exalted);
-    let v = m.say(divine, exalted);
-    if m == Measure::PerEx { tf!("1 ex'e {v} tane", "{v} for 1 ex") } else { tf!("tanesi {v}", "{v} each") }
-}
-
 /// What offers are measured in: as the price shown, or as the middle one of them.
 pub fn measure(c: &Check, exalted: f64) -> Measure {
     let mut all: Vec<f64> = c.listings.iter().filter_map(|l| l.divine).collect();
@@ -92,31 +85,59 @@ pub fn trust(c: &Check) -> (&'static str, Color32) {
     }
 }
 
-/// "Çoğu 30–61 ex · çabuk satış 24 ex"; for what is sold by the piece who asks it, and that it is for one.
-/// `quick`: with the price for a quick sale, where no button says it.
-pub fn range(c: &Check, exalted: f64, quick: bool) -> Option<String> {
+/// "Çoğu 30–61 ex"; for what is sold by the piece who asks it, and that it is for one.
+pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let s = c.span()?;
     let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
     let unit = if k == 1.0 { "div" } else { "ex" };
     let about = |v: f64| if v >= 10.0 { whole(v) } else { num(v) };
     let between = |a: String, b: String| if a == b { a } else { format!("{a}–{b}") };
     let (low, high) = (s.low * k, s.high * k);
-    let most = if !stackable(c) && c.item.stack <= 1 {
+    Some(if !stackable(c) && c.item.stack <= 1 {
         tf!("Çoğu {} {unit}", "Most {} {unit}", between(about(low), about(high)))
     } else if low >= 1.0 {
         tf!("Satıcıların çoğu {} {unit} istiyor (tanesi)", "Most sellers ask {} {unit} each", between(about(low), about(high)))
     } else {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
         tf!("Satıcıların çoğu 1 {unit}'e {} tane veriyor", "Most sellers give {} for 1 {unit}", between(count(1.0 / high), count(1.0 / low)))
-    };
-    Some(match c.quick().filter(|_| quick) {
-        Some((v, _)) => {
-            let (d, ex) = (v >= 1.0 || exalted <= 0.0, v * exalted);
-            let ask = if !d && ex >= 10.0 { format!("{} ex", whole(ex)) } else { single(c, v, exalted) };
-            tf!("{most} · çabuk satış {ask}", "{most} · quick sale {ask}")
-        }
-        None => most,
     })
+}
+
+/// "acele satış 24 ex": the price for who will not wait, where it differs from the one asked otherwise.
+pub fn rush(c: &Check, rates: Rates) -> Option<String> {
+    let price = match c.quick_note(rates) {
+        Some(n) => format!("{} {}", whole(n.amount as f64), coin(n.currency)),
+        // Worth less than any note can say, or sold in stacks.
+        None if c.note(rates, true).is_none() => single(c, c.quick()?.0, rates.exalted),
+        None => return None,
+    };
+    Some(tf!("acele satış {price}", "rush sale {price}"))
+}
+
+fn coin(currency: &str) -> &'static str {
+    if currency == "divine" { "div" } else { "ex" }
+}
+
+/// The big number with its unit: what to ask for an item, the rate of one piece for what comes in stacks.
+pub fn asking(c: &Check, rates: Rates) -> Option<(String, &'static str)> {
+    let best = c.best()?.divine;
+    if stackable(c) || c.item.stack > 1 {
+        return Some(total(best, 1, true, rates.exalted));
+    }
+    // The same number as in the note.
+    Some(c.note(rates, true).map_or_else(|| total(best, 1, false, rates.exalted), |n| (whole(n.amount as f64), coin(n.currency))))
+}
+
+/// What the big number leaves to say: the whole stack, and the sum in another coin.
+pub fn beside(c: &Check, rates: Rates, unit: &str) -> Vec<String> {
+    let Some(b) = c.best() else { return vec![] };
+    let stack = c.item.stack.max(1);
+    let all = sums(b.divine * stack as f64, rates.exalted, rates.chaos);
+    if stack > 1 {
+        let first = all.first().cloned().unwrap_or_else(|| t("1 ex'ten az", "less than 1 ex").into());
+        return vec![tf!("{} tanesi {first}", "{} for {first}", whole(stack as f64))];
+    }
+    all.into_iter().find(|s| !s.ends_with(&format!(" {unit}"))).into_iter().collect()
 }
 
 /// The button that copies the note for the stash, or why there is none. `fresh`: the price belongs to the search on show.
@@ -137,8 +158,9 @@ pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: Rates, fresh: bool, golden:
     let r = copy_btn(ui, &tf!("{sum} · notu kopyala", "{sum} · copy note"), &n.text, golden);
     tip(r, &[n.text.clone(), how.into()]);
     if let Some(q) = quick {
-        let r = copy_btn(ui, &tf!("{} {} · hızlı sat", "{} {} · sell fast", q.amount, q.currency), &q.text, false);
-        tip(r, &[q.text.clone(), how.into(), t("En ucuz inandırıcı ilanın fiyatı", "The price of the cheapest listing that looks real").into()]);
+        let r = copy_btn(ui, &tf!("{} {} · acele satış", "{} {} · rush sale", q.amount, q.currency), &q.text, false);
+        let less = c.best().zip(c.quick()).map_or(0.0, |(b, q)| (1.0 - q.0 / b.divine) * 100.0);
+        tip(r, &[q.text.clone(), how.into(), tf!("En ucuz inandırıcı ilanın fiyatı: tahminin {} altında", "The price of the cheapest listing that looks real: {} below the estimate", percent(less))]);
     }
 }
 
@@ -414,7 +436,7 @@ pub fn graded(ui: &mut egui::Ui, list: &[Mod]) {
         p.galley(pos2(r.left() + left, y - g.size().y / 2.0), g, ink);
         if let Some(q) = m.roll {
             let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
-            p.text(pos2(r.right(), y - 2.0), Align2::RIGHT_CENTER, tf!("%{}", "{}%", whole(q * 100.0)), body(11.5), c);
+            p.text(pos2(r.right(), y - 2.0), Align2::RIGHT_CENTER, percent(q * 100.0), body(11.5), c);
             let bar = Rect::from_min_max(pos2(r.right() - 34.0, y + 6.0), pos2(r.right(), y + 8.0));
             p.rect_filled(bar, 0.0, LINE);
             p.rect_filled(Rect::from_min_size(bar.min, vec2(34.0 * q as f32, 2.0)), 0.0, c);
@@ -792,18 +814,10 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
         let (tip, side) = (at(f, r + 5.0), (at(f, 1.0) - o).rot90() * 6.0);
         let foot = at(f, r * 0.62);
         p.add(Shape::convex_polygon(vec![tip, foot + side * 0.7, at(f, r * 0.57), foot - side * 0.7], INK, Stroke::NONE));
-        if c.item.stack > 1 {
-            // The arc is for one, the number below for all.
-            p.text(at(f, r * 0.57) + vec2(0.0, 4.0), Align2::CENTER_TOP, t("tanesi", "each"), body(12.0), INK2);
-        }
     }
     // The number sits where the hub of a real scale would be.
-    let stack = c.item.stack as f64;
-    let whole = est.map(|e| e * stack);
-    let (big, unit) = match whole {
-        Some(v) => total(v, c.item.stack, stackable(c), d.exalted),
-        None => (if c.busy { "…".into() } else { "–".into() }, ""),
-    };
+    let rates = Rates { exalted: d.exalted, chaos: d.chaos };
+    let (big, unit) = asking(c, rates).unwrap_or_else(|| (if c.busy { "…".into() } else { "–".into() }, ""));
     let size = if arc { (r * 0.33).clamp(34.0, 58.0) } else { 58.0 };
     let g = p.layout_no_wrap(big, display(size), MOLTEN);
     let u = p.layout_no_wrap(unit.into(), display(size * 0.42), AMBER);
@@ -811,18 +825,15 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     let y = o.y - 8.0;
     p.galley(pos2(x + g.size().x + 6.0, y - u.size().y - size * 0.10), u, AMBER);
     p.galley(pos2(x, y - g.size().y), g, MOLTEN);
-    if let Some(v) = whole {
-        // The big number says the first of them.
-        let mut other = sums(v, d.exalted, d.chaos).split_off(1.min(sums(v, d.exalted, d.chaos).len()));
-        if stack > 1.0 {
-            other.push(tf!("{} tanesi · {}", "for {} · {}", num(stack), apiece_line(v / stack, d.exalted)));
-        }
-        let other = other.join(" · ");
-        p.text(pos2(o.x, y - 2.0), Align2::CENTER_TOP, other, body(13.0), INK);
+    let mut other = beside(c, rates, unit);
+    if c.item.stack > 1 && c.best().is_some_and(|b| Measure::of(b.divine, d.exalted) != Measure::PerEx) {
+        other.insert(0, t("tanesi", "each").into());
     }
+    other.extend(rush(c, rates));
+    p.text(pos2(o.x, y - 2.0), Align2::CENTER_TOP, other.join(" · "), body(13.0), INK);
     if let Some(s) = span {
         let (word, colour) = trust(c);
-        let line = format!("{} · {word}", range(c, d.exalted, c.quick_note(Rates { exalted: d.exalted, chaos: d.chaos }).is_none()).unwrap_or_default());
+        let line = format!("{} · {word}", range(c, d.exalted).unwrap_or_default());
         let (r, resp) = ui.allocate_exact_size(vec2(w, 18.0), Sense::hover());
         ui.painter().text(r.center(), Align2::CENTER_CENTER, line, body(13.5), colour);
         let why = match s.trust {
@@ -834,6 +845,12 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     }
 }
 
+/// How much its market price changed within a week, in percent; none where it hardly did.
+pub fn week(m: Option<&crate::price::Market>, c: &Check) -> Option<f64> {
+    let known = c.item.label();
+    m?.entries.iter().find(|e| e.name == known)?.change.filter(|v| v.abs() >= 1.0)
+}
+
 /// How the price moved: on the market within a week, and in one's own earlier checks.
 fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     if let Some(m) = &u.market {
@@ -841,7 +858,7 @@ fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
         let same: Vec<_> = m.entries.iter().filter(|e| e.name == known || e.name.strip_suffix(" (corrupted)") == Some(known)).collect();
         if let Some(e) = same.iter().find(|e| e.name == known).filter(|e| e.spark.iter().flatten().count() > 1) {
             let days: Vec<f64> = e.spark.iter().flatten().copied().collect();
-            let by = e.change.map_or(String::new(), |c| format!("{}{}%", if c > 0.0 { "+" } else { "" }, whole(c)));
+            let by = e.change.map_or(String::new(), |c| change(c));
             graph(ui, t("Piyasada 7 gün", "7 days on the market"), &days, &by, if e.change.unwrap_or(0.0) < 0.0 { BAD } else { GOOD });
         }
         if same.len() > 1 {
@@ -1170,13 +1187,13 @@ mod tests {
         };
         let l = |v: f64| serde_json::json!({ "amount": 1, "currency": "exalted", "divine": v });
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.1), l(0.1), l(0.12), l(0.13)], "toplam": 4, "tahmin": 0.11 }));
-        assert!(range(&c, 300.0, true).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0, true));
+        assert!(range(&c, 300.0).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0));
         // Below one the pieces are counted, never the coin split.
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.001), l(0.001), l(0.0011), l(0.0012)], "toplam": 4, "tahmin": 0.001 }));
-        let line = range(&c, 300.0, true).unwrap();
+        let line = range(&c, 300.0).unwrap();
         assert!(line.starts_with("Satıcıların çoğu 1 ex'e ") && !line.contains("0,"), "{line}");
-        assert!(range(&bakis(serde_json::json!({})), 300.0, true).is_none());
-        assert_eq!((single(&c, 0.001, 300.0).as_str(), apiece_line(0.01, 300.0).as_str()), ("10 tanesi 3 ex", "tanesi 3 ex"));
+        assert!(range(&bakis(serde_json::json!({})), 300.0).is_none());
+        assert_eq!(single(&c, 0.001, 300.0), "10 tanesi 3 ex");
     }
 
     #[test]

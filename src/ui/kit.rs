@@ -430,7 +430,7 @@ pub fn mixed(ui: &mut Ui, parts: &[(&str, f32, Color32)]) -> Response {
 
 /// One modifier line: tier, text and how good the roll is.
 pub fn mod_line(ui: &mut Ui, m: &Mod) {
-    let roll = m.roll.map_or(String::new(), |r| tf!("  %{}", "  {}%", whole(r * 100.0)));
+    let roll = m.roll.map_or(String::new(), |r| format!("  {}", percent(r * 100.0)));
     let tier = m.tier.as_ref().map_or(String::new(), |t| format!("{t}  "));
     let grade = m.tier.as_deref().and_then(|t| t.get(1..)).and_then(|t| t.parse().ok()).unwrap_or(9);
     mixed(ui, &[(&tier, SMALL, [MOLTEN, GOOD, GOOD, INK2][(grade as usize).clamp(1, 4) - 1]), (&m.text, 13.5, MODS), (&roll, SMALL, INK2)]);
@@ -466,7 +466,9 @@ pub fn name(ui: &Ui, r: &Response, label: &str) {
 
 fn press(ui: &mut Ui, label: &str, size: f32, pad: Vec2, radius: f32, look: impl Fn(bool) -> Look) -> Response {
     let g = ui.painter().layout_no_wrap(label.into(), body(size), Color32::PLACEHOLDER);
-    let (r, resp) = ui.allocate_exact_size(g.size() + pad * 2.0, Sense::click());
+    let g = said(ui, label, g, size);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.1, g.0.size().y) + pad * 2.0, Sense::click());
+    let g = g.0;
     name(ui, &resp, label);
     if ui.is_rect_visible(r) {
         let l = look(resp.hovered());
@@ -517,9 +519,10 @@ pub fn mark(ui: &mut Ui, label: &str, on: bool, good: bool) -> Response {
 /// Underlined small text.
 pub fn link(ui: &mut Ui, label: &str) -> Response {
     let g = ui.painter().layout_no_wrap(label.into(), body(SMALL), Color32::PLACEHOLDER);
-    let (r, resp) = ui.allocate_exact_size(g.size() + vec2(0.0, 6.0), Sense::click());
+    let (g, wide) = said(ui, label, g, SMALL);
+    let (r, resp) = ui.allocate_exact_size(vec2(wide, g.size().y + 6.0), Sense::click());
     name(ui, &resp, label);
-    let c = if resp.hovered() { MOLTEN } else { INK2 };
+    let c = if g.text() != label { GOOD } else if resp.hovered() { MOLTEN } else { INK2 };
     let at = r.left_top() + vec2(0.0, 3.0);
     ui.painter().hline(r.x_range(), at.y + g.size().y, Stroke::new(1.0_f32, if resp.hovered() { MOLTEN } else { AXIS }));
     ui.painter().galley(at, g, c);
@@ -652,15 +655,44 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
 pub fn copy_btn(ui: &mut Ui, label: &str, text: &str, golden: bool) -> Response {
     let id = ui.make_persistent_id(("kopya", label, text));
     let now = ui.input(|i| i.time);
-    let done = ui.data(|d| d.get_temp::<f64>(id)).is_some_and(|t| now - t < 1.2);
-    let label = if done { t("Kopyalandı", "Copied") } else { label };
+    let left = ui.data(|d| d.get_temp::<f64>(id)).map_or(0.0, |t| t + COPIED - now);
+    ui.data_mut(|d| d.insert_temp(Id::new("kopyalandı"), left > 0.0));
     let r = if golden { main_btn(ui, label) } else { link(ui, label) };
+    ui.data_mut(|d| d.insert_temp(Id::new("kopyalandı"), false));
+    if left > 0.0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left + 0.05));
+    }
     if r.clicked() {
         ui.ctx().copy_text(text.into());
         ui.data_mut(|d| d.insert_temp(id, now));
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(1300));
+        ui.ctx().request_repaint();
     }
     r
+}
+
+/// How long a button says that it copied, in seconds.
+const COPIED: f64 = 2.5;
+
+/// What a button says now and how wide it is: as wide as before while it says that it copied,
+/// so that nothing beside it moves.
+fn said(ui: &Ui, label: &str, own: std::sync::Arc<Galley>, size: f32) -> (std::sync::Arc<Galley>, f32) {
+    let wide = own.size().x;
+    if label.is_empty() || !ui.data(|d| d.get_temp::<bool>(Id::new("kopyalandı")).unwrap_or(false)) {
+        return (own, wide);
+    }
+    let g = ui.painter().layout_no_wrap(t("Kopyalandı", "Copied").into(), body(size), Color32::PLACEHOLDER);
+    let wide = wide.max(g.size().x);
+    (g, wide)
+}
+
+/// A share as the language writes it: "%50", "50%".
+pub fn percent(v: f64) -> String {
+    tf!("%{}", "{}%", whole(v))
+}
+
+/// A change as the language writes it: "+%5", "−5%".
+pub fn change(v: f64) -> String {
+    format!("{}{}", if v.round() > 0.0 { "+" } else if v.round() < 0.0 { "−" } else { "" }, percent(v.abs()))
 }
 
 /// A small box that follows the hovered thing; the first line stands out.

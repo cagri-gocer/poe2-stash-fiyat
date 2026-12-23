@@ -277,7 +277,8 @@ impl hud::Panel for Lookup {
             self.open = None;
         }
         let fresh = c.answers(&x.rows, &x.options);
-        head(ui, &c, x, rates, fresh, small);
+        let week = page::week(w.app.lock().market().as_deref(), &c);
+        head(ui, &c, x, rates, fresh, week);
         if small {
             state(ui, &c, doing, None);
             return;
@@ -427,7 +428,7 @@ fn part(ui: &mut Ui, at: Pos2, room: f32, p: Part) -> (Response, f32) {
 }
 
 /// Name, base and kind, each a filter of its own, and the price with how far to trust it.
-fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, small: bool) {
+fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, week: Option<f64>) {
     // The line with the item level says it already.
     let leveled = x.rows.iter().any(|r| r.id.ends_with("/ilvl"));
     let o = &mut x.options;
@@ -438,24 +439,21 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, small: boo
     let at = band(ui, i.rarity, if kind.is_some() && named { 80.0 } else { 66.0 });
     let left = at.left() + 12.0;
     // Every line of the price leaves its own room.
-    let [first, second, third] = worth(ui, c, at, r, fresh, small || !fresh || c.quick_note(r).is_none()).map(|x| x - left - 12.0);
+    let [first, second, third] = worth(ui, c, at, r, fresh).map(|x| x - left - 12.0);
     let mut y = at.top() + 7.0;
     let ink = rarity(i.rarity);
     let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
     let Some(kind) = kind else {
         // Nothing but the thing itself can be meant.
         title(ui, pos2(left, at.top() + 5.0), first, i.label(), ink);
-        // What one piece costs, here and on the market.
-        let own = match c.best() {
-            Some(b) if i.stack > 1 => page::apiece_line(b.divine, r.exalted),
-            _ if named => i.base.clone(),
-            _ => String::new(),
-        };
         let market = c.market.filter(|_| !c.prices.is_empty() && !c.by_market()).map_or(String::new(), |m| format!("poe.ninja: {}", page::single(c, m.divine, r.exalted)));
-        cut(ui, pos2(left, at.top() + 30.0), second, if own.is_empty() { &market } else { &own }, 12.5, INK);
+        let own = if named { &i.base } else { &market };
+        cut(ui, pos2(left, at.top() + 30.0), second, own, 13.0, INK);
         // Not the first letters alone, where the small panel has no room.
-        if !own.is_empty() && third > 90.0 {
-            cut(ui, pos2(left, at.top() + 46.0), third, &market, 12.5, INK2);
+        if let Some(v) = week.filter(|_| third > 90.0) {
+            cut(ui, pos2(left, at.top() + 47.0), third, &tf!("7 günde {}", "{} in 7 days", change(v)), 13.0, if v < 0.0 { BAD } else { GOOD });
+        } else if named && third > 90.0 {
+            cut(ui, pos2(left, at.top() + 47.0), third, &market, 13.0, INK2);
         }
         warnings(ui, c);
         return;
@@ -557,41 +555,47 @@ fn kind_name(category: &str) -> String {
     .into()
 }
 
-/// The price at the right of the band, how far to trust it and what most ask; returns where each line begins.
-fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool, quick: bool) -> [f32; 3] {
+/// The price to ask at the right of the band, the one for who will not wait under it, then what most ask and
+/// how far to trust it; returns where each line begins.
+fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let p = ui.painter();
-    let stack = c.item.stack.max(1);
-    let best = c.best();
-    let sum = best.map(|b| b.divine * stack as f64);
-    let dim = |c: Color32| if fresh { c } else { fade(c, 0.45) };
-    let big = match (best, sum) {
-        (Some(b), Some(v)) => {
-            let (n, unit) = total(v, stack, page::stackable(c), r.exalted);
-            format!("{}{n} {unit}", if b.approx() { "~" } else { "" })
-        }
-        _ if c.busy => "…".into(),
-        _ => "–".into(),
-    };
+    let dim = |c: Color32| if fresh { c } else { fade(c, 0.6) };
     let edge = at.right() - 14.0;
     let top = at.top() + if at.height() > 70.0 { 5.0 } else { 1.0 };
+    let asked = page::asking(c, r);
+    let big = match &asked {
+        Some((n, unit)) => format!("{}{n} {unit}", if c.best().is_some_and(|b| b.approx()) { "~" } else { "" }),
+        None if c.busy => "…".into(),
+        None => "–".into(),
+    };
     let big = p.layout_no_wrap(big, display(26.0), dim(MOLTEN));
     let mut one = edge - big.size().x;
     p.galley(pos2(one, top), big, dim(MOLTEN));
-    if stack > 1 && sum.is_some() {
-        // The number is for all of them.
-        one = p.text(pos2(one - 8.0, top + 12.0), Align2::RIGHT_TOP, tf!("{} tanesi", "{} for", whole(stack as f64)), body(13.5), dim(INK2)).left();
+    if c.item.stack > 1 && c.best().is_some_and(|b| Measure::of(b.divine, r.exalted) != Measure::PerEx) {
+        // The number is for one of them.
+        one = p.text(pos2(one - 8.0, top + 12.0), Align2::RIGHT_TOP, t("tanesi", "each"), body(13.5), dim(INK2)).left();
     }
-    let (word, ink) = match (fresh, best) {
+    let (word, ink) = match (fresh, &asked) {
         (true, _) => page::trust(c),
         (_, Some(_)) => (t("önceki arama", "previous search"), AMBER),
         _ => ("", INK2),
     };
-    let word = p.text(pos2(edge, top + 30.0), Align2::RIGHT_TOP, word, body(12.5), ink);
-    // The same sum in the next smaller coin.
-    let other = sum.and_then(|v| sums(v, r.exalted, r.chaos).into_iter().nth(1)).unwrap_or_default();
-    let two = p.text(pos2(word.left() - 10.0, top + 30.0), Align2::RIGHT_TOP, other, body(12.5), dim(INK2)).left();
-    let three = page::range(c, r.exalted, quick).map_or(edge, |s| p.text(pos2(edge, top + 47.0), Align2::RIGHT_TOP, s, body(12.5), dim(INK)).left());
-    [one, two, three]
+    // From right to left, the most telling part at the edge.
+    let line = |y: f32, parts: &[(&str, f32, Color32)]| {
+        let mut x = edge;
+        for (s, size, ink) in parts.iter().filter(|p| !p.0.is_empty()) {
+            x = p.text(pos2(x, top + y), Align2::RIGHT_TOP, s, body(*size), *ink).left() - 10.0;
+        }
+        x + 10.0
+    };
+    let rush = page::rush(c, r).unwrap_or_default();
+    let other = page::beside(c, r, asked.as_ref().map_or("", |a| a.1)).join(" · ");
+    let most = page::range(c, r.exalted).unwrap_or_default();
+    // Without a second price the word on trust moves up, and leaves the last line to what most ask.
+    let up = if rush.is_empty() { (word, 13.0, ink) } else { ("", 13.0, ink) };
+    let down = if rush.is_empty() { ("", 13.0, ink) } else { (word, 13.0, ink) };
+    let shade = if c.item.stack > 1 { INK } else { INK2 };
+    [one, line(30.0, &[(&rush, 13.5, dim(INK)), up, (&other, 13.0, dim(shade))]), line(47.0, &[down, (&most, 13.0, dim(INK))])]
 }
 
 fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
@@ -1105,7 +1109,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         // How good the roll is within its tier.
         let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
         // The range of a tier says more than the share, and the bar shows the share anyway.
-        let says = r.range.filter(|_| r.tier.is_some()).map_or(format!("{}%", whole(q * 100.0)), span);
+        let says = r.range.filter(|_| r.tier.is_some()).map_or(percent(q * 100.0), span);
         let says = p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, says, body(11.5), c);
         let bar = Rect::from_min_max(pos2(right - 32.0, y + 6.0), pos2(right, y + 8.0));
         p.rect_filled(bar, 1.0, AXIS);
