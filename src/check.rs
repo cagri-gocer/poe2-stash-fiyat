@@ -330,7 +330,7 @@ pub enum Skip {
     /// Sells only multiples of this, which come dearer for the number wanted.
     Lots(u32),
     /// Has only this many, fewer than wanted, and the rest would take more sellers or cost more.
-    Short(u32),
+    Short(u32, u32),
 }
 
 /// Ready-made ways to look for similar items.
@@ -1697,7 +1697,7 @@ impl Check {
                 _ if away(l) => Skip::Away,
                 _ if l.stock.is_some_and(|s| s < lot(n)) => Skip::Stock,
                 _ if lot(n) > want => Skip::Least(lot(n)),
-                _ if l.stock.is_some_and(|s| s / lot(n) * lot(n) < want) => Skip::Short(l.stock.unwrap_or(0)),
+                _ if l.stock.is_some_and(|s| s / lot(n) * lot(n) < want) => Skip::Short(l.stock.unwrap_or(0) / lot(n) * lot(n), lot(n)),
                 _ => Skip::Lots(lot(n)),
             };
             (n, why)
@@ -2515,7 +2515,9 @@ Item Level: 80
         // The left out one has too few; that they only sell by the hundred is not why.
         let lots = of(&[(100.0, 100, 237), (1.02, 1, 900)]);
         let p = lots.plan(300).unwrap();
-        assert_eq!(p.skipped.map(|x| (lots.listings[x.0].seller.clone(), x.1)), Some(("s0".into(), Skip::Short(237))));
+        assert_eq!(p.skipped.map(|x| (lots.listings[x.0].seller.clone(), x.1)), Some(("s0".into(), Skip::Short(200, 100))));
+        // As many as asked for, but not all of them can be bought.
+        assert_eq!(lots.plan(237).unwrap().skipped.map(|x| x.1), Some(Skip::Short(200, 100)));
         // Whole lots that do not fit.
         let lots = of(&[(100.0, 100, 900), (1.02, 1, 900)]);
         assert_eq!(lots.plan(150).unwrap().skipped.map(|x| x.1), Some(Skip::Lots(100)));

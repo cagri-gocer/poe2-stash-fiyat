@@ -1140,7 +1140,8 @@ fn caution(p: &Plan, want: u32, c: &Check, r: Rates) -> Option<(String, Color32)
     let why = match why {
         Skip::Away => t("çevrimdışı", "is offline").into(),
         Skip::Stock => t("stoğu bir alıma yetmiyor", "has too few for one trade").into(),
-        Skip::Short(n) => tf!("yalnız {} tane var", "has only {}", whole(n as f64)),
+        Skip::Short(n, 1) => tf!("yalnız {} tane var", "has only {}", whole(n as f64)),
+        Skip::Short(n, lot) => tf!("{}'lik gruplarla en çok {} tane satabiliyor", "in lots of {} can sell only {}", whole(lot as f64), whole(n as f64)),
         Skip::Least(n) => tf!("en az {} satıyor", "sells at least {}", whole(n as f64)),
         Skip::Lots(n) => tf!("yalnız {}'in katlarını satıyor", "sells only in lots of {}", whole(n as f64)),
     };
