@@ -182,6 +182,50 @@ pub struct Buy {
     pub from: Vec<(usize, u32)>,
 }
 
+/// From this many times the going price on, a seller is dear.
+const DEAR: f64 = 1.5;
+
+/// A way to buy, and what to know about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub buy: Buy,
+    /// What each seller gets, in the order of [`Buy::from`].
+    pub pay: Vec<Pay>,
+    /// All pieces the listings at hand hold, whatever they cost.
+    pub there: u32,
+    /// Those of them at about the going price.
+    pub fair: u32,
+    /// Pieces of this plan that cost far more than the going price, and what they cost together.
+    pub dear: u32,
+    pub dear_divine: f64,
+    /// The cheapest listing, by its place, when the plan does without it.
+    pub skipped: Option<(usize, Skip)>,
+}
+
+/// What one seller is paid for all pieces, in the currency they ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pay {
+    pub listing: usize,
+    pub pieces: u32,
+    pub amount: f64,
+    pub currency: String,
+    /// The message to the seller, for just these pieces.
+    pub whisper: String,
+}
+
+/// Why nothing is bought from a listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// The seller is not online, and only those who are were asked for.
+    Away,
+    /// Fewer in stock than one trade takes.
+    Stock,
+    /// Sells at least this many, which is more than wanted.
+    Least(u32),
+    /// Sells only multiples of this, which come dearer for the number wanted.
+    Lots(u32),
+}
+
 /// Ready-made ways to look for similar items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -261,6 +305,8 @@ pub struct Listing {
     pub props: Vec<(String, String)>,
     pub mods: Vec<(String, Option<String>)>,
     pub whisper: String,
+    /// The same for stackables, with places for the numbers.
+    ask: String,
     /// The estimate rests on it, see [`Check::counted`].
     counted: bool,
 }
@@ -322,6 +368,18 @@ const JUNK: [&str; 16] = [
     "stun recovery", "armour break", "bleeding on you", "poison on you", "freeze duration on you",
 ];
 
+/// How likely a rare is to be worth something, from its modifiers alone: good tiers of those that
+/// matter count, and the best far more than middling ones. Only says which to price first.
+pub fn promise(item: &Item) -> u32 {
+    let points = |m: &crate::item::Mod| {
+        let low = m.text.to_lowercase();
+        let tier = m.tier.as_deref().and_then(|t| t.get(1..)?.parse::<usize>().ok())?;
+        let good = !JUNK.iter().any(|j| low.contains(j));
+        [9, 5, 3, 1].get(tier.checked_sub(1)?).copied().filter(|_| good)
+    };
+    item.mods.iter().filter_map(points).sum()
+}
+
 /// Whether the modifier only feeds a number the item already shows (damage, armour).
 fn feeds_property(text: &str, weapon: bool, armour: bool) -> bool {
     let t = text.to_lowercase();
@@ -357,7 +415,31 @@ fn least(r: &Row, percent: f64) -> Option<f64> {
     // Counts and small whole numbers (+3 to skill level) either match or they do not.
     let counted = ["rune_sockets", "gem_level", "ilvl", "quality"].iter().any(|k| r.id.ends_with(k));
     let level = !r.id.starts_with("pseudo.") && !r.id.starts_with("alan:") && is_level(v, &r.text);
-    Some(if counted || level { v } else { round(v - v.abs() * percent / 100.0) })
+    if counted || level {
+        return Some(v);
+    }
+    let low = v - v.abs() * percent / 100.0;
+    // Modifiers that only roll whole numbers are not asked for in parts of one.
+    let whole = !r.id.starts_with("alan:") && v.fract() == 0.0 && r.range.is_none_or(|(a, b)| a.fract() == 0.0 && b.fract() == 0.0);
+    let low = if whole && v.abs() < 20.0 { low.ceil() } else { round(low) };
+    // Not below the worst roll of its tier: that would let the next tier in.
+    let floor = r.range.filter(|(a, _)| r.tier.is_some() && *a <= v).map(|x| x.0);
+    Some(floor.map_or(low, |f| low.max(f)))
+}
+
+/// Asks for a modifier at this tier or better, on its own: the sum it is part of is no longer asked for.
+pub fn pick_tier(rows: &mut [Row], n: usize, step: &Step) {
+    let Some(r) = rows.get_mut(n) else { return };
+    (r.min, r.on) = (Some(step.range.0), true);
+    if r.max.is_some_and(|m| m < step.range.0) {
+        r.max = None;
+    }
+    let (res, life) = sums(std::iter::once(r.text.as_str()));
+    for r in rows.iter_mut().filter(|r| r.kind == "toplam") {
+        if res.is_some() && r.id.ends_with("_resistance") || life.is_some() && r.id.ends_with("_life") {
+            r.on = false;
+        }
+    }
 }
 
 /// Sets the rows for one of the ready-made searches; `first` are the rows as they were chosen for the item.
@@ -421,6 +503,8 @@ fn field(group: &str, name: &str, text: &str, value: f64, on: bool) -> Row {
 pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
     let k = kind_of(item);
     let modded = item.priced_by_mods();
+    // What a map gives is what it is bought for; its modifiers are the price of that.
+    let map = item.base.contains("Waystone");
     let mut out = Vec::new();
     let quality = quality(item);
 
@@ -472,7 +556,7 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
         ("Waystone Drop Chance", "map_bonus", "Waystone Drop Chance"),
     ] {
         if let Some(v) = item.number(name) {
-            out.push(field("map_filters", key, text, v, false));
+            out.push(field("map_filters", key, text, v, map && modded && v > 0.0 && key != "map_rare_monsters"));
         }
     }
     if let Some(l) = item.gem_level.filter(|_| item.rarity == Rarity::Gem) {
@@ -517,29 +601,31 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             || (has_life && data::template(&low).0 == "# to maximum life");
         let weak_tier = m.tier.as_deref().and_then(|t| t[1..].parse::<u32>().ok()).is_some_and(|t| t > 5);
         let on = modded
+            && !map
             && !matches!(m.kind.as_str(), "rune" | "implicit" | "enchant" | "augmented")
             && !(summed && item.rarity == Rarity::Rare)
             && !feeds_property(&m.text, k.weapon && item.dps().is_some(), k.armour)
             && !JUNK.iter().any(|j| low.contains(j))
             && !weak_tier;
         let twins = stats.twins(&f.id);
-        let whole = f.value.is_some_and(|v| is_level(v, &m.text));
-        out.push(Row {
+        let mut r = Row {
             id: f.id,
             text: m.text.clone(),
             kind: m.kind.clone(),
             tier: m.tier.clone(),
             roll: m.roll,
             value: f.value,
-            min: f.value.map(|v| if whole { v } else { round(v - v.abs() * 0.1) }),
+            min: None,
             max: None,
             on,
             // "reduced" is searched as less than nothing of "increased".
             range: m.range.map(|(a, b)| if f.value.is_some_and(|v| (a > 0.0 && v < 0.0) || (b < 0.0 && v > 0.0)) { (-b, -a) } else { (a, b) }),
             twins,
-        });
+        };
+        r.min = least(&r, 10.0);
+        out.push(r);
     }
-    if modded && !out.iter().any(|r| r.on) {
+    if modded && !map && !out.iter().any(|r| r.on) {
         // Nothing stood out: the item's own modifiers are all there is to go by.
         for r in out.iter_mut().filter(|r| r.kind == "explicit" || r.kind == "ozellik" && !["ilvl", "quality", "rune_sockets"].iter().any(|k| r.id.ends_with(k))) {
             r.on = true;
@@ -751,6 +837,7 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
         props: it.props,
         mods: it.mods.into_iter().map(|m| (m.text, m.tier)).collect(),
         whisper: x["whisper"].as_str().unwrap_or("").into(),
+        ask: String::new(),
         counted: false,
     })
 }
@@ -790,6 +877,24 @@ fn bulk_query(want: &str, o: &Options) -> Value {
     json!({ "engine": "new", "query": { "status": { "option": status }, "have": have, "want": [want] }, "sort": { "have": "asc" } })
 }
 
+/// Where the numbers go in the whisper for a stackable.
+const GET: &str = "{get}";
+const PAID: &str = "{pay}";
+
+fn fill(ask: &str, get: f64, pay: f64) -> String {
+    ask.replace(GET, &get.to_string()).replace(PAID, &((pay * 100.0).round() / 100.0).to_string())
+}
+
+impl Listing {
+    /// The whisper for so many pieces, with what they cost; for anything but stackables it is always the same.
+    pub fn whisper_for(&self, pieces: u32) -> String {
+        if self.ask.is_empty() {
+            return self.whisper.clone();
+        }
+        fill(&self.ask, pieces as f64, self.amount * pieces as f64 / self.lot.max(1) as f64)
+    }
+}
+
 /// The offers of one listing of the exchange.
 fn offers(l: &Value, market: &Market) -> Vec<Listing> {
     let x = &l["listing"];
@@ -800,8 +905,8 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             return None;
         }
         // "{0}" and "{1}" stand for what is bought and paid, each with a "{0}" for its number.
-        let part = |v: &Value, n: f64| v["whisper"].as_str().unwrap_or("").replace("{0}", &n.to_string());
-        let whisper = x["whisper"].as_str().unwrap_or("").replace("{0}", &part(get, lot)).replace("{1}", &part(pay, amount));
+        let part = |v: &Value, to: &str| v["whisper"].as_str().unwrap_or("").replace("{0}", to);
+        let ask = x["whisper"].as_str().unwrap_or("").replace("{0}", &part(get, GET)).replace("{1}", &part(pay, PAID));
         Some(Listing {
             amount,
             currency: currency.into(),
@@ -817,7 +922,8 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             corrupted: false,
             props: vec![],
             mods: vec![],
-            whisper,
+            whisper: fill(&ask, lot, amount),
+            ask,
             counted: false,
         })
     };
@@ -1046,6 +1152,7 @@ impl Check {
             props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
             mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
             whisper: text(&l["whisper"]),
+            ask: text(&l["ask"]),
             counted: false,
         };
         let listings: Vec<Listing> = v["ilanlar"].as_array().into_iter().flatten().map(listing).collect();
@@ -1298,56 +1405,100 @@ impl Check {
     /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
     /// Not for every frame: ask again only when the number or the listings change.
     pub fn buy(&self, want: u32) -> Option<Buy> {
-        /// More than anyone buys at once; the work grows with it.
-        const MOST: u32 = 10_000;
+        self.plan(want).map(|p| p.buy)
+    }
+
+    /// Like [`Check::buy`], with what has to be known before buying so.
+    pub fn plan(&self, want: u32) -> Option<Plan> {
+        /// So many pieces are divided among the sellers in the very best way, which takes work for each;
+        /// of a larger number the rest is taken from the cheapest first.
+        const EXACT: u32 = 10_000;
         self.bulk.as_ref()?;
+        // Those away can still be listed; someone who asked for sellers online cannot buy from them.
+        let away = |l: &Listing| self.options.durum != "any" && !l.online;
+        let price = |n: usize| self.listings[n].divine.filter(|p| p.is_finite() && *p > 0.0);
+        // Trades each seller can still make.
+        let mut trades: Vec<u32> = self.listings.iter().map(|l| if away(l) { 0 } else { l.stock.unwrap_or(l.lot.max(1)) / l.lot.max(1) }).collect();
+        (0..trades.len()).filter(|n| price(*n).is_none()).for_each(|n| trades[n] = 0);
+        let lot = |n: usize| self.listings[n].lot.max(1);
+        let all = |of: &dyn Fn(usize) -> bool| (0..trades.len()).filter(|n| of(*n)).fold(0u32, |a, n| a.saturating_add(trades[n].saturating_mul(lot(n))));
+        let limit = self.best().map(|b| b.divine * DEAR).filter(|_| self.market.is_some() || self.estimate.is_some()).unwrap_or(f64::INFINITY);
+        let near = |n: usize| price(n).is_some_and(|p| p <= limit);
+        let (there, fair) = (all(&|_| true), all(&near));
+        let mut left = want.min(there);
+        if left == 0 {
+            return None;
+        }
+
+        let mut taken = vec![0u32; trades.len()];
+        let mut cheapest: Vec<usize> = (0..trades.len()).filter(|n| trades[*n] > 0).collect();
+        cheapest.sort_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
+        for n in &cheapest {
+            let whole = trades[*n].min(left.saturating_sub(EXACT) / lot(*n));
+            (trades[*n], left) = (trades[*n] - whole, left - whole * lot(*n));
+            taken[*n] = whole * lot(*n);
+        }
+
         // Whole trades in packs of one, two, four… so that any number of them can be made up.
         let mut packs: Vec<(usize, u32, f64)> = vec![];
-        let mut there = 0u32;
-        for (n, l) in self.listings.iter().enumerate() {
-            let (Some(price), lot) = (l.divine.filter(|p| p.is_finite() && *p > 0.0), l.lot.max(1)) else { continue };
-            let mut left = (l.stock.unwrap_or(lot) / lot).min(want.min(MOST).div_ceil(lot));
+        for n in &cheapest {
+            let mut rest = trades[*n].min(left.div_ceil(lot(*n)));
             let mut size = 1;
-            while left > 0 {
-                let pieces = lot.saturating_mul(size.min(left));
-                packs.push((n, pieces, price * pieces as f64));
-                there = there.saturating_add(pieces);
-                left -= size.min(left);
+            while rest > 0 {
+                let pieces = lot(*n).saturating_mul(size.min(rest));
+                packs.push((*n, pieces, price(*n).unwrap_or(0.0) * pieces as f64));
+                rest -= size.min(rest);
                 size *= 2;
             }
         }
-        let want = want.min(MOST).min(there) as usize;
-        if want == 0 {
-            return None;
-        }
         // The least that at least so many pieces cost, and whether the pack at hand is part of it.
-        let mut cost = vec![f64::INFINITY; want + 1];
+        let wide = left as usize + 1;
+        let mut cost = vec![f64::INFINITY; wide];
         cost[0] = 0.0;
-        let mut taken = vec![false; packs.len() * (want + 1)];
+        let mut part = vec![false; packs.len() * wide];
         for (n, (_, pieces, price)) in packs.iter().enumerate() {
-            for w in (1..=want).rev() {
+            for w in (1..wide).rev() {
                 let with = cost[w.saturating_sub(*pieces as usize)] + price;
                 if with < cost[w] - 1e-12 {
                     cost[w] = with;
-                    taken[n * (want + 1) + w] = true;
+                    part[n * wide + w] = true;
                 }
             }
         }
-        let mut out = Buy { pieces: 0, divine: cost[want], from: vec![] };
-        let mut w = want;
+        let mut w = left as usize;
         for (n, (listing, pieces, _)) in packs.iter().enumerate().rev() {
-            if w > 0 && taken[n * (want + 1) + w] {
+            if w > 0 && part[n * wide + w] {
                 w = w.saturating_sub(*pieces as usize);
-                out.pieces += pieces;
-                match out.from.iter_mut().find(|f| f.0 == *listing) {
-                    Some(f) => f.1 += pieces,
-                    None => out.from.push((*listing, *pieces)),
-                }
+                taken[*listing] += pieces;
             }
         }
-        let each = |n: usize| self.listings[n].divine.unwrap_or(0.0);
-        out.from.sort_by(|a, b| each(a.0).total_cmp(&each(b.0)));
-        Some(out)
+
+        let from: Vec<(usize, u32)> = cheapest.iter().filter(|n| taken[**n] > 0).map(|n| (*n, taken[*n])).collect();
+        let sum = |of: &dyn Fn(usize) -> bool| from.iter().filter(|f| of(f.0)).map(|(n, p)| price(*n).unwrap_or(0.0) * *p as f64).sum::<f64>();
+        let pay = from.iter().map(|(n, p)| Pay { listing: *n, pieces: *p, amount: self.listings[*n].amount * (*p / lot(*n)) as f64, currency: self.listings[*n].currency.clone(), whisper: self.listings[*n].whisper_for(*p) });
+        // The cheapest of all is what the player sees first and would wonder about.
+        let first = (0..self.listings.len()).filter(|n| price(*n).is_some()).min_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
+        let dearest = from.last().and_then(|f| price(f.0)).unwrap_or(0.0);
+        let skipped = first.filter(|n| taken[*n] == 0 && price(*n).is_some_and(|p| p < dearest)).map(|n| {
+            let l = &self.listings[n];
+            let why = match () {
+                _ if away(l) => Skip::Away,
+                _ if l.stock.is_some_and(|s| s < lot(n)) => Skip::Stock,
+                _ if lot(n) > want => Skip::Least(lot(n)),
+                _ => Skip::Lots(lot(n)),
+            };
+            (n, why)
+        });
+        let dear = from.iter().filter(|f| !near(f.0)).map(|f| f.1).sum();
+        Some(Plan {
+            pay: pay.collect(),
+            there,
+            fair,
+            dear,
+            dear_divine: sum(&|n| !near(n)),
+            skipped,
+            buy: Buy { pieces: from.iter().map(|f| f.1).sum(), divine: sum(&|_| true), from },
+        })
     }
 
     /// Span and trust of the estimate.
@@ -2073,7 +2224,7 @@ Item Level: 80
         assert_eq!(buy(90), Some((100, 100.0, vec![s(0, 100)])));
         assert_eq!(buy(0), None);
         // More than there are: all of them.
-        assert_eq!(buy(9999).unwrap().0, 514);
+        assert_eq!(buy(99_999).unwrap().0, 514);
         // One dear piece is cheaper than a second pack.
         assert_eq!(of(&[(10.0, 5, 50), (3.0, 1, 50)])(6), Some((6, 13.0, vec![s(0, 5), s(1, 1)])));
         // A pack too many is cheaper than single pieces.
@@ -2081,6 +2232,85 @@ Item Level: 80
         // Less in stock than one lot.
         assert_eq!(of(&[(1.0, 10, 9)])(3), None);
         assert_eq!(Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [{}] })).buy(1), None);
+    }
+
+    #[test]
+    fn a_plan_says_what_is_dear_and_who_is_left_out() {
+        let market = Market::rates(&[("divine", 1.0), ("exalted", 0.005)]);
+        let of = |list: &[(f64, &str, u32, u32)]| {
+            let found: Vec<Value> = list.iter().enumerate().map(|(n, (pay, unit, lot, stock))| offer(&format!("s{n}"), *pay, unit, *lot, *stock)).collect();
+            let mut c = regal(1);
+            c.take_offers(found.iter(), "", &market);
+            c.market = Some(Price { divine: 0.02, samples: 99, rough: false });
+            c
+        };
+        let seller = |c: &Check, n: usize| c.listings[n].seller.clone();
+        let mut c = of(&[(4.0, "exalted", 1, 1430), (1.0, "divine", 40, 400), (16.7, "exalted", 1, 36_540), (300.0, "exalted", 100, 500), (20.0, "exalted", 10, 5)]);
+        // 7: the seller of hundreds is left out, and so is the one who has too few for a trade.
+        let p = c.plan(7).unwrap();
+        assert_eq!((p.pay.len(), p.pay[0].amount, p.pay[0].currency.as_str(), p.dear), (1, 28.0, "exalted", 0));
+        assert_eq!(p.skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s4".into(), Skip::Stock)));
+        c.listings.retain(|l| l.seller != "s4");
+        assert_eq!(c.plan(7).unwrap().skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s3".into(), Skip::Least(100))));
+        assert_eq!(c.plan(100).unwrap().skipped, None);
+        // Paid in what each asks for.
+        let p = c.plan(2330).unwrap();
+        let paid: Vec<_> = p.pay.iter().map(|x| (seller(&c, x.listing), x.pieces, x.amount, x.currency.as_str())).collect();
+        assert_eq!(paid, [("s3".into(), 500, 1500.0, "exalted"), ("s0".into(), 1430, 5720.0, "exalted"), ("s1".into(), 400, 10.0, "divine")]);
+        assert_eq!(p.pay[1].whisper, "@someone Hi, I'd like to buy your 1430 Regal Orb for my 5720 Exalted Orb in L");
+        // More than there is at the going price.
+        let p = c.plan(5000).unwrap();
+        assert_eq!((p.fair, p.dear, p.there, p.buy.pieces), (2330, 2670, 38_870, 5000));
+        assert!((p.dear_divine - 2670.0 * 16.7 * 0.005).abs() < 1e-6);
+        // What is short is the stock, not a limit of ours.
+        assert_eq!(c.plan(99_999).unwrap().buy.pieces, 38_870);
+        assert_eq!(c.plan(20_000).unwrap().buy.pieces, 20_000);
+        // Someone who is away is no seller, unless asked for.
+        c.listings.iter_mut().filter(|l| l.seller == "s2").for_each(|l| l.online = false);
+        assert_eq!((c.plan(5000).unwrap().buy.pieces, c.plan(5000).unwrap().there), (2330, 2330));
+        c.options.durum = "any".into();
+        assert_eq!(c.plan(5000).unwrap().buy.pieces, 5000);
+    }
+
+    #[test]
+    fn least_values_are_whole_and_stay_in_their_tier() {
+        let row = |v: f64, range: Option<(f64, f64)>, tier: Option<&str>| Row { id: "explicit.x".into(), text: "#% x".into(), kind: "explicit".into(), tier: tier.map(String::from), range, ..field("a", "b", "", v, true) };
+        let min = |v, range, tier| least(&row(v, range, tier), 10.0).unwrap();
+        assert_eq!([min(12.0, None, None), min(-14.0, None, None), min(1.0, None, None), min(62.0, None, None)], [11.0, -15.0, 1.0, 55.0]);
+        // Parts of one where the modifier has them.
+        assert_eq!([min(4.5, None, None), min(5.0, Some((4.5, 5.9)), None)], [4.05, 4.5]);
+        assert_eq!([min(38.0, Some((36.0, 40.0)), Some("S2")), min(45.0, Some((36.0, 45.0)), Some("S2"))], [36.0, 40.0]);
+        // What a unique rolls has no tier below it, and quality can lift a value out of its range.
+        assert_eq!([min(38.0, Some((36.0, 40.0)), None), min(-14.0, Some((-14.0, -10.0)), Some("P3"))], [34.0, -14.0]);
+    }
+
+    #[test]
+    fn a_tier_stands_for_its_sum() {
+        let named = |id: &str, text: &str, kind: &str| Row { id: id.into(), text: text.into(), kind: kind.into(), ..field("a", "b", "", 50.0, true) };
+        let all = || vec![named("pseudo.pseudo_total_elemental_resistance", "", "toplam"), named("pseudo.pseudo_total_life", "", "toplam"), named("explicit.l", "+82 to maximum Life", "explicit"), named("explicit.f", "+38% to Fire Resistance", "explicit"), named("explicit.m", "+38 to maximum Mana", "explicit")];
+        let on = |n: usize| {
+            let mut r = all();
+            r[n].on = false;
+            r[n].max = Some(100.0);
+            pick_tier(&mut r, n, &Step { tier: 1, ilvl: 80, range: (120.0, 129.0), here: false });
+            assert_eq!((r[n].min, r[n].max, r[n].on), (Some(120.0), None, true));
+            (r[0].on, r[1].on)
+        };
+        assert_eq!([on(2), on(3), on(4)], [(true, false), (false, true), (true, true)]);
+    }
+
+    #[test]
+    fn a_waystone_is_searched_by_what_it_gives() {
+        let list = Stats::from_json(&json!({"result":[{"entries":[{"id":"explicit.res","text":"#% Monster Elemental Resistances"}]}]}));
+        let on = |props: &str| {
+            let w = parse_clipboard(&format!("Item Class: Waystones\nRarity: Rare\nX Y\nWaystone (Tier 15)\n--------\n{props}--------\nItem Level: 80\n--------\n+30% Monster Elemental Resistances\n")).unwrap();
+            let r = rows(&w, &list);
+            assert!(r.iter().any(|r| r.id == "explicit.res"));
+            r.into_iter().filter(|r| r.on).map(|r| r.id).collect::<Vec<_>>()
+        };
+        assert_eq!(on("Item Rarity: +12% (augmented)\nPack Size: +20% (augmented)\nMonster Rarity: +9% (augmented)\nWaystone Drop Chance: +95% (augmented)\n"), ["alan:map_filters/map_iir", "alan:map_filters/map_packsize", "alan:map_filters/map_bonus"]);
+        // One that gives nothing is one of its tier.
+        assert!(on("Revives Available: 3\n").is_empty());
     }
 
     #[test]

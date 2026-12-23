@@ -1,5 +1,7 @@
 //! Stash'in bu oturumdaki artışı ve saatlik hızı.
 
+use crate::app::Worth;
+use crate::ui::kit::to_local;
 use crate::visits::{session_start, spent, Visit};
 
 /// Less play than this between two counts says nothing about an hour.
@@ -19,12 +21,48 @@ impl Pace {
     }
 }
 
+/// What changed between two counts. A tab only one of them has seen came or went as a whole, which is
+/// no gain and no loss.
+fn change(old: &Worth, new: &Worth) -> f64 {
+    if old.tabs.is_empty() || new.tabs.is_empty() {
+        return new.divine - old.divine;
+    }
+    let both = |a: &Worth, b: &Worth| a.tabs.iter().filter(|t| b.tabs.iter().any(|o| o.0 == t.0)).map(|t| t.1).sum::<f64>();
+    both(new, old) - both(old, new)
+}
+
+/// The counts of one league as local time and divine, oldest first. The last is as it was counted; those
+/// before differ from it by what really changed, so that any two can be set against each other.
+pub fn counts(all: &[Worth], league: &str) -> Vec<(i64, f64)> {
+    let own: Vec<&Worth> = all.iter().filter(|w| w.league == league).collect();
+    let Some(last) = own.last() else { return vec![] };
+    let mut v = last.divine;
+    let mut out = vec![(to_local(last.at), v)];
+    for w in own.windows(2).rev() {
+        v -= change(w[0], w[1]);
+        out.push((to_local(w[0].at), v));
+    }
+    out.reverse();
+    out
+}
+
+/// Change of the stash from the first count in a span of time to the last in it; `None` for fewer than two.
+pub fn gain(counts: &[(i64, f64)], from: i64, to: i64) -> Option<f64> {
+    ends(counts, from, to).map(|(a, b)| b.1 - a.1)
+}
+
+type Count = (i64, f64);
+
+fn ends(counts: &[Count], from: i64, to: i64) -> Option<(Count, Count)> {
+    let mut own = counts.iter().filter(|w| (from..=to).contains(&w.0));
+    Some((*own.next()?, *own.next_back()?))
+}
+
 /// How the stash grew in the latest session. `worth` holds the counts of one league as local time and
 /// divine, oldest first; only those made during the session count.
 pub fn session(worth: &[(i64, f64)], visits: &[Visit]) -> Option<Pace> {
     let (start, end) = (session_start(visits)?, visits.last()?.end());
-    let mut own = worth.iter().filter(|w| (start..=end).contains(&w.0));
-    let (first, last) = (own.next()?, own.next_back()?);
+    let (first, last) = ends(worth, start, end)?;
     let played = |from| spent(visits, from).iter().sum::<i64>();
     let secs = played(first.0) - played(last.0);
     (secs >= LEAST).then_some(Pace { gain: last.1 - first.1, secs })
@@ -50,6 +88,17 @@ mod tests {
         let two = [stay(100 * H, 2 * H), stay(103 * H, H)];
         assert_eq!(session(&[(101 * H, 10.0), (104 * H, 14.0)], &two).unwrap().secs, 2 * H);
         assert_eq!(session(&[(101 * H, 10.0), (103 * H, 7.0)], &one).unwrap().hourly(), -1.5);
+    }
+
+    #[test]
+    fn tabs_that_come_and_go_are_no_gain() {
+        let w = |at: u64, league: &str, tabs: &[(&str, f64)]| Worth { at, league: league.into(), divine: tabs.iter().map(|t| t.1).sum(), items: 1, exalted: 300.0, tabs: tabs.iter().map(|t| (t.0.to_string(), t.1)).collect() };
+        let old = Worth { divine: 9.0, ..w(1, "A", &[]) };
+        let all = [old, w(2, "A", &[("x", 10.0)]), w(3, "B", &[("x", 99.0)]), w(4, "A", &[("x", 12.0), ("y", 20.0)]), w(5, "A", &[("y", 21.0)])];
+        let c = counts(&all, "A");
+        assert_eq!(c.iter().map(|c| c.1).collect::<Vec<_>>(), [17.0, 18.0, 20.0, 21.0]);
+        assert_eq!(c.iter().map(|x| x.0 - c[0].0).collect::<Vec<_>>(), [0, 1, 3, 4]);
+        assert_eq!((gain(&c, c[1].0, c[3].0), gain(&c, c[3].0, i64::MAX), counts(&all, "C")), (Some(3.0), None, vec![]));
     }
 
     #[test]

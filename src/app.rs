@@ -101,6 +101,7 @@ pub struct State {
     pub toast: Option<(Vec<String>, Instant)>,
     pub highlight: Option<Highlight>,
     pub worth: Vec<Worth>,
+    pub left: Option<Left>,
     pub desk: Desk,
     /// What the user wants from the trade site next.
     ask: Option<Ask>,
@@ -166,6 +167,18 @@ pub struct Worth {
     #[serde(default)]
     pub tabs: Vec<(String, f64)>,
 }
+
+/// What a count still has before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Left {
+    /// Different items without a price.
+    pub items: usize,
+    /// Unix time it should be through; an estimate that moves with what else asks the site.
+    pub until: u64,
+}
+
+/// Requests one item takes on average: the search, sometimes a second one, and the listings.
+const PER_ITEM: f64 = 2.5;
 
 const WORTH_EVERY: u64 = 10 * 60;
 
@@ -457,14 +470,23 @@ impl State {
         !self.reload && self.page().items.iter().all(|p| self.prices.contains_key(&p.item.price_key()))
     }
 
-    /// Next item that needs a trade search, within what the user asked for.
-    fn next_search(&self) -> Option<Item> {
+    /// Items that need a trade search, within what the user asked for.
+    fn unpriced(&self) -> impl Iterator<Item = &Item> {
         let pages = match self.scope {
             Scope::Nothing => &[],
             Scope::Tab => std::slice::from_ref(self.page()),
             Scope::All => &self.pages[..],
         };
-        search_pick(pages.iter().flat_map(|p| &p.items).map(|p| &p.item).filter(|i| !self.fresh(&i.price_key())))
+        pages.iter().flat_map(|p| &p.items).map(|p| &p.item).filter(|i| !self.fresh(&i.price_key()))
+    }
+
+    fn next_search(&self) -> Option<Item> {
+        search_pick(self.unpriced())
+    }
+
+    /// Equal items are searched once.
+    fn searches_left(&self) -> usize {
+        self.unpriced().map(Item::price_key).collect::<std::collections::HashSet<_>>().len()
     }
 }
 
@@ -472,11 +494,11 @@ impl State {
 fn search_pick<'a>(items: impl Iterator<Item = &'a Item>) -> Option<Item> {
     items
         .min_by_key(|i| match i.rarity {
-            Rarity::Unique => 0,
-            Rarity::Rare => 1,
-            Rarity::Magic => 3,
-            Rarity::Normal => 4,
-            _ => 2,
+            Rarity::Unique => (0, 0),
+            Rarity::Rare => (2, u32::MAX - crate::check::promise(i)),
+            Rarity::Magic => (3, 0),
+            Rarity::Normal => (4, 0),
+            _ => (1, 0),
         })
         .cloned()
 }
@@ -535,6 +557,7 @@ impl App {
                 roomy: false,
                 toast: None,
                 highlight: None,
+                left: None,
                 worth: std::fs::read(cfg.cache("servet.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(),
             }),
             log: Mutex::new(Tracker::default()),
@@ -631,6 +654,11 @@ impl App {
     /// Asks the trade site for something; a search still waiting is replaced.
     pub fn ask(&self, a: Ask) {
         let mut s = self.lock();
+        if matches!(&a, Ask::Run(q) if q.problem().is_some()) {
+            s.desk.error = Some(tr("Bir filtrede en az, en çoktan büyük", "One filter has a minimum above its maximum").into());
+            s.version += 1;
+            return;
+        }
         if let Ask::Run(q) = &a {
             Arc::make_mut(&mut s.desk.book).remember(q);
             self.save_book(&s.desk.book);
@@ -1276,7 +1304,11 @@ impl<'a> Worker<'a> {
 
         self.watch();
         self.note_worth();
-        let next = self.app.lock().next_search();
+        let (next, items) = {
+            let s = self.app.lock();
+            (s.next_search(), s.searches_left())
+        };
+        self.note_left(items);
         let Some(item) = next else {
             self.set_activity(None);
             return Duration::from_secs(1);
@@ -1578,24 +1610,40 @@ impl<'a> Worker<'a> {
         if recent || s.tabs_loaded.is_none() || s.pages.len() < 2 {
             return;
         }
-        let (mut items, mut tabs) = (0, vec![]);
+        let (mut items, mut failed, mut tabs) = (0, 0, vec![]);
         for page in &s.pages[1..] {
             let mut own = 0.0;
             for p in &page.items {
                 match s.label(&p.item) {
                     Label::Pending => return,
                     Label::Priced(x) => own += x.divine * p.item.stack as f64,
-                    _ => {}
+                    Label::Failed => failed += 1,
+                    Label::NoListing => {}
                 }
                 items += 1;
             }
             tabs.push((page.name.clone(), own));
+        }
+        // Without a connection many items have no price; that would look like a loss.
+        if failed * 20 > items {
+            return;
         }
         let divine = tabs.iter().map(|t| t.1).sum();
         let exalted = self.market.exalted_per_divine;
         s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted, tabs });
         if let Ok(b) = serde_json::to_vec(&s.worth) {
             let _ = std::fs::write(self.app.cfg.cache("servet.json"), b);
+        }
+    }
+
+    /// Tells how much is left; an estimate that is a little off is not worth drawing again for.
+    fn note_left(&self, items: usize) {
+        let need = (items as f64 * PER_ITEM).ceil() as usize;
+        let new = (items > 0).then(|| Left { items, until: unix_now() + self.net.time_for(need).as_secs() });
+        let old = self.app.lock().left;
+        let same = matches!((old, new), (Some(a), Some(b)) if a.items == b.items && a.until.abs_diff(b.until) < 60);
+        if old != new && !same {
+            self.tell(|s| s.left = new);
         }
     }
 
@@ -1799,6 +1847,19 @@ mod tests {
     }
 
     #[test]
+    fn a_search_nothing_can_answer_is_not_sent() {
+        let app = test_app("ters-arama");
+        let q = Search { price: [Some(9.0), Some(1.0)], ..Search::default() };
+        app.ask(Ask::Run(q.clone()));
+        let s = app.lock();
+        assert!(s.ask.is_none() && !s.desk.busy && s.desk.error.is_some());
+        drop(s);
+        app.ask(Ask::Run(Search { price: [Some(1.0), Some(9.0)], ..q }));
+        assert!(app.lock().desk.busy && app.lock().desk.error.is_none());
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
     fn the_league_is_the_players_choice() {
         let all = ["New", "HC New", "Standard"].map(String::from);
         let of = |chosen, file| league_of(chosen, file, &all).unwrap();
@@ -1918,6 +1979,36 @@ mod tests {
     fn clock_is_readable() {
         assert_eq!(clock(Duration::from_secs(44)), "45 sn");
         assert_eq!(clock(Duration::from_secs(429)), "7 dk 10 sn");
+    }
+
+    #[test]
+    fn promising_rares_are_priced_first() {
+        let rare = |name: &str, mods: &str| parse_clipboard(&format!("Item Class: Rings\nRarity: Rare\n{name}\nGold Ring\n--------\nItem Level: 80\n--------\n{mods}")).unwrap();
+        let good = "{ Prefix Modifier \"A\" (Tier: 1) }\n+130 to maximum Life\n{ Suffix Modifier \"B\" (Tier: 2) }\n+40% to Fire Resistance\n";
+        let junk = "{ Prefix Modifier \"A\" (Tier: 1) }\n+300 to Accuracy Rating\n{ Suffix Modifier \"B\" (Tier: 6) }\n+12% to Fire Resistance\n";
+        let gem = Item { rarity: Rarity::Gem, ..rare("Gem", "") };
+        let list = [rare("Junk", junk), rare("Good", good), gem];
+        assert_eq!((crate::check::promise(&list[0]), crate::check::promise(&list[1])), (0, 14));
+        assert_eq!(search_pick(list.iter()).unwrap().name, "Gem");
+        assert_eq!(search_pick(list[..2].iter()).unwrap().name, "Good");
+    }
+
+    #[test]
+    fn a_count_knows_what_is_left() {
+        let app = test_app("kalan");
+        // The same ring in three tabs is one search.
+        app.lock().adopt(vec![tab("A"), tab("B"), tab("C")]);
+        assert_eq!(app.lock().searches_left(), 0);
+        app.select(None);
+        assert_eq!(app.lock().searches_left(), 1);
+        let w = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: String::new(), market: Arc::default(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        w.note_left(30);
+        // 75 requests, of which twelve go at once and twelve more every ten minutes.
+        let left = app.lock().left.unwrap();
+        assert_eq!((left.items, (left.until - unix_now()).div_ceil(60)), (30, 53));
+        w.note_left(0);
+        assert_eq!(app.lock().left, None);
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 
     #[test]
