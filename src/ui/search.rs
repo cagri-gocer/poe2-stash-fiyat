@@ -726,8 +726,9 @@ fn book(u: &mut Ui, ui: &mut egui::Ui, p: &mut Page) {
         }
     }
     row(ui, |ui| {
-        field(ui, &mut p.new_folder, t("Yeni klasör", "New folder"), 150.0);
-        if !p.new_folder.trim().is_empty() && btn(ui, t("Ekle", "Add")).clicked() {
+        let r = field(ui, &mut p.new_folder, t("Yeni klasör", "New folder"), 150.0);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+        if !p.new_folder.trim().is_empty() && (btn(ui, t("Ekle", "Add")).clicked() || enter) {
             u.app.book(|b| b.add_folder(&p.new_folder));
             p.new_folder.clear();
             u.run(Ok(()));
