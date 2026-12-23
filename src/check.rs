@@ -182,6 +182,48 @@ pub struct Buy {
     pub from: Vec<(usize, u32)>,
 }
 
+/// From this many times the going price on, a seller is dear.
+const DEAR: f64 = 1.5;
+
+/// A way to buy, and what to know about it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    pub buy: Buy,
+    /// What each seller gets, in the order of [`Buy::from`].
+    pub pay: Vec<Pay>,
+    /// All pieces the listings at hand hold, whatever they cost.
+    pub there: u32,
+    /// Those of them at about the going price.
+    pub fair: u32,
+    /// Pieces of this plan that cost far more than the going price, and what they cost together.
+    pub dear: u32,
+    pub dear_divine: f64,
+    /// The cheapest listing, by its place, when the plan does without it.
+    pub skipped: Option<(usize, Skip)>,
+}
+
+/// What one seller is paid for all pieces, in the currency they ask for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pay {
+    pub listing: usize,
+    pub pieces: u32,
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// Why nothing is bought from a listing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Skip {
+    /// The seller is not online, and only those who are were asked for.
+    Away,
+    /// Fewer in stock than one trade takes.
+    Stock,
+    /// Sells at least this many, which is more than wanted.
+    Least(u32),
+    /// Sells only multiples of this, which come dearer for the number wanted.
+    Lots(u32),
+}
+
 /// Ready-made ways to look for similar items.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1298,56 +1340,100 @@ impl Check {
     /// The cheapest way to buy so many pieces of a stackable from the listings at hand.
     /// Not for every frame: ask again only when the number or the listings change.
     pub fn buy(&self, want: u32) -> Option<Buy> {
-        /// More than anyone buys at once; the work grows with it.
-        const MOST: u32 = 10_000;
+        self.plan(want).map(|p| p.buy)
+    }
+
+    /// Like [`Check::buy`], with what has to be known before buying so.
+    pub fn plan(&self, want: u32) -> Option<Plan> {
+        /// So many pieces are divided among the sellers in the very best way, which takes work for each;
+        /// of a larger number the rest is taken from the cheapest first.
+        const EXACT: u32 = 10_000;
         self.bulk.as_ref()?;
+        // Those away can still be listed; someone who asked for sellers online cannot buy from them.
+        let away = |l: &Listing| self.options.durum != "any" && !l.online;
+        let price = |n: usize| self.listings[n].divine.filter(|p| p.is_finite() && *p > 0.0);
+        // Trades each seller can still make.
+        let mut trades: Vec<u32> = self.listings.iter().map(|l| if away(l) { 0 } else { l.stock.unwrap_or(l.lot.max(1)) / l.lot.max(1) }).collect();
+        (0..trades.len()).filter(|n| price(*n).is_none()).for_each(|n| trades[n] = 0);
+        let lot = |n: usize| self.listings[n].lot.max(1);
+        let all = |of: &dyn Fn(usize) -> bool| (0..trades.len()).filter(|n| of(*n)).fold(0u32, |a, n| a.saturating_add(trades[n].saturating_mul(lot(n))));
+        let limit = self.best().map(|b| b.divine * DEAR).filter(|_| self.market.is_some() || self.estimate.is_some()).unwrap_or(f64::INFINITY);
+        let near = |n: usize| price(n).is_some_and(|p| p <= limit);
+        let (there, fair) = (all(&|_| true), all(&near));
+        let mut left = want.min(there);
+        if left == 0 {
+            return None;
+        }
+
+        let mut taken = vec![0u32; trades.len()];
+        let mut cheapest: Vec<usize> = (0..trades.len()).filter(|n| trades[*n] > 0).collect();
+        cheapest.sort_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
+        for n in &cheapest {
+            let whole = trades[*n].min(left.saturating_sub(EXACT) / lot(*n));
+            (trades[*n], left) = (trades[*n] - whole, left - whole * lot(*n));
+            taken[*n] = whole * lot(*n);
+        }
+
         // Whole trades in packs of one, two, four… so that any number of them can be made up.
         let mut packs: Vec<(usize, u32, f64)> = vec![];
-        let mut there = 0u32;
-        for (n, l) in self.listings.iter().enumerate() {
-            let (Some(price), lot) = (l.divine.filter(|p| p.is_finite() && *p > 0.0), l.lot.max(1)) else { continue };
-            let mut left = (l.stock.unwrap_or(lot) / lot).min(want.min(MOST).div_ceil(lot));
+        for n in &cheapest {
+            let mut rest = trades[*n].min(left.div_ceil(lot(*n)));
             let mut size = 1;
-            while left > 0 {
-                let pieces = lot.saturating_mul(size.min(left));
-                packs.push((n, pieces, price * pieces as f64));
-                there = there.saturating_add(pieces);
-                left -= size.min(left);
+            while rest > 0 {
+                let pieces = lot(*n).saturating_mul(size.min(rest));
+                packs.push((*n, pieces, price(*n).unwrap_or(0.0) * pieces as f64));
+                rest -= size.min(rest);
                 size *= 2;
             }
         }
-        let want = want.min(MOST).min(there) as usize;
-        if want == 0 {
-            return None;
-        }
         // The least that at least so many pieces cost, and whether the pack at hand is part of it.
-        let mut cost = vec![f64::INFINITY; want + 1];
+        let wide = left as usize + 1;
+        let mut cost = vec![f64::INFINITY; wide];
         cost[0] = 0.0;
-        let mut taken = vec![false; packs.len() * (want + 1)];
+        let mut part = vec![false; packs.len() * wide];
         for (n, (_, pieces, price)) in packs.iter().enumerate() {
-            for w in (1..=want).rev() {
+            for w in (1..wide).rev() {
                 let with = cost[w.saturating_sub(*pieces as usize)] + price;
                 if with < cost[w] - 1e-12 {
                     cost[w] = with;
-                    taken[n * (want + 1) + w] = true;
+                    part[n * wide + w] = true;
                 }
             }
         }
-        let mut out = Buy { pieces: 0, divine: cost[want], from: vec![] };
-        let mut w = want;
+        let mut w = left as usize;
         for (n, (listing, pieces, _)) in packs.iter().enumerate().rev() {
-            if w > 0 && taken[n * (want + 1) + w] {
+            if w > 0 && part[n * wide + w] {
                 w = w.saturating_sub(*pieces as usize);
-                out.pieces += pieces;
-                match out.from.iter_mut().find(|f| f.0 == *listing) {
-                    Some(f) => f.1 += pieces,
-                    None => out.from.push((*listing, *pieces)),
-                }
+                taken[*listing] += pieces;
             }
         }
-        let each = |n: usize| self.listings[n].divine.unwrap_or(0.0);
-        out.from.sort_by(|a, b| each(a.0).total_cmp(&each(b.0)));
-        Some(out)
+
+        let from: Vec<(usize, u32)> = cheapest.iter().filter(|n| taken[**n] > 0).map(|n| (*n, taken[*n])).collect();
+        let sum = |of: &dyn Fn(usize) -> bool| from.iter().filter(|f| of(f.0)).map(|(n, p)| price(*n).unwrap_or(0.0) * *p as f64).sum::<f64>();
+        let pay = from.iter().map(|(n, p)| Pay { listing: *n, pieces: *p, amount: self.listings[*n].amount * (*p / lot(*n)) as f64, currency: self.listings[*n].currency.clone() });
+        // The cheapest of all is what the player sees first and would wonder about.
+        let first = (0..self.listings.len()).filter(|n| price(*n).is_some()).min_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
+        let dearest = from.last().and_then(|f| price(f.0)).unwrap_or(0.0);
+        let skipped = first.filter(|n| taken[*n] == 0 && price(*n).is_some_and(|p| p < dearest)).map(|n| {
+            let l = &self.listings[n];
+            let why = match () {
+                _ if away(l) => Skip::Away,
+                _ if l.stock.is_some_and(|s| s < lot(n)) => Skip::Stock,
+                _ if lot(n) > want => Skip::Least(lot(n)),
+                _ => Skip::Lots(lot(n)),
+            };
+            (n, why)
+        });
+        let dear = from.iter().filter(|f| !near(f.0)).map(|f| f.1).sum();
+        Some(Plan {
+            pay: pay.collect(),
+            there,
+            fair,
+            dear,
+            dear_divine: sum(&|n| !near(n)),
+            skipped,
+            buy: Buy { pieces: from.iter().map(|f| f.1).sum(), divine: sum(&|_| true), from },
+        })
     }
 
     /// Span and trust of the estimate.
@@ -2073,7 +2159,7 @@ Item Level: 80
         assert_eq!(buy(90), Some((100, 100.0, vec![s(0, 100)])));
         assert_eq!(buy(0), None);
         // More than there are: all of them.
-        assert_eq!(buy(9999).unwrap().0, 514);
+        assert_eq!(buy(99_999).unwrap().0, 514);
         // One dear piece is cheaper than a second pack.
         assert_eq!(of(&[(10.0, 5, 50), (3.0, 1, 50)])(6), Some((6, 13.0, vec![s(0, 5), s(1, 1)])));
         // A pack too many is cheaper than single pieces.
@@ -2081,6 +2167,43 @@ Item Level: 80
         // Less in stock than one lot.
         assert_eq!(of(&[(1.0, 10, 9)])(3), None);
         assert_eq!(Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [{}] })).buy(1), None);
+    }
+
+    #[test]
+    fn a_plan_says_what_is_dear_and_who_is_left_out() {
+        let market = Market::rates(&[("divine", 1.0), ("exalted", 0.005)]);
+        let of = |list: &[(f64, &str, u32, u32)]| {
+            let found: Vec<Value> = list.iter().enumerate().map(|(n, (pay, unit, lot, stock))| offer(&format!("s{n}"), *pay, unit, *lot, *stock)).collect();
+            let mut c = regal(1);
+            c.take_offers(found.iter(), "", &market);
+            c.market = Some(Price { divine: 0.02, samples: 99, rough: false });
+            c
+        };
+        let seller = |c: &Check, n: usize| c.listings[n].seller.clone();
+        let mut c = of(&[(4.0, "exalted", 1, 1430), (1.0, "divine", 40, 400), (16.7, "exalted", 1, 36_540), (300.0, "exalted", 100, 500), (20.0, "exalted", 10, 5)]);
+        // 7: the seller of hundreds is left out, and so is the one who has too few for a trade.
+        let p = c.plan(7).unwrap();
+        assert_eq!((p.pay.len(), p.pay[0].amount, p.pay[0].currency.as_str(), p.dear), (1, 28.0, "exalted", 0));
+        assert_eq!(p.skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s4".into(), Skip::Stock)));
+        c.listings.retain(|l| l.seller != "s4");
+        assert_eq!(c.plan(7).unwrap().skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s3".into(), Skip::Least(100))));
+        assert_eq!(c.plan(100).unwrap().skipped, None);
+        // Paid in what each asks for.
+        let p = c.plan(2330).unwrap();
+        let paid: Vec<_> = p.pay.iter().map(|x| (seller(&c, x.listing), x.pieces, x.amount, x.currency.as_str())).collect();
+        assert_eq!(paid, [("s3".into(), 500, 1500.0, "exalted"), ("s0".into(), 1430, 5720.0, "exalted"), ("s1".into(), 400, 10.0, "divine")]);
+        // More than there is at the going price.
+        let p = c.plan(5000).unwrap();
+        assert_eq!((p.fair, p.dear, p.there, p.buy.pieces), (2330, 2670, 38_870, 5000));
+        assert!((p.dear_divine - 2670.0 * 16.7 * 0.005).abs() < 1e-6);
+        // What is short is the stock, not a limit of ours.
+        assert_eq!(c.plan(99_999).unwrap().buy.pieces, 38_870);
+        assert_eq!(c.plan(20_000).unwrap().buy.pieces, 20_000);
+        // Someone who is away is no seller, unless asked for.
+        c.listings.iter_mut().filter(|l| l.seller == "s2").for_each(|l| l.online = false);
+        assert_eq!((c.plan(5000).unwrap().buy.pieces, c.plan(5000).unwrap().there), (2330, 2330));
+        c.options.durum = "any".into();
+        assert_eq!(c.plan(5000).unwrap().buy.pieces, 5000);
     }
 
     #[test]
