@@ -162,6 +162,16 @@ pub fn seal(p: &Painter, c: Pos2, r: f32, o: &Trade) {
     p.text(c, Align2::CENTER_CENTER, &letter, font, light);
 }
 
+/// How many answers an offer has in front; the rest wait behind "More".
+pub const FRONT: usize = 2;
+
+/// Whether the rest of an offer's buttons is unfolded, and the word that does it.
+pub fn more(ui: &egui::Ui, id: u64) -> (egui::Id, bool, &'static str) {
+    let key = Id::new(("teklif diğer", id));
+    let on = ui.data(|d| d.get_temp(key)).unwrap_or(false);
+    (key, on, if on { t("Daha az", "Less") } else { t("Diğer", "More") })
+}
+
 /// A button that needs the game; its tip says what it writes.
 fn into_game(ui: &mut egui::Ui, on: bool, label: &str, hint: &str) -> bool {
     // `add_enabled_ui` would keep the button from wrapping into the next line.
@@ -312,38 +322,46 @@ fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
         ui.add_space(3.0);
         fold = ui.cursor().top();
         ui.add_space(9.0);
+        // Those that cannot be filled in for this offer are left out.
+        let answers: Vec<(Answer, String)> = u.d.prefs.ticaret.answers(o.incoming).into_iter().filter_map(|a| deals::fill(&a.metin, o).ok().map(|line| (a, line))).collect();
+        let (first, rest) = answers.split_at(answers.len().min(FRONT));
+        let say = |u: &mut Ui, ui: &mut egui::Ui, a: &Answer, line: &str| {
+            if into_game(ui, game, &a.ad, line) {
+                let (o, a) = (o.clone(), a.clone());
+                u.aside(move |app| actions::answer(app, &o, &a));
+            }
+        };
+        let (key, open, word) = more(ui, o.id);
         chips(ui, |ui| {
-            for (i, a) in u.d.prefs.ticaret.answers(o.incoming).into_iter().enumerate() {
-                match deals::fill(&a.metin, o) {
-                    Ok(line) => {
-                        if into_game(ui, game, &a.ad, &line) {
-                            let o = o.clone();
-                            u.aside(move |app| actions::answer(app, &o, &a));
-                        }
-                    }
-                    Err(_) => continue,
-                }
-                let place = o.tab.as_ref().zip(o.place).filter(|_| o.incoming && i == 0);
-                if let Some((tab, (x, y))) = place {
-                    let hint = t("Eşyanın yerini açık stash'in üstünde çerçeveler", "Frames the item's place over the open stash");
-                    if into_game(ui, game, t("Yerini göster", "Show place"), hint) {
-                        u.point_at(tab, x, y);
-                    }
+            for (a, line) in first {
+                say(u, ui, a, line);
+            }
+            if let Some((tab, (x, y))) = o.tab.as_ref().zip(o.place).filter(|_| o.incoming) {
+                let hint = t("Eşyanın yerini açık stash'in üstünde çerçeveler", "Frames the item's place over the open stash");
+                if into_game(ui, game, t("Yerini göster", "Show place"), hint) {
+                    u.point_at(tab, x, y);
                 }
             }
-        });
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            let done = main_btn(ui, t("Tamamlandı", "Trade done")).on_hover_text(t("Teklifi kapatır ve deftere yazar", "Closes the offer and writes it into the ledger"));
+            let done = main_btn(ui, t("Bitti", "Trade done")).on_hover_text(t("Teklifi kapatır ve deftere yazar", "Closes the offer and writes it into the ledger"));
             if done.clicked() {
                 actions::finish(&u.app, o.id);
                 u.refresh();
             }
-            if btn(ui, t("Kapat", "Close")).on_hover_text(t("Alışveriş olmadı; deftere yazılmaz", "No trade was made; nothing goes into the ledger")).clicked() {
-                actions::trade(&u.app, o.id, false);
-                u.refresh();
+            if btn(ui, word).clicked() {
+                ui.data_mut(|d| d.insert_temp(key, !open));
             }
         });
+        if open {
+            chips(ui, |ui| {
+                for (a, line) in rest {
+                    say(u, ui, a, line);
+                }
+                if btn(ui, t("Kapat", "Close")).on_hover_text(t("Alışveriş olmadı; deftere yazılmaz", "No trade was made; nothing goes into the ledger")).clicked() {
+                    actions::trade(&u.app, o.id, false);
+                    u.refresh();
+                }
+            });
+        }
     });
     let r = out.response.rect;
     let mut all = vec![epaint::RectShape::filled(r.translate(vec2(0.0, 5.0)), 2.0, fade(Color32::BLACK, 0.8)).with_blur_width(14.0).into()];

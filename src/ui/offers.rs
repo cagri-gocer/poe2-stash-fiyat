@@ -133,7 +133,7 @@ fn line(ui: &mut egui::Ui, w: &hud::World, o: &Trade, answers: &[Answer]) {
 
 /// "Done" writes the trade into the ledger, "close" does not.
 fn ends(ui: &mut egui::Ui, w: &hud::World, o: &Trade, small: bool) {
-    let (done, close) = if small { ("✓", "×") } else { (t("Tamamlandı", "Done"), t("Kapat", "Close")) };
+    let (done, close) = if small { ("✓", "×") } else { (t("Bitti", "Done"), t("Kapat", "Close")) };
     if mark(ui, done, true, true).clicked() {
         actions::finish(&w.app, o.id);
     }
@@ -165,9 +165,11 @@ fn card(ui: &mut egui::Ui, w: &hud::World, o: &Trade, answers: &[Answer], full: 
     for m in Some(&o.note).filter(|n| !n.is_empty()).into_iter().chain(said) {
         text(ui, format!("“{m}”"), 13.0, INK);
     }
+    let (first, rest) = answers.split_at(answers.len().min(trades::FRONT));
+    let (key, open, word) = trades::more(ui, o.id);
     chips(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
-        for a in answers {
+        for a in first {
             if mark(ui, &a.ad, false, true).clicked() {
                 send(w, o, a);
             }
@@ -178,5 +180,13 @@ fn card(ui: &mut egui::Ui, w: &hud::World, o: &Trade, answers: &[Answer], full: 
             }
         }
         ends(ui, w, o, false);
+        if !rest.is_empty() && mark(ui, word, false, true).clicked() {
+            ui.data_mut(|d| d.insert_temp(key, !open));
+        }
+        for a in rest.iter().filter(|_| open) {
+            if mark(ui, &a.ad, false, true).clicked() {
+                send(w, o, a);
+            }
+        }
     });
 }
