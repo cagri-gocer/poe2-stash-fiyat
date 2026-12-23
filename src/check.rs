@@ -301,10 +301,12 @@ pub struct Plan {
     pub dear_divine: f64,
     /// The cheapest listing, by its place, when the plan does without it.
     pub skipped: Option<(usize, Skip)>,
-    /// The plan has the fewest sellers that cost next to nothing more; the very cheapest way has so many
-    /// and costs so much, in divine.
+    /// The very cheapest way has so many sellers and costs so much, in divine.
     pub cheapest_sellers: usize,
     pub cheapest_divine: f64,
+    /// The way with the fewest sellers that costs at most a twentieth more; the same where none is better.
+    pub fewest_sellers: usize,
+    pub fewest_divine: f64,
 }
 
 /// What one seller is paid for all pieces, in the currency they ask for.
@@ -408,6 +410,8 @@ pub struct Listing {
     /// Seconds since it was listed.
     pub age: Option<u64>,
     pub ilvl: u32,
+    /// Its base type; "" for what is sold by the piece.
+    pub base: String,
     pub corrupted: bool,
     pub props: Vec<(String, String)>,
     pub mods: Vec<(String, Option<String>)>,
@@ -622,6 +626,51 @@ pub fn apply(item: &Item, first: &[Row], preset: Preset, percent: f64) -> (Vec<R
     }
     o.onayar = preset;
     (rows, o)
+}
+
+/// The site's id for the number of free places for prefixes or suffixes.
+pub fn free_places(kind: &str) -> String {
+    format!("pseudo.pseudo_number_of_empty_{kind}_mods")
+}
+
+/// Kind of a line the player added; only these can be removed again.
+pub const ADDED: &str = "eklenen";
+
+/// Adds a line the player asks for to the search, or puts it back in. It is one more that has to be
+/// there, not one of those that may be missing.
+pub fn add(rows: &mut Vec<Row>, o: &mut Options, row: Row) {
+    let id = row.id.clone();
+    let before = chosen(rows);
+    match rows.iter_mut().find(|r| r.id == id) {
+        Some(r) => (r.on, r.min) = (true, r.min.or(row.min)),
+        None => rows.push(row),
+    }
+    if let Some(n) = o.en_az.filter(|_| chosen(rows) > before) {
+        o.en_az = Some(n + 1);
+        if n < before && !o.must(&id) {
+            o.toggle_must(&id);
+        }
+    }
+    // A normal item has no modifiers, so nothing would be found.
+    if o.rarity == "normal" {
+        o.rarity = "nonunique".into();
+    }
+}
+
+/// Takes a line out again; the others stay as they were asked for.
+pub fn remove(rows: &mut Vec<Row>, o: &mut Options, n: usize) {
+    let r = rows.remove(n);
+    if r.on && o.must(&r.id) {
+        o.toggle_must(&r.id);
+        o.en_az = o.en_az.map(|n| n.saturating_sub(1).max(1));
+    }
+}
+
+/// Carries the lines the player added over to a ready-made search.
+pub fn keep_added(old: &[Row], rows: &mut Vec<Row>, o: &mut Options) {
+    for r in old.iter().filter(|r| r.kind == ADDED) {
+        if r.on { add(rows, o, r.clone()) } else { rows.push(r.clone()) }
+    }
 }
 
 /// A search for a base to craft on that finds too little, widened to magic and rare ones of it.
@@ -991,6 +1040,7 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
         instant: x["method"] == "psapi" && x["fee"].is_number(),
         age: x["indexed"].as_str().and_then(parse_time).map(|t| unix_now().saturating_sub(t)),
         ilvl: it.item_level,
+        base: it.base,
         corrupted: it.corrupted,
         props: it.props,
         kinds: it.mods.iter().map(|m| m.kind.clone()).collect(),
@@ -1078,6 +1128,7 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             instant: false,
             age: x["indexed"].as_str().and_then(parse_time).map(|t| unix_now().saturating_sub(t)),
             ilvl: 0,
+            base: String::new(),
             corrupted: false,
             props: vec![],
             mods: vec![],
@@ -1169,6 +1220,11 @@ fn theirs(got: &[Value], own: &str, market: &Market) -> Vec<Listing> {
 }
 
 impl Listing {
+    /// Whether the line with this number belongs to the base, as an implicit does.
+    pub fn implicit(&self, n: usize) -> bool {
+        self.kinds.get(n).is_some_and(|k| k == "implicit")
+    }
+
     /// What this listing has for a line of the search, to show next to its price.
     /// `None` when it does not have it or the text leaves it open.
     pub fn value_of(&self, row: &Row) -> Option<f64> {
@@ -1319,6 +1375,7 @@ impl Check {
             instant: l["instant"].as_bool().unwrap_or(false),
             age: l["age"].as_u64(),
             ilvl: l["ilvl"].as_u64().unwrap_or(0) as u32,
+            base: text(&l["taban"]),
             corrupted: false,
             props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
             // Text, tier and, where it matters, the kind.
@@ -1558,10 +1615,42 @@ impl Check {
         self.options.sira == Sort::Fiyat || site_order(&self.rows, &self.options).is_some()
     }
 
-    /// How many of the listings the estimate rests on ask for less than the price to be written.
-    pub fn cheaper(&self) -> usize {
-        let Some(price) = self.best().map(|b| if b.divine >= WHOLE { b.divine.round() } else { b.divine }) else { return 0 };
-        self.listings.iter().zip(self.counted()).filter(|(l, on)| *on && l.divine.is_some_and(|d| d < price * (1.0 - 1e-6))).count()
+    /// How many of the listings the estimate rests on ask for less than the price to be written; `None`
+    /// where it rests on none of those on show, since then nothing can be said.
+    pub fn cheaper(&self) -> Option<usize> {
+        let price = self.best().map(|b| if b.divine >= WHOLE { b.divine.round() } else { b.divine })?;
+        let counted = self.counted();
+        let own = self.listings.iter().zip(&counted).filter(|(l, on)| **on && l.divine.is_some_and(|d| d < price * (1.0 - 1e-6))).count();
+        counted.contains(&true).then_some(own)
+    }
+
+    /// How many listings on show the estimate leaves out for asking far more or less than the rest (or in
+    /// a currency without a rate), and how many because only the cheapest are looked at.
+    pub fn uncounted(&self) -> (usize, usize) {
+        let counted = self.counted();
+        if !counted.contains(&true) {
+            return (0, 0);
+        }
+        let near = price::near_median(&self.prices);
+        let out = self.listings.iter().zip(&counted).filter(|(_, on)| !**on);
+        let (later, far): (Vec<_>, Vec<_>) = out.partition(|(l, _)| l.divine.is_some_and(|d| near.contains(&d)));
+        (far.len(), later.len())
+    }
+
+    /// Whether the search says nothing of how a unique's own modifiers rolled, although they differ from
+    /// one copy to the next. Where the ranges are unknown any of its numbers may.
+    pub fn rolls_unasked(&self, rows: &[Row]) -> bool {
+        let known = rows.iter().any(|r| r.range.is_some());
+        let rolls = |r: &Row| !r.id.starts_with("alan:") && r.value.is_some() && (!known || r.range.is_some_and(|(a, b)| a != b));
+        self.item.rarity == Rarity::Unique && rows.iter().any(rolls) && !rows.iter().any(|r| r.on && rolls(r))
+    }
+
+    /// What to ask for one piece of a stackable on the site: as the cheapest seller who counts, but no less
+    /// than the in-game exchange pays.
+    pub fn selling(&self) -> Option<f64> {
+        self.bulk.as_ref()?;
+        let rate = self.market.map_or(0.0, |m| m.divine);
+        fair(&self.listings).first().and_then(|n| self.listings[*n].divine).map(|low| low.max(rate))
     }
 
     /// Modifiers of the item that no search asks for, because the site's list does not have them.
@@ -1606,11 +1695,12 @@ impl Check {
     /// Not for every frame: ask again only when the number or the listings change.
     #[cfg(test)]
     pub fn buy(&self, want: u32) -> Option<Buy> {
-        self.plan(want).map(|p| p.buy)
+        self.plan(want, false).map(|p| p.buy)
     }
 
-    /// Like [`Check::buy`], with what has to be known before buying so.
-    pub fn plan(&self, want: u32) -> Option<Plan> {
+    /// Like [`Check::buy`], with what has to be known before buying so. `cheap`: the cheapest way, however
+    /// many sellers it takes.
+    pub fn plan(&self, want: u32, cheap: bool) -> Option<Plan> {
         /// So many pieces are divided among the sellers in the very best way, which takes work for each;
         /// of a larger number the rest is taken from the cheapest first.
         const EXACT: u32 = 10_000;
@@ -1681,8 +1771,10 @@ impl Check {
             used().filter(|s| !s.is_empty()).collect::<std::collections::HashSet<_>>().len() + used().filter(|s| s.is_empty()).count()
         };
         let (cheapest_sellers, cheapest_divine) = (sellers(&taken), cost(&taken));
-        if let Some(t) = fewest(&|n| price(n).unwrap_or(0.0), &lot, &can, &cheapest, goal, cheapest_sellers - 1, cheapest_divine * EASE) {
-            taken = t;
+        let few = fewest(&|n| price(n).unwrap_or(0.0), &lot, &can, &cheapest, goal, cheapest_sellers - 1, cheapest_divine * EASE).unwrap_or_else(|| taken.clone());
+        let (fewest_sellers, fewest_divine) = (sellers(&few), cost(&few));
+        if !cheap {
+            taken = few;
         }
 
         let from: Vec<(usize, u32)> = cheapest.iter().filter(|n| taken[**n] > 0).map(|n| (*n, taken[*n])).collect();
@@ -1712,13 +1804,22 @@ impl Check {
             skipped,
             cheapest_sellers,
             cheapest_divine,
+            fewest_sellers,
+            fewest_divine,
             buy: Buy { pieces: from.iter().map(|f| f.1).sum(), divine: sum(&|_| true), from },
         })
     }
 
     /// Span and trust of the estimate.
     pub fn span(&self) -> Option<Span> {
-        span(self.prices.clone(), self.loosened)
+        let s = span(self.prices.clone(), self.loosened)?;
+        // Prices of copies whose rolls nobody compared say less about this one.
+        let less = match s.trust {
+            _ if !self.rolls_unasked(&self.rows) => s.trust,
+            Trust::High => Trust::Some,
+            _ => Trust::Low,
+        };
+        Some(Span { trust: less, ..s })
     }
 
     /// Everything that decides what comes back.
@@ -2493,7 +2594,7 @@ Item Level: 80
             c
         };
         let plan = |c: &Check, want: u32| {
-            let p = c.plan(want).unwrap();
+            let p = c.plan(want, false).unwrap();
             let from: Vec<(String, u32)> = p.buy.from.iter().map(|(n, k)| (c.listings[*n].seller.clone(), *k)).collect();
             (p.buy.pieces, (p.buy.divine * 100.0).round() / 100.0, from, p.cheapest_sellers, (p.cheapest_divine * 100.0).round() / 100.0)
         };
@@ -2501,6 +2602,9 @@ Item Level: 80
         // A hundred for 100, or for 105 and 106 from one.
         let two = |one: f64| of(&[(1.0, 1, 50), (1.0, 1, 50), (one, 1, 500)]);
         assert_eq!(plan(&two(1.05), 100), (100, 105.0, vec![s(2, 100)], 2, 100.0));
+        // The player may still want the cheapest way, and both know of each other.
+        let p = two(1.05).plan(100, true).unwrap();
+        assert_eq!((p.buy.divine, p.buy.from.len(), p.fewest_sellers, p.fewest_divine), (100.0, 2, 1, 105.0));
         assert_eq!(plan(&two(1.051), 100), (100, 100.0, vec![s(0, 50), s(1, 50)], 2, 100.0));
         // Two instead of five, the dearest only giving what is missing.
         let five = of(&[(1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.0, 1, 20), (1.02, 1, 60), (1.06, 1, 80)]);
@@ -2510,31 +2614,90 @@ Item Level: 80
         assert_eq!(plan(&two(1.05), 900), (600, 625.0, vec![s(0, 50), s(1, 50), s(2, 500)], 3, 625.0));
         // Large numbers are counted in steps and still never come out short.
         let many = of(&[(1.0, 1, 7001), (1.0, 1, 7002), (1.0, 1, 7003), (1.02, 7, 14_000), (1.03, 1, 8000)].map(|(p, l, s)| (p * l as f64, l, s)));
-        let p = many.plan(21_001).unwrap();
+        let p = many.plan(21_001, false).unwrap();
         assert!(p.buy.pieces >= 21_001 && p.buy.from.len() == 2 && p.buy.divine <= p.cheapest_divine * EASE + 1e-6, "{p:?}");
         // The left out one has too few; that they only sell by the hundred is not why.
         let lots = of(&[(100.0, 100, 237), (1.02, 1, 900)]);
-        let p = lots.plan(300).unwrap();
+        let p = lots.plan(300, false).unwrap();
         assert_eq!(p.skipped.map(|x| (lots.listings[x.0].seller.clone(), x.1)), Some(("s0".into(), Skip::Short(200, 100))));
         // As many as asked for, but not all of them can be bought.
-        assert_eq!(lots.plan(237).unwrap().skipped.map(|x| x.1), Some(Skip::Short(200, 100)));
+        assert_eq!(lots.plan(237, false).unwrap().skipped.map(|x| x.1), Some(Skip::Short(200, 100)));
         // Whole lots that do not fit.
         let lots = of(&[(100.0, 100, 900), (1.02, 1, 900)]);
-        assert_eq!(lots.plan(150).unwrap().skipped.map(|x| x.1), Some(Skip::Lots(100)));
-        assert_eq!(lots.plan(50).unwrap().skipped.map(|x| x.1), Some(Skip::Least(100)));
+        assert_eq!(lots.plan(150, false).unwrap().skipped.map(|x| x.1), Some(Skip::Lots(100)));
+        assert_eq!(lots.plan(50, false).unwrap().skipped.map(|x| x.1), Some(Skip::Least(100)));
     }
 
     #[test]
     fn the_price_to_write_is_not_above_most_others() {
         let mut c = Check::scene(parse_clipboard(BOOTS).unwrap(), &json!({ "ilanlar": [] }));
-        assert_eq!(c.cheaper(), 0);
+        assert_eq!(c.cheaper(), None);
         c.listings = [24.0, 30.0, 30.0, 36.0, 46.0, 46.0, 61.0, 67.0, 91.0].iter().map(|ex| sale(ex / R.exalted, &[], &[])).collect();
         c.judge(json!("one"));
-        assert_eq!((c.note(R, true).unwrap().text.as_str(), c.cheaper()), ("~price 46 exalted", 4));
+        assert_eq!((c.note(R, true).unwrap().text.as_str(), c.cheaper()), ("~price 46 exalted", Some(4)));
+        // Listings in another order than the price are no part of the older estimate: nothing is claimed of them.
+        c.listings.iter_mut().for_each(|l| l.counted = false);
+        assert_eq!((c.cheaper(), c.uncounted()), (None, (0, 0)));
         // Bait is not counted, and 4.6 is written as 5.
         c.listings = [0.1, 4.2, 4.6, 4.8, 5.5, 4.4].iter().map(|d| sale(*d, &[], &[])).collect();
         c.judge(json!("one"));
-        assert_eq!((c.estimate.map(|e| (e.divine, e.samples)), c.cheaper()), (Some((4.6, 5)), 4));
+        assert_eq!((c.estimate.map(|e| (e.divine, e.samples)), c.cheaper()), (Some((4.6, 5)), Some(4)));
+        assert_eq!(c.uncounted(), (1, 0));
+        c.listings = (0..14).map(|n| sale(1.0 + n as f64 * 0.01, &[], &[])).collect();
+        c.judge(json!("one"));
+        assert_eq!(c.uncounted(), (0, 4));
+    }
+
+    #[test]
+    fn added_lines_survive_a_ready_made_search() {
+        let i = parse_clipboard(BOOTS).unwrap();
+        let first = rows(&i, &stats());
+        let free = Row { id: free_places("prefix"), min: Some(2.0), kind: ADDED.into(), value: None, ..field("a", "b", "2 open", 0.0, true) };
+        let (mut r, mut o) = apply(&i, &first, Preset::Taban, 10.0);
+        assert_eq!(o.rarity, "normal");
+        // A normal item has no modifiers, so with one asked for nothing could be found.
+        add(&mut r, &mut o, free.clone());
+        assert_eq!((o.rarity.as_str(), query(&i, &r, &o)["query"]["stats"][0]["filters"][0]["value"]["min"].as_f64()), ("nonunique", Some(2.0)));
+        let (mut again, mut o) = apply(&i, &first, Preset::Taban, 10.0);
+        keep_added(&r, &mut again, &mut o);
+        assert_eq!((again.iter().filter(|r| r.on && r.id == free.id).count(), o.rarity.as_str()), (1, "nonunique"));
+        // Where some lines may be missing the added one may not, and as many of the others are wanted as before.
+        let line = |n: usize| Row { id: format!("explicit.{n}"), ..free.clone() };
+        let mut r: Vec<Row> = (0..5).map(line).collect();
+        let mut o = Options { en_az: Some(4), ..options(&i, &r) };
+        add(&mut r, &mut o, free.clone());
+        assert_eq!((o.en_az, o.must(&free.id)), (Some(5), true));
+        remove(&mut r, &mut o, 5);
+        assert_eq!((o.en_az, o.sart.len(), r.len()), (Some(4), 0, 5));
+        // All of them stay all of them.
+        o.en_az = Some(5);
+        add(&mut r, &mut o, free);
+        assert_eq!((o.en_az, o.sart.len()), (Some(6), 0));
+    }
+
+    #[test]
+    fn a_unique_with_rolls_nobody_asked_for_is_trusted_less() {
+        let item = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n--------\n{ Unique Modifier }\n62(50-70)% increased Rarity of Items found\n").unwrap();
+        let l = |n: usize| json!({ "amount": 40 + n, "currency": "exalted", "divine": 0.13 + n as f64 * 0.001, "seller": format!("s{n}") });
+        let mut c = Check::scene(item, &json!({ "ilanlar": (0..9).map(l).collect::<Vec<_>>(), "toplam": 9, "tahmin": 0.13 }));
+        assert!(c.rolls_unasked(&c.rows));
+        assert_eq!(c.span().unwrap().trust, Trust::Some);
+        c.rows = apply(&c.item, &c.first, Preset::Birebir, 0.0).0;
+        assert_eq!((c.rolls_unasked(&c.rows), c.span().unwrap().trust), (false, Trust::High));
+    }
+
+    #[test]
+    fn selling_goes_with_the_cheapest_seller_but_not_below_the_exchange() {
+        let market = Market::rates(&[("divine", 1.0)]);
+        let mut c = regal(1);
+        assert_eq!(c.selling(), None);
+        let found: Vec<Value> = [(5.0, 100), (6.0, 90), (4.0, 1)].iter().enumerate().map(|(n, (pay, stock))| offer(&format!("s{n}"), *pay, "divine", 1, *stock)).collect();
+        c.take_offers(found.iter(), "", &market);
+        c.market = Some(Price { divine: 4.5, samples: 99, rough: false });
+        // The one with a single piece is bait.
+        assert_eq!(c.selling(), Some(5.0));
+        c.market = Some(Price { divine: 5.5, samples: 99, rough: false });
+        assert_eq!(c.selling(), Some(5.5));
     }
 
     #[test]
@@ -2559,30 +2722,30 @@ Item Level: 80
         let seller = |c: &Check, n: usize| c.listings[n].seller.clone();
         let mut c = of(&[(4.0, "exalted", 1, 1430), (1.0, "divine", 40, 400), (16.7, "exalted", 1, 36_540), (300.0, "exalted", 100, 500), (20.0, "exalted", 10, 5)]);
         // 7: the seller of hundreds is left out, and so is the one who has too few for a trade.
-        let p = c.plan(7).unwrap();
+        let p = c.plan(7, false).unwrap();
         assert_eq!((p.pay.len(), p.pay[0].amount, p.pay[0].currency.as_str(), p.dear), (1, 28.0, "exalted", 0));
         assert_eq!((p.cheapest_sellers, p.cheapest_divine), (1, p.buy.divine));
         assert_eq!(p.skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s4".into(), Skip::Stock)));
         c.listings.retain(|l| l.seller != "s4");
-        assert_eq!(c.plan(7).unwrap().skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s3".into(), Skip::Least(100))));
-        assert_eq!(c.plan(100).unwrap().skipped, None);
+        assert_eq!(c.plan(7, false).unwrap().skipped.map(|s| (seller(&c, s.0), s.1)), Some(("s3".into(), Skip::Least(100))));
+        assert_eq!(c.plan(100, false).unwrap().skipped, None);
         // Paid in what each asks for.
-        let p = c.plan(2330).unwrap();
+        let p = c.plan(2330, false).unwrap();
         let paid: Vec<_> = p.pay.iter().map(|x| (seller(&c, x.listing), x.pieces, x.amount, x.currency.as_str())).collect();
         assert_eq!(paid, [("s3".into(), 500, 1500.0, "exalted"), ("s0".into(), 1430, 5720.0, "exalted"), ("s1".into(), 400, 10.0, "divine")]);
         assert_eq!(p.pay[1].whisper, "@someone Hi, I'd like to buy your 1430 Regal Orb for my 5720 Exalted Orb in L");
         // More than there is at the going price.
-        let p = c.plan(5000).unwrap();
+        let p = c.plan(5000, false).unwrap();
         assert_eq!((p.fair, p.dear, p.there, p.buy.pieces), (2330, 2670, 38_870, 5000));
         assert!((p.dear_divine - 2670.0 * 16.7 * 0.005).abs() < 1e-6);
         // What is short is the stock, not a limit of ours.
-        assert_eq!(c.plan(99_999).unwrap().buy.pieces, 38_870);
-        assert_eq!(c.plan(20_000).unwrap().buy.pieces, 20_000);
+        assert_eq!(c.plan(99_999, false).unwrap().buy.pieces, 38_870);
+        assert_eq!(c.plan(20_000, false).unwrap().buy.pieces, 20_000);
         // Someone who is away is no seller, unless asked for.
         c.listings.iter_mut().filter(|l| l.seller == "s2").for_each(|l| l.online = false);
-        assert_eq!((c.plan(5000).unwrap().buy.pieces, c.plan(5000).unwrap().there), (2330, 2330));
+        assert_eq!((c.plan(5000, false).unwrap().buy.pieces, c.plan(5000, false).unwrap().there), (2330, 2330));
         c.options.durum = "any".into();
-        assert_eq!(c.plan(5000).unwrap().buy.pieces, 5000);
+        assert_eq!(c.plan(5000, false).unwrap().buy.pieces, 5000);
     }
 
     #[test]

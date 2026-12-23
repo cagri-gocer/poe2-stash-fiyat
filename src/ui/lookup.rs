@@ -6,7 +6,7 @@ use super::hud::{self, World};
 use super::kit::*;
 use crate::actions;
 use crate::app::App;
-use crate::check::{self, Check, Listing, Options, Plan, Preset, Row, Skip, Sort, Step};
+use crate::check::{self, ADDED, Check, Listing, Options, Plan, Preset, Row, Skip, Sort, Step};
 use crate::item::Rarity;
 use crate::lang::t;
 use crate::render::Rates;
@@ -29,9 +29,13 @@ pub struct Lookup {
     steps: HashMap<String, Vec<Step>>,
     /// How many of a stackable to buy, and the cheapest way: worked out anew when that or the listings change.
     want: Option<f64>,
-    buy: Option<((u32, u64), Option<Plan>)>,
-    /// How many of the listings the estimate does not rest on are in view, and how many further down.
-    left_out: (usize, usize),
+    buy: Option<((u32, u64, bool), Option<Plan>)>,
+    /// Buy the cheapest way, however many sellers that takes.
+    cheap: bool,
+    /// What the estimate was before the player's own rolls were searched for.
+    plain: Option<f64>,
+    /// What was made of a number that cannot be, and until when to say so.
+    told: Option<(String, f64)>,
 }
 
 type Search = (Vec<Row>, Options);
@@ -260,7 +264,8 @@ impl hud::Panel for Lookup {
             self.adding.clear();
             (self.want, self.buy) = (None, None);
             self.steps = c.rows.iter().map(|r| (r.id.clone(), check::ladder(&c.item, r))).filter(|s| !s.1.is_empty()).collect();
-            (self.open, self.more, self.left_out, self.draft) = (None, 0, (0, 0), Some(Draft::new(&c)));
+            (self.open, self.more, self.draft) = (None, 0, Some(Draft::new(&c)));
+            (self.cheap, self.plain, self.told) = (false, None, None);
         }
         let Some(x) = &mut self.draft else { return };
         if x.from.0 != c.rows || x.from.1 != c.options {
@@ -269,27 +274,26 @@ impl hud::Panel for Lookup {
         }
         let fresh = c.answers(&x.rows, &x.options);
         let week = page::week(w.app.lock().market().as_deref(), &c);
-        head(ui, w, &c, x, rates, fresh, week);
+        head(ui, w, &c, x, rates, fresh, week, self.plain);
         if small {
-            state(ui, &c, doing, (0, 0));
+            state(ui, &c, doing);
             return;
         }
         let fold = hud::place(self);
         let mut search = self.filters(ui, w, &c, fold.mods || c.bulk.is_some());
         // The trial has no site to ask, so there is always room.
         let alone = !c.busy && if actions::trial() { !c.error.as_deref().is_some_and(limit) } else { w.app.may_search_alone() };
-        let (mut sure, mut go) = (false, false);
+        let mut sure = false;
         if c.bulk.is_none() {
             sure = self.tools(ui, &c, alone, &fold);
             if fold.filters {
-                go = self.draft.as_mut().is_some_and(|x| presets(ui, w, &c, x));
+                self.draft.iter_mut().for_each(|x| presets(ui, w, &c, x));
             }
         }
         if c.bulk.is_some() || fold.filters {
             let (now, pressed) = self.options(ui, &c, alone, rates, version);
-            (go, sure) = (go | now, sure | pressed);
+            (search, sure) = (search | now, sure | pressed);
         }
-        search |= go;
         if let Some(x) = &mut self.draft {
             // Of a fixed height: what stands here must not move the listings.
             let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
@@ -297,6 +301,14 @@ impl hud::Panel for Lookup {
             if x.undo.is_some() && link(&mut ui, t("Gevşetmeyi geri al", "Undo loosening")).clicked() {
                 x.take_back();
                 search = true;
+            }
+            // Only where there are two ways to buy so many.
+            if !x.edited() && !c.busy && self.buy.as_ref().and_then(|b| b.1.as_ref()).is_some_and(|p| p.dear == 0 && p.fewest_sellers < p.cheapest_sellers) {
+                let label = if self.cheap { t("Az satıcıdan al", "Buy from few sellers") } else { t("En ucuzundan al", "Buy the cheapest way") };
+                if link(&mut ui, label).clicked() {
+                    self.cheap = !self.cheap;
+                    ui.ctx().request_repaint();
+                }
             }
             let o = &x.options;
             if fold.filters && x.undo.is_none() && !usual(&c, o, &w.app.lock().prefs) {
@@ -315,9 +327,17 @@ impl hud::Panel for Lookup {
             let wrong = check::problem(&x.rows).is_some();
             let warned = self.buy.as_ref().and_then(|b| caution(b.1.as_ref()?, b.0 .0, &c, rates));
             let waits = x.edited() && !c.busy;
+            let now = ui.input(|i| i.time);
+            let told = unread(&ui).map(|(_, s)| tf!("\"{s}\" sayı değil, eskisi kaldı", "\"{s}\" is no number, the old one stays"));
+            let told = told.or(self.told.as_ref().filter(|x| x.1 > now).map(|x| x.0.clone()));
+            if let Some((_, until)) = self.told.as_ref().filter(|x| x.1 > now) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(until - now + 0.05));
+            }
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if wrong {
                     text(ui, page::over_max(), 13.0, BAD);
+                } else if let Some(told) = &told {
+                    text(ui, told, 13.0, AMBER);
                 } else if waits && alone {
                     text(ui, t("Arama değişti: Ara'ya ya da Enter'a bas", "The search has changed: press Search or Enter"), 13.0, MOLTEN);
                 } else if waits {
@@ -330,7 +350,7 @@ impl hud::Panel for Lookup {
                         w.app.sort_on_site();
                     }
                 } else {
-                    state(ui, &c, doing, self.left_out);
+                    state(ui, &c, doing);
                 }
             });
         }
@@ -432,8 +452,10 @@ fn part(ui: &mut Ui, at: Pos2, room: f32, p: Part) -> (Response, f32) {
     (hand(resp).on_hover_text(p.tip), r.right())
 }
 
-/// Name, base and kind, each a filter of its own, and the price with how far to trust it.
-fn head(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft, r: Rates, fresh: bool, week: Option<f64>) {
+/// Name, base and kind, each a filter of its own, and the price with how far to trust it. `plain`: the
+/// price without a look at the rolls.
+#[allow(clippy::too_many_arguments)]
+fn head(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft, r: Rates, fresh: bool, week: Option<f64>, plain: Option<f64>) {
     // The line with the item level says it already.
     let leveled = x.rows.iter().any(|r| r.id.ends_with("/ilvl"));
     let o = &mut x.options;
@@ -444,7 +466,7 @@ fn head(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft, r: Rates, fresh: bool,
     let at = band(ui, i.rarity, if kind.is_some() && named { 80.0 } else { 66.0 });
     let left = at.left() + 12.0;
     // Every line of the price leaves its own room.
-    let [first, second, third] = worth(ui, c, at, r, fresh).map(|x| x - left - 12.0);
+    let [first, second, third] = worth(ui, c, at, r, fresh, plain).map(|x| x - left - 12.0);
     let mut y = at.top() + 7.0;
     let ink = rarity(i.rarity);
     let tip = |on: bool| if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Aramada değil. Tıkla: ekle", "Not in the search. Click to add it") };
@@ -508,19 +530,22 @@ fn head(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft, r: Rates, fresh: bool,
         if n == 0 || at + wide > left + third {
             continue;
         }
-        let id = format!("pseudo.pseudo_number_of_empty_{id}_mods");
+        let id = check::free_places(id);
         let own = x.rows.iter().position(|r| r.id == id);
         let on = own.is_some_and(|n| x.rows[n].on);
-        let tip = if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Yalnız boş yeri de olanları ara: craft için", "Search only for those with a free place too, to craft on") };
+        let tip = if on { t("Aramada. Tıkla: çıkar", "In the search. Click to leave it out") } else { t("Yalnız en az bu kadar boş yeri olanları ara: craft için", "Search only for those with as many free places, to craft on") };
         let (resp, end) = part(ui, pos2(at, y), wide, Part { label: &label, on, font: body(SMALL), ink: INK, tip });
         at = end + 12.0;
         if resp.clicked() {
             match own {
-                Some(n) if on => drop(x.rows.remove(n)),
-                Some(n) => x.rows[n].on = true,
+                Some(n) if on => check::remove(&mut x.rows, &mut x.options, n),
+                Some(own) => {
+                    let row = Row { min: Some(n as f64), ..x.rows[own].clone() };
+                    check::add(&mut x.rows, &mut x.options, row);
+                }
                 // Only what the site knows can be asked of it.
                 None => match known_stats(w).into_iter().find(|s| s.id == id) {
-                    Some(s) => x.rows.push(Row { min: Some(1.0), ..added(&s) }),
+                    Some(s) => check::add(&mut x.rows, &mut x.options, Row { min: Some(n as f64), ..added(&s) }),
                     None => w.app.lock().tell(t("Trade sitesinin mod listesi henüz gelmedi", "The trade site's list of modifiers has not come yet")),
                 },
             }
@@ -546,7 +571,7 @@ fn warnings(ui: &mut Ui, c: &Check) {
     }
     let new = c.unknown_mods();
     if !new.is_empty() {
-        let line = tf!("Trade sitesinin tanımadığı {} mod aramaya katılmadı: {}", "{} modifiers the trade site does not know are not searched for: {}", new.len(), new.join(", "));
+        let line = tf!("Trade sitesinin tanımadığı {} mod aramaya katılmadı: {}", "Not searched for, the trade site does not know them ({}): {}", new.len(), new.join(", "));
         ui.add(Label::new(RichText::new(&line).font(body(13.0)).color(AMBER)).truncate()).on_hover_text(new.join("\n"));
     }
 }
@@ -602,22 +627,24 @@ fn kind_name(category: &str) -> String {
     .into()
 }
 
-/// How many ask less than the price to write, and what sells at once: the two things that decide on it.
-fn advice(c: &Check, r: Rates) -> String {
-    if !page::estimated(c) {
-        return page::rush(c, r).unwrap_or_default();
-    }
-    let below = match c.cheaper() {
+/// Why this price, in few words: the listings it is the middle of, and how many of them ask less.
+/// Nothing where it does not rest on the listings on show.
+fn reason(c: &Check) -> Option<(String, String)> {
+    let below = match c.cheaper().filter(|_| page::estimated(c))? {
         0 => t("daha ucuzu yok", "none is cheaper").into(),
         1 => t("1 ilan daha ucuz", "1 listing is cheaper").into(),
         n => tf!("{n} ilan daha ucuz", "{n} listings are cheaper"),
     };
-    [Some(below), page::rush(c, r)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    let from = match c.estimate?.samples {
+        0 | 1 => t("tek benzer ilandan", "from the one similar listing").into(),
+        n => tf!("benzer {n} ilanın ortası", "middle of {n} similar"),
+    };
+    Some((from, below))
 }
 
 /// The price to write at the right of the band, what speaks for less under it, and dimmer what most ask and
 /// how far to trust it; returns where each line begins.
-fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
+fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool, plain: Option<f64>) -> [f32; 3] {
     let p = ui.painter();
     let dim = |c: Color32| if fresh { c } else { fade(c, PALE) };
     let edge = at.right() - 14.0;
@@ -635,22 +662,21 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let big = p.layout_no_wrap(big, display(26.0), gold);
     let mut one = edge - big.size().x;
     p.galley(pos2(one, top), big, gold);
+    // The number is for one of them, or what to write; the short word where the name is long.
     let say = if page::one_of_many(c, r.exalted) {
-        // The number is for one of them.
-        t("tanesi", "each")
+        [t("tanesi", "each"); 2]
     } else if c.note(r, true).is_some() && fresh {
-        t("yazılacak fiyat", "price to write")
+        [t("yazılacak fiyat", "price to write"), t("yaz", "write")]
     } else {
-        ""
+        [""; 2]
     };
-    if !say.is_empty() {
-        let g = p.layout_no_wrap(say.into(), body(13.5), dim(INK2));
-        // The name comes first.
+    if !say[0].is_empty() {
         let long = p.layout_no_wrap(c.item.label().into(), display(20.0), INK).size().x + 40.0;
-        if one - 8.0 - g.size().x > at.left() + long {
-            one -= 8.0 + g.size().x;
-            p.galley(pos2(one, top + 12.0), g, dim(INK2));
-        }
+        let word = |s: &str| p.layout_no_wrap(s.into(), body(13.5), dim(INK2));
+        let full = word(say[0]);
+        let g = if one - 8.0 - full.size().x > at.left() + long { full } else { word(say[1]) };
+        one -= 8.0 + g.size().x;
+        p.galley(pos2(one, top + 12.0), g, dim(INK2));
     }
     let earlier = match guess.and_then(|g| g.at) {
         Some(at) => tf!("eski fiyat, {}", "old price, {}", old(Some(crate::app::unix_now().saturating_sub(at)))),
@@ -670,16 +696,28 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
         }
         x + 10.0
     };
-    let rush = if page::stackable(c) { page::rush(c, r).unwrap_or_default() } else { advice(c, r) };
+    let rush = page::rush(c, r).unwrap_or_default();
     let other = page::beside(c, r, asked.as_ref().map_or("", |a| a.1)).join(" · ");
     let most = page::range(c, r.exalted).unwrap_or_default();
-    // Without a second price the word on trust moves up, and leaves the last line to what most ask.
-    let up = if rush.is_empty() { (word, 13.0, ink) } else { ("", 13.0, ink) };
-    let down = if rush.is_empty() { ("", 13.0, ink) } else { (word, 13.0, ink) };
+    // What of a unique was not looked at says more than who is cheaper.
+    let warn = (c.best().is_some() && c.rolls_unasked(&c.rows)).then(|| t("roll'lara bakılmadı", "rolls not looked at").to_string());
+    let warned = warn.is_some();
+    let (why, told) = match reason(c).filter(|_| fresh && !page::stackable(c)) {
+        _ if !fresh => (String::new(), String::new()),
+        Some((from, below)) => (from, warn.or(plain.map(|p| tf!("roll'lara bakmadan {}", "{} without the rolls", cost(Some(p), r)))).unwrap_or(below)),
+        None if page::stackable(c) => (rush.clone(), String::new()),
+        None => (String::new(), warn.unwrap_or_default()),
+    };
+    // Without a reason the word on trust moves up, and leaves the last line to what most ask.
+    let alone = why.is_empty() && told.is_empty();
+    let up = if alone { (word, 13.0, ink) } else { ("", 13.0, ink) };
+    let down = if alone { ("", 13.0, ink) } else { (word, 13.0, ink) };
+    // The small panel has no button at its foot that says what sells fast.
+    let last = if at.width() < 450.0 && !alone && !rush.is_empty() && !page::stackable(c) { &rush } else { &most };
     let shade = if c.item.stack > 1 { INK } else { INK2 };
     // Beside the advice there is no room for the sum in another coin: its tip has it.
-    let (other, more) = if rush.is_empty() || page::stackable(c) { (other, String::new()) } else { (String::new(), other) };
-    let out = [one, line(30.0, &[(&rush, 13.5, dim(INK)), up, (&other, 13.0, dim(shade))]), line(47.0, &[down, (&most, 13.0, dim(INK2))])];
+    let (other, more) = if alone || page::stackable(c) { (other, String::new()) } else { (String::new(), other) };
+    let out = [one, line(30.0, &[(&told, 13.0, if warned { AMBER } else { dim(INK) }), (&why, 13.0, dim(INK)), up, (&other, 13.0, dim(shade))]), line(47.0, &[down, (last, 13.0, dim(INK2))])];
     if c.note(r, true).is_some() {
         let spot = Rect::from_min_max(pos2(out[1].min(out[0]), at.top()), at.max);
         tip(ui.interact(spot, ui.id().with("fiyat"), Sense::hover()), &[more, page::how().into()]);
@@ -687,9 +725,10 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     out
 }
 
-fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
+/// The ready-made searches. One that is chosen waits for "Search", as every other change does.
+fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) {
     if c.first.is_empty() && !c.item.priced_by_mods() {
-        return false;
+        return;
     }
     let mut chosen = None;
     let share = w.app.lock().prefs.fiyat_pay;
@@ -708,11 +747,16 @@ fn presets(ui: &mut Ui, w: &World, c: &Check, x: &mut Draft) -> bool {
             }
         }
     });
-    let Some(p) = chosen else { return false };
-    let (rows, options) = check::apply(&c.item, &c.first, p, share);
+    if let Some(p) = chosen {
+        ready_made(c, x, p, share);
+    }
+}
+
+fn ready_made(c: &Check, x: &mut Draft, p: Preset, share: f64) {
+    let (mut rows, options) = check::apply(&c.item, &c.first, p, share);
     x.options = page::keep_sale(options, &x.options);
+    check::keep_added(&x.rows, &mut rows, &mut x.options);
     x.rows = rows;
-    true
 }
 
 // ---- the lines ----
@@ -736,7 +780,8 @@ fn bound(ui: &mut Ui, id: impl std::hash::Hash, v: &mut Option<f64>, base: Optio
         }
         ui.input_mut(|i| (i.raw_scroll_delta, i.smooth_scroll_delta) = (Vec2::ZERO, Vec2::ZERO));
     }
-    f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter))
+    // What could not be read is not searched for.
+    f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) && unread(ui).is_none_or(|u| u.0 != f.id)
 }
 
 /// One notch of the wheel: about a twentieth, whole steps for all but small fractions.
@@ -789,7 +834,7 @@ impl Lookup {
                 let id = x.rows[n].id.clone();
                 x.options.toggle_must(&id);
             }
-            Some((n, Todo::Drop)) => drop(x.rows.remove(n)),
+            Some((n, Todo::Drop)) => check::remove(&mut x.rows, &mut x.options, n),
             Some((n, Todo::Tier(step))) => check::pick_tier(&mut x.rows, n, &step),
             None => {}
         }
@@ -823,10 +868,7 @@ impl Lookup {
             }
         }
         if let Some(s) = chosen.and_then(|n| found.get(n)) {
-            match x.rows.iter_mut().find(|r| r.id == s.id) {
-                Some(r) => r.on = true,
-                None => x.rows.push(added(s)),
-            }
+            check::add(&mut x.rows, &mut x.options, added(s));
             self.adding.clear();
         }
         search
@@ -854,6 +896,16 @@ impl Lookup {
         if pill(ui, t("Filtreler", "Filters"), at.filters).on_hover_text(tip).clicked() {
             hud::change(&Lookup::default(), |p| p.filters = !p.filters);
         }
+        // Never by itself: it asks the site once more.
+        let mut rolls = false;
+        if c.rolls_unasked(&x.rows) && !c.busy && c.link.is_some() {
+            let tip = t("Bütün modları en az bu eşyadaki değerlerle arar: siteye bir istek", "Searches for every modifier at least as high as here: one request to the site");
+            if link(ui, t("Roll'larımla ara", "Search with my rolls")).on_hover_text(tip).clicked() {
+                ready_made(c, x, Preset::Birebir, 0.0);
+                self.plain = c.best().map(|b| b.divine);
+                rolls = true;
+            }
+        }
         // Nothing that narrows the search may do so unseen: what the player chose in amber, the usual dimmer.
         let own = unusual(c, x);
         let usual: Vec<String> = narrowing(c, x).into_iter().filter(|s| !own.contains(s)).collect();
@@ -872,7 +924,7 @@ impl Lookup {
                 hud::change(&Lookup::default(), |p| p.filters = true);
             }
         }
-        sure
+        sure || rolls
     }
 
     /// What is asked of the listing rather than the item. Returns whether to search, and whether even if nothing changed.
@@ -900,10 +952,12 @@ impl Lookup {
                         muted(ui, t("Kaç tane", "How many"));
                         let mut on = true;
                         bound(ui, ("kaç tane", c.id), &mut self.want, Some(c.item.stack as f64), &mut on, "", t("Kaç tane", "How many"));
-                        self.want = self.want.filter(|v| *v >= 1.0).map(f64::floor);
-                        let want = self.want.map(|v| v.min(1e6) as u32);
-                        if self.buy.as_ref().map(|b| b.0) != want.map(|w| (w, version)) {
-                            self.buy = want.map(|w| ((w, version), c.plan(w)));
+                        let want = self.want.filter(|v| *v >= 1.0 && v.fract() == 0.0).map(|v| v.min(1e6) as u32);
+                        if self.want.is_some() && want.is_none() {
+                            text(ui, t("tam sayı yaz, en az 1", "a whole number, at least 1"), 13.0, BAD);
+                        }
+                        if self.buy.as_ref().map(|b| b.0) != want.map(|w| (w, version, self.cheap)) {
+                            self.buy = want.map(|w| ((w, version, self.cheap), c.plan(w, self.cheap)));
                         }
                         if let (Some(want), Some((_, found))) = (want, &self.buy) {
                             let (line, ink, tip) = cheapest(found.as_ref().map(|p| &p.buy), want, rates);
@@ -929,6 +983,8 @@ impl Lookup {
                         search |= bound(ui, ("en az", c.id), &mut v, None, &mut on, "", t("En az kaç mod", "At least how many mods"));
                         if on {
                             o.en_az = v.filter(|v| *v >= 1.0).map(|v| (v as usize).min(chosen));
+                            let until = ui.input(|i| i.time) + TOLD;
+                            self.told = v.and_then(|v| not_so(v, chosen)).map(|s| (s, until));
                         }
                         muted(ui, tf!("/ {chosen} mod", "of {chosen} mods"));
                     });
@@ -968,7 +1024,6 @@ impl Lookup {
         // Where the player's own price would stand; none where they are not in the order of price.
         let own = c.best().map(|b| b.divine).filter(|_| some && c.options.sira == Sort::Fiyat && !c.options.ters);
         let place = own.and_then(|own| c.listings.iter().position(|l| l.divine.is_some_and(|v| v >= own))).filter(|n| *n > 0);
-        let mut left_out = (0, 0);
         let out = ScrollArea::vertical().id_salt(("ilanlar", c.id)).auto_shrink(false).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing.y = 1.0;
@@ -977,6 +1032,10 @@ impl Lookup {
                 ui.set_opacity(0.9);
             }
             for (n, l) in c.listings.iter().enumerate() {
+                if place == Some(n) && self.open == Some(n - 1) {
+                    // The tag stands above the line, where the buttons of the one unfolded are.
+                    ui.add_space(15.0);
+                }
                 let pressed = ui.scope(|ui| {
                     let out = some && counted.get(n) == Some(&false);
                     if out {
@@ -985,10 +1044,6 @@ impl Lookup {
                     listing(ui, n, l, r, measure, self.take(n), self.open == Some(n), &cols, &picked, out)
                 });
                 let at = pressed.response.rect;
-                if some && counted.get(n) == Some(&false) {
-                    // Half a line in view is a line in view.
-                    if ui.clip_rect().contains(at.center()) { left_out.0 += 1 } else if at.center().y > ui.clip_rect().bottom() { left_out.1 += 1 }
-                }
                 if place == Some(n) {
                     mark(ui, at, cols.worth, &page::asking(c, r).map_or(String::new(), |a| format!("{} {}", a.0, a.1)));
                 }
@@ -1008,10 +1063,6 @@ impl Lookup {
             ui.painter().text(at.center(), Align2::CENTER_CENTER, label, body(13.0), if resp.hovered() { MOLTEN } else { INK2 });
             hand(resp).clicked()
         });
-        if self.left_out != left_out {
-            self.left_out = left_out;
-            ui.ctx().request_repaint();
-        }
         // Reaching the end asks once by itself; should that fail, pressing the line asks again.
         let end = out.state.offset.y > 0.0 && out.state.offset.y + out.inner_rect.height() > out.content_size.y - 40.0;
         let wants = out.inner || end && alone && self.more != c.listings.len();
@@ -1019,6 +1070,16 @@ impl Lookup {
             self.more = c.listings.len();
         }
         false
+    }
+}
+
+/// What is made of a number of modifiers that cannot be.
+fn not_so(v: f64, chosen: usize) -> Option<String> {
+    match v {
+        v if v < 1.0 => Some(tf!("En az 1 olur: {chosen} modun hepsi aranıyor", "It takes at least 1: all {chosen} mods are asked for")),
+        v if v > chosen as f64 => Some(tf!("{chosen} mod seçili: en çok {chosen} olur", "{chosen} mods are chosen: it takes {chosen} at most")),
+        v if v.fract() != 0.0 => Some(tf!("Tam sayı olur: {} aranıyor", "It takes a whole number: {} are asked for", v as usize)),
+        _ => None,
     }
 }
 
@@ -1083,9 +1144,8 @@ fn narrowing(c: &Check, x: &Draft) -> Vec<String> {
         .filter(|(_, v, all)| v != all)
         .map(|(list, v, _)| chosen(list, v))
         .collect();
-    let known = x.rows.iter().any(|r| r.range.is_some());
-    let rolls = |r: &Row| !r.id.starts_with("alan:") && r.value.is_some() && (!known || r.range.is_some_and(|(a, b)| a != b));
-    if c.item.rarity == Rarity::Unique && x.rows.iter().any(rolls) && !x.rows.iter().any(|r| r.on && rolls(r)) {
+    // Once there is a price it says so itself, beside the button that asks for them.
+    if c.link.is_none() && c.rolls_unasked(&x.rows) {
         out.insert(0, t("roll'lar aranmıyor", "rolls not searched").into());
     }
     out
@@ -1130,10 +1190,15 @@ fn caution(p: &Plan, want: u32, c: &Check, r: Rates) -> Option<(String, Color32)
     if !short.is_empty() {
         return Some((short.trim_end().into(), AMBER));
     }
-    // The plan asks as few sellers as it can; what the cheapest way would save is said.
-    if p.cheapest_sellers > p.buy.from.len() {
-        let (less, unit) = total((p.buy.divine - p.cheapest_divine).max(0.0), p.buy.pieces, true, r.exalted);
-        return Some((tf!("En az satıcılı yol bu; {} satıcıdan alırsan {less} {unit} daha ucuz", "This way asks the fewest sellers; from {} sellers it is {less} {unit} cheaper", p.cheapest_sellers), INK2));
+    // Two ways to choose from: what the other would change.
+    if p.cheapest_sellers > p.fewest_sellers {
+        let (off, unit) = total((p.fewest_divine - p.cheapest_divine).max(0.0), p.buy.pieces, true, r.exalted);
+        let (few, all) = (p.fewest_sellers, p.cheapest_sellers);
+        return Some((if p.buy.divine <= p.cheapest_divine + 1e-9 {
+            tf!("En ucuz yol, {all} satıcıdan; {few} satıcıdan alırsan {off} {unit} fazla", "The cheapest way, from {all}; from {few} it is {off} {unit} more")
+        } else {
+            tf!("{few} satıcıdan; en ucuz yol {all} satıcıdan, {off} {unit} daha az", "From {few}; the cheapest way is from {all}, {off} {unit} less")
+        }, INK2));
     }
     let (n, why) = p.skipped?;
     let l = c.listings.get(n)?;
@@ -1322,9 +1387,6 @@ fn tiers(tag: &Response, steps: &[Step]) -> Option<Step> {
     chosen
 }
 
-/// Kind of a line the player added; only these can be removed again.
-const ADDED: &str = "eklenen";
-
 /// What a line asks of the whole search.
 enum Todo {
     Drop,
@@ -1424,7 +1486,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         right = p.text(pos2(right, y), Align2::RIGHT_CENTER, kind, body(TINY), INK2).left() - 8.0;
     }
     if let Some(on) = must {
-        let g = ui.painter().layout_no_wrap(t("şart", "must").into(), body(TINY), if on { MOLTEN } else { INK2 });
+        let g = ui.painter().layout_no_wrap(if on { t("şart", "must") } else { t("şart değil", "optional") }.into(), body(TINY), if on { MOLTEN } else { INK2 });
         let spot = Rect::from_min_max(pos2(right - g.size().x - 12.0, y - 9.0), pos2(right, y + 9.0));
         let tag = ui.interact(spot, ui.id().with(("şart", id)), Sense::click());
         name(ui, &tag, &format!("{}: {}", t("şart", "must"), r.text));
@@ -1450,8 +1512,8 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
     enter
 }
 
-/// What the site answered, in one line. `out`: how many listings in view and below do not count.
-fn state(ui: &mut Ui, c: &Check, doing: Option<String>, out: (usize, usize)) {
+/// What the site answered, in one line.
+fn state(ui: &mut Ui, c: &Check, doing: Option<String>) {
     if c.busy {
         text(ui, doing.unwrap_or(t("İlanlar aranıyor…", "Searching the listings…").into()), 13.0, MOLTEN);
     } else if let Some(e) = &c.error {
@@ -1462,16 +1524,15 @@ fn state(ui: &mut Ui, c: &Check, doing: Option<String>, out: (usize, usize)) {
         let age = crate::app::unix_now().saturating_sub(c.seen);
         let age = if age >= 60 { format!(" · {}", old(Some(age))) } else { String::new() };
         ui.ctx().request_repaint_after(std::time::Duration::from_secs(30));
-        // Only of what can be seen, or where to look for it.
-        let left = match out {
+        let left = match c.uncounted() {
             (0, 0) => String::new(),
-            (n, 0) => tf!(" · soluk {n} ilan sayılmadı", " · the {n} dimmed do not count"),
-            (0, n) => tf!(" · aşağıda {n} ilan sayılmadı", " · {n} further down do not count"),
-            (n, m) => tf!(" · soluk {n}, aşağıda {m} ilan sayılmadı", " · {n} dimmed and {m} further down do not count"),
+            (n, 0) => tf!(" · {n} ilan sayılmadı: fiyatı çok aykırı", " · {n} left out: price far off"),
+            (0, n) => tf!(" · {n} ilan sayılmadı: en ucuz 10'a bakılır", " · {n} left out: only the cheapest 10 count"),
+            (n, m) => tf!(" · {} ilan sayılmadı: aykırı ya da ilk 10 dışı", " · {} left out: far off or past the cheapest 10", n + m),
         };
         let r = ui.add(Label::new(RichText::new(format!("{}{left}{age}{more}", page::came(c))).font(body(13.0)).color(INK2)).truncate());
         if !left.is_empty() {
-            r.on_hover_text(t("Tahmin öbürlerinden çıktı: yalnız en ucuzlara bakılır, çok aykırı fiyatlar atılır", "The estimate comes from the others: only the cheapest count, without prices far off"));
+            r.on_hover_text(t("Tahmin en ucuz 10 ilandan çıkar; ortadakinin 2,5 katından pahalı ya da yarısından çok ucuz olanlar atılır. Sayılmayanlar listede soluk durur.", "The estimate comes from the cheapest 10, without those above 2.5 times or below 0.4 times the middle one. Listings that do not count are dimmed."));
         }
     } else if c.link.is_some() {
         muted(ui, t("0 ilan", "0 listings"));
@@ -1636,7 +1697,7 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
         put(cols.values[n], cols.values[n] + VALUE, &heads[n], Some(Sort::Mod(r.id.clone())), &tip);
     }
     if !bulk {
-        put(cols.level, cols.age, t("Sv", "Lvl"), Some(Sort::Seviye), t("En yüksek eşya seviyesi önce", "Highest item level first"));
+        put(cols.level, cols.age, "ilvl", Some(Sort::Seviye), t("En yüksek eşya seviyesi önce", "Highest item level first"));
     }
     put(cols.age, cols.seller, t("İlan", "Listed"), Some(Sort::Yeni), t("En yeni önce", "Newest first"));
     put(cols.seller, cols.end, t("Satıcı", "Seller"), None, "");
@@ -1708,6 +1769,9 @@ fn details(ui: &mut Ui, w: &World, c: &Check, l: &Listing, take: Option<&check::
     Frame::new().fill(DEEP).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
+        if !l.base.is_empty() {
+            text(ui, &l.base, 13.5, INK);
+        }
         page::traits(ui, l, &page::own_values(c), true);
         ui.add_space(3.0);
         row(ui, |ui| {
@@ -1745,7 +1809,14 @@ fn foot(ui: &mut Ui, w: &World, c: &Check, fresh: bool) {
         if link(ui, "poe2db").clicked() {
             site(w, &c.item.wiki());
         }
-        page::note_btn(ui, c, rates, fresh, false);
+        let selling = c.selling().filter(|_| fresh);
+        if selling.is_none() || c.note(rates, true).is_some() {
+            page::note_btn(ui, c, rates, fresh, false);
+        }
+        if let Some(v) = selling {
+            let tip = t("Stoğu yeterli en ucuz satıcıyla aynı; oyun içi borsanın verdiğinin altına inmez", "The same as the cheapest seller with a fair stock, but no less than the in-game exchange pays");
+            text(ui, tf!("Satacaksan tanesi: {}", "To sell, each: {}", page::single(c, v, rates.exalted)), 13.0, INK).on_hover_text(tip);
+        }
         if link(ui, t("Pencerede aç", "Open in the window")).clicked() {
             w.app.lock().lookup = false;
             super::shell::front();
@@ -1809,16 +1880,37 @@ mod tests {
     }
 
     #[test]
+    fn the_reason_is_given_only_where_there_is_one() {
+        let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Rare\nX Y\nGold Ring\n--------\nItem Level: 80\n").unwrap();
+        let of = |old: bool| {
+            let l = |d: f64| serde_json::json!({ "amount": d, "currency": "divine", "divine": d });
+            Check::scene(item.clone(), &serde_json::json!({ "ilanlar": [l(1.0), l(1.2), l(1.4)], "tahmin": 1.2, "eski": old }))
+        };
+        assert_eq!(reason(&of(false)), Some(("benzer 3 ilanın ortası".into(), "1 ilan daha ucuz".into())));
+        // An estimate from an earlier search says nothing of the listings on show.
+        assert_eq!(reason(&of(true)), None);
+    }
+
+    #[test]
+    fn numbers_of_modifiers_that_cannot_be_are_answered() {
+        assert_eq!(not_so(9.0, 3).unwrap(), "3 mod seçili: en çok 3 olur");
+        assert!(not_so(0.0, 3).is_some() && not_so(2.5, 3).is_some() && not_so(2.0, 3).is_none());
+    }
+
+    #[test]
     fn what_is_folded_is_counted_as_what_it_is() {
         let row = |id: &str, kind: &str, on| Row { id: id.into(), kind: kind.into(), on, ..draft().rows[0].clone() };
         let rows = [row("explicit.a", "explicit", true), row("explicit.b", "explicit", false), row("alan:type_filters/ilvl", "ozellik", false), row("pseudo.c", "toplam", false)];
         assert_eq!(folded(&rows, &[]), (1, 2));
         let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
-        let c = Check::scene(item, &serde_json::json!({}));
+        let mut c = Check::scene(item, &serde_json::json!({}));
         let mut x = Draft::new(&c);
         (x.options.durum, x.options.corrupted) = ("securable".into(), String::new());
         assert_eq!(narrowing(&c, &x), ["Anında satın al"]);
         x.rows = vec![Row { on: false, range: Some((50.0, 70.0)), ..rows[1].clone() }];
+        // Once searched, the button that asks for them stands there instead.
+        assert_eq!(narrowing(&c, &x), ["Anında satın al"]);
+        c.link = None;
         assert_eq!(narrowing(&c, &x), ["roll'lar aranmıyor", "Anında satın al"]);
         x.rows[0].on = true;
         assert_eq!(narrowing(&c, &x).len(), 1);

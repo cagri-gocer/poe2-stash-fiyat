@@ -1182,15 +1182,20 @@ pub fn traits(ui: &mut egui::Ui, l: &Listing, own: &std::collections::HashMap<St
     }
     // Lines as close as those without a comparison.
     let tall = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 0.0);
-    for (t, tier) in &l.mods {
+    for (n, (t, tier)) in l.mods.iter().enumerate() {
         let m = Mod { kind: String::new(), text: t.clone(), stat_id: None, tier: tier.clone(), roll: None, range: None };
-        let Some((by, ink)) = versus(t, own) else {
+        let than = versus(t, own);
+        if than.is_none() && !l.implicit(n) {
             mod_line(ui, &m);
             continue;
-        };
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             mod_line(ui, &m);
+            if l.implicit(n) {
+                text(ui, "implicit", SMALL, INK2);
+            }
+            let Some((by, ink)) = than else { return };
             text(ui, by, SMALL, ink).on_hover_text(crate::lang::t("Senin eşyana göre", "Compared with your item"));
         });
     }
