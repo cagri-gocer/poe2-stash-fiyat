@@ -11,7 +11,7 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 ## What does it do for you?
 
-- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Change the modifiers searched for and their min/max and press **Search**; the other modifiers and the filters are one click away. When buying currency, type how many you want and it marks the cheapest sellers.
+- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Change the modifiers searched for and their min/max and press **Search**; the other modifiers and the filters are one click away. When buying currency, type how many you want and it shows whom to buy from and how many from each.
 - **See how many divines your stash is worth:** it counts your public tabs and writes the prices over the items in the game.
 - **Sell with less typing:** an incoming offer becomes a card over the game; invite, open trade, say thanks.
 - **Keep track of your maps:** maps per hour, average time, deaths, and how many divines an hour your stash grew.

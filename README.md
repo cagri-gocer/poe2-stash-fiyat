@@ -11,7 +11,7 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 ## Ne işine yarar?
 
-- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Aranan modları ve en az/en çok değerlerini değiştirip **Ara** dersin; öbür modlar ve filtreler birer tık uzakta. Currency alırken kaç tane istediğini yaz, en ucuz satıcıları işaretlesin.
+- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Aranan modları ve en az/en çok değerlerini değiştirip **Ara** dersin; öbür modlar ve filtreler birer tık uzakta. Currency alırken kaç tane istediğini yaz, hangi satıcıdan kaç tane alacağını göstersin.
 - **Stash'in kaç divine, öğren:** public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar.
 - **Satışları kolaylaştır:** gelen teklif oyunun üstünde bir kart olur; davet et, trade aç, teşekkür et.
 - **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler, stash'inin saatte kaç divine arttığı.
