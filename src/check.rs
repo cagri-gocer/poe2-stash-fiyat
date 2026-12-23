@@ -1579,7 +1579,9 @@ impl Check {
                 at += 1;
             }
         }
-        Some((v[at].min(low), at > 0))
+        let price = v[at].min(low);
+        // Many equal listings may lie above the estimate: selling in a hurry never asks for more.
+        Some((self.best().map_or(price, |b| price.min(b.divine)), at > 0))
     }
 
     /// Currency changes hands on the in-game exchange, and the price list knows its rates. What sellers
@@ -2391,6 +2393,17 @@ Item Level: 80
         c.estimate = Some(Price { divine: 0.1, samples: 8, rough: false });
         assert!(c.answers(&c.rows, &c.options));
         assert!(!c.answers(&c.rows, &Options { odeme: "chaos".into(), ..c.options.clone() }));
+    }
+
+    #[test]
+    fn a_quick_sale_never_asks_for_more() {
+        // Seen in the game: 33 ex estimated, many listings at 34 ex.
+        let item = item::parse_clipboard("Item Class: Belts\nRarity: Rare\nSoul Lock\nRawhide Belt\n--------\nItem Level: 81\n").unwrap();
+        let l = serde_json::json!({ "amount": 3, "currency": "chaos", "divine": 34.0 / 300.0 });
+        let c = Check::scene(item, &serde_json::json!({ "ilanlar": vec![l; 9], "toplam": 9, "tahmin": 32.9 / 300.0 }));
+        let r = Rates { exalted: 300.0, chaos: 27.0 };
+        assert_eq!(c.note(r, true).unwrap().amount, 33);
+        assert!(c.quick_note(r).is_none(), "{:?}", c.quick_note(r));
     }
 
     #[test]

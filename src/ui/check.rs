@@ -111,7 +111,7 @@ pub fn rush(c: &Check, rates: Rates) -> Option<String> {
     let price = match c.quick_note(rates) {
         Some(n) => format!("{} {}", whole(n.amount as f64), coin(n.currency)),
         // Worth less than any note can say, or sold in stacks.
-        None if c.note(rates, true).is_none() => single(c, c.quick()?.0, rates.exalted),
+        None if c.note(rates, true).is_none() => single(c, c.quick().filter(|q| c.best().is_none_or(|b| q.0 < b.divine))?.0, rates.exalted),
         None => return None,
     };
     Some(tf!("acele satış {price}", "rush sale {price}"))
