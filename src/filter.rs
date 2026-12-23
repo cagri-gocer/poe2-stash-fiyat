@@ -197,6 +197,45 @@ pub fn judge(blocks: &[Block], d: &Drop) -> Verdict {
     v
 }
 
+/// What a filter does with the look of something when nothing hides it, key by key as it is written.
+type Style = BTreeMap<String, Vec<String>>;
+
+/// How the filter's own rules would show something they hide. `None` if only a rule about anything at
+/// all would show it, which is the filter's way of marking what it does not know.
+pub fn own_style(blocks: &[Block], d: &Drop) -> Option<Style> {
+    let (mut style, mut named) = (Style::new(), false);
+    for b in blocks.iter().filter(|b| b.show && level_of(&b.note).is_none()) {
+        if !b.conditions.iter().all(|c| c.met(d)) {
+            continue;
+        }
+        style.extend(b.actions.iter().cloned());
+        named |= !b.goes_on && b.conditions.iter().any(|c| ["BaseType", "Class"].contains(&c.key.as_str()));
+        if !b.goes_on {
+            break;
+        }
+    }
+    Some(style).filter(|s| named && !s.is_empty())
+}
+
+/// The stack sizes at which the filter's own rules about something change, largest first.
+fn steps(blocks: &[Block], d: &Drop) -> Vec<u32> {
+    let about = |b: &&Block| b.show && level_of(&b.note).is_none() && b.conditions.iter().filter(|c| c.key == "BaseType").any(|c| c.met(d));
+    let mut out: Vec<u32> = blocks.iter().filter(about).flat_map(|b| &b.conditions).filter(|c| c.key == "StackSize").filter_map(|c| {
+        let n: u32 = c.values.first()?.parse().ok()?;
+        // Another look begins one above such a limit.
+        Some(n + u32::from(matches!(c.op.as_str(), ">" | "<=")))
+    }).collect();
+    out.sort_by_key(|n| std::cmp::Reverse(*n));
+    out.dedup();
+    out
+}
+
+fn style_lines(s: &Style) -> Vec<String> {
+    // The name of a sound file may hold spaces.
+    let word = |w: &String| if w.chars().all(|c| c.is_ascii_alphanumeric()) { w.clone() } else { format!("\"{w}\"") };
+    s.iter().map(|(k, w)| std::iter::once(k.clone()).chain(w.iter().map(word)).collect::<Vec<_>>().join(" ")).collect()
+}
+
 impl Drop {
     /// Something of this base lying in an endgame map.
     pub fn of_base(base: &str, unique: bool) -> Drop {
@@ -270,6 +309,13 @@ impl Default for Rule {
     }
 }
 
+impl Rule {
+    /// The least thing of a base the rule is about.
+    fn least(&self, base: &str) -> Drop {
+        Drop { stack: self.stack.max(1) as f64, quality: self.quality as f64, ..Drop::of_base(base, false) }
+    }
+}
+
 impl From<Level> for Rule {
     fn from(level: Level) -> Rule {
         Rule { level, stack: 0, quality: 0, look: None }
@@ -297,8 +343,15 @@ impl Look {
         out
     }
 
-    fn read(b: &Block) -> Look {
-        let words = |k: &str| b.actions.iter().find(|a| a.0 == k).map(|a| a.1.as_slice()).unwrap_or(&[]);
+    /// What a rule without a look of its own shows: a hidden thing comes back the way the filter
+    /// itself writes it, a highlight has our look.
+    pub fn first(rule: &Rule, base: &str, blocks: &[Block]) -> Look {
+        let own = (rule.level == Level::Goster).then(|| own_style(blocks, &rule.least(base))).flatten();
+        own.map_or(Look::of(rule.level), |s| Look::read(&s))
+    }
+
+    fn read(style: &Style) -> Look {
+        let words = |k: &str| style.get(k).map_or(&[][..], |w| w.as_slice());
         let number = |k: &str| words(k).first().and_then(|w| w.parse().ok());
         let colour = |k: &str| std::array::from_fn(|i| words(k).get(i).and_then(|w| w.parse().ok()).unwrap_or(0));
         Look {
@@ -331,12 +384,17 @@ fn own_section(text: &str) -> Option<(usize, usize)> {
 pub fn own_rules(text: &str) -> Rules {
     let Some((a, b)) = own_section(text) else { return Rules::new() };
     let mut out = Rules::new();
+    let rest = [parse(&text[..a]), parse(&text[b..])].concat();
     for b in parse(&text[a..b]) {
         let level = level_of(&b.note).unwrap_or(Level::Gizle);
         let least = |key: &str| b.conditions.iter().find(|c| c.key == key).and_then(|c| c.values.first()?.parse().ok()).unwrap_or(0);
-        let look = Some(Look::read(&b)).filter(|l| level != Level::Gizle && *l != Look::of(level));
-        let rule = Rule { level, stack: least("StackSize"), quality: least("Quality"), look };
-        out.extend(b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| c.values.iter().map(|v| (v.clone(), rule.clone()))));
+        let look = Look::read(&b.actions.iter().cloned().collect());
+        let rule = Rule { level, stack: least("StackSize"), quality: least("Quality"), look: None };
+        // Larger stacks with another look stand first, the rule itself last.
+        for base in b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| &c.values) {
+            let own = level != Level::Gizle && look != Look::first(&rule, base, &rest);
+            out.insert(base.clone(), Rule { look: own.then(|| look.clone()), ..rule.clone() });
+        }
     }
     out
 }
@@ -359,30 +417,36 @@ fn written(text: &str, rules: &Rules, english: bool) -> String {
     let about = if english { "# Written by the Stash Fiyat program. To remove it delete everything between the two marker lines." } else { "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil." };
     let (first, last) = MARKS[english as usize];
     let mut lines = vec![first.to_string(), about.into()];
-    // Things with the same rule share one block; highlights come first.
-    let mut kinds: Vec<&Rule> = vec![];
-    for r in rules.values() {
-        if !kinds.contains(&r) {
-            kinds.push(r);
+    // Things with the same rule share one block; highlights come first, then the larger stacks.
+    let blocks = parse(&rest);
+    let mut kinds: BTreeMap<(Level, std::cmp::Reverse<u32>, u32, Vec<String>), Vec<String>> = BTreeMap::new();
+    for (base, r) in rules {
+        let style = |stack: u32| own_style(&blocks, &Rule { stack, ..r.clone() }.least(base));
+        let mut looks = vec![];
+        match (r.level, &r.look) {
+            (Level::Gizle, _) => looks.push((r.stack, vec![])),
+            (Level::Goster, None) if style(r.stack).is_some() => {
+                let more = steps(&blocks, &r.least(base)).into_iter().filter(|n| *n > r.stack.max(1));
+                looks.extend(more.chain([r.stack]).filter_map(|n| Some((n, style_lines(&style(n)?)))));
+            }
+            (level, look) => looks.push((r.stack, look.clone().unwrap_or_else(|| Look::of(level)).lines())),
+        }
+        for (stack, lines) in looks {
+            kinds.entry((r.level, std::cmp::Reverse(stack), r.quality, lines)).or_default().push(format!("\"{base}\""));
         }
     }
-    kinds.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-    for kind in kinds {
-        let word = if kind.level == Level::Gizle { "Hide" } else { "Show" };
-        let name = LEVELS.iter().find(|(l, _)| *l == kind.level).map_or("", |(_, w)| w[english as usize]);
-        let names: Vec<String> = rules.iter().filter(|(_, r)| *r == kind).map(|(b, _)| format!("\"{b}\"")).collect();
+    for ((level, std::cmp::Reverse(stack), quality, look), names) in kinds {
+        let word = if level == Level::Gizle { "Hide" } else { "Show" };
+        let name = LEVELS.iter().find(|(l, _)| *l == level).map_or("", |(_, w)| w[english as usize]);
         lines.push(format!("{word} # Stash Fiyat: {name}"));
         lines.push(format!("\tBaseType == {}", names.join(" ")));
-        let op = if kind.level == Level::Gizle { "<" } else { ">=" };
-        for (key, v) in [("StackSize", kind.stack), ("Quality", kind.quality)] {
+        let op = if level == Level::Gizle { "<" } else { ">=" };
+        for (key, v) in [("StackSize", stack), ("Quality", quality)] {
             if v > 0 {
                 lines.push(format!("\t{key} {op} {v}"));
             }
         }
-        if kind.level != Level::Gizle {
-            let look = kind.look.clone().unwrap_or_else(|| Look::of(kind.level));
-            lines.extend(look.lines().iter().map(|l| format!("\t{l}")));
-        }
+        lines.extend(look.iter().map(|l| format!("\t{l}")));
     }
     lines.push(last.into());
     // A byte order mark has to stay the first thing in the file.
@@ -503,6 +567,42 @@ mod tests {
     use super::*;
 
     const F: &str = "# baslik\r\nShow # $type->currency\r\n\tClass == \"Stackable Currency\"\r\n\tBaseType == \"Divine Orb\" \"Mirror of Kalandra\"\r\n\tSetFontSize 45\r\n\r\nHide\r\n\tBaseType \"Orb of\"\r\n\tStackSize < 3\r\n\r\nShow\r\n\tRarity >= Rare\r\n\tItemLevel >= 80\r\n\tSetFontSize 30\r\n\tContinue\r\nHide\r\n\tRarity Rare\r\n\tWidth 2\r\n";
+
+    #[test]
+    fn showing_again_keeps_the_filters_own_look() {
+        let mirror = "Show # top\n\tBaseType == \"Mirror of Kalandra\"\n\tSetFontSize 45\n\tSetTextColor 255 0 0 255\n\tPlayAlertSound 6 300\n\tPlayEffect Red\n\tMinimapIcon 0 Red Star\n\tCustomAlertSound \"my sound.mp3\" 300\n";
+        let regal = "Show\n\tBaseType \"Regal Orb\"\n\tStackSize >= 10\n\tSetFontSize 44\n\tPlayEffect Cyan\nShow\n\tBaseType \"Regal Orb\"\n\tSetFontSize 33\n";
+        let text = format!("Hide\n\tBaseType \"Mirror of Kalandra\" \"Regal Orb\" \"Chaos Orb\"\n{mirror}{regal}Show\n\tSetFontSize 20\n");
+        let at = |t: &str, base: &str, stack| judge(&parse(t), &Drop { stack, ..Drop::of_base(base, false) });
+        assert!(!at(&text, "Mirror of Kalandra", 1.0).shown);
+        let rules: Rules = ["Mirror of Kalandra", "Regal Orb", "Chaos Orb"].map(|b| (b.to_string(), Level::Goster.into())).into();
+        let new = written(&text, &rules, true);
+        let v = at(&new, "Mirror of Kalandra", 1.0);
+        let style = |k: &str| v.style.get(k).map_or("", |s| s.as_str());
+        assert!(v.shown && v.own == Some(Level::Goster));
+        assert_eq!([style("SetFontSize"), style("PlayAlertSound"), style("PlayEffect"), style("MinimapIcon")], ["45", "6 300", "Red", "0 Red Star"]);
+        assert!(new.contains("CustomAlertSound \"my sound.mp3\" 300\n\t"));
+        // A larger stack keeps its brighter rule.
+        let size = |base, stack| at(&new, base, stack).style["SetFontSize"].clone();
+        assert_eq!([size("Regal Orb", 1.0), size("Regal Orb", 9.0), size("Regal Orb", 10.0)], ["33", "33", "44"]);
+        // Nothing but the rule for anything knows this one, so it has our look.
+        assert_eq!(size("Chaos Orb", 1.0), "40");
+        // Read back they are the plain rules again, and written again nothing moves.
+        assert_eq!(own_rules(&new), rules);
+        assert_eq!(written(&new, &rules, true), new);
+        assert_eq!(with_rules(&new, &Rules::new()), text);
+        // A look chosen by hand and a highlight are ours alone.
+        let chosen = Rule { look: Some(Look { size: 30, ..Look::of(Level::Goster) }), ..Level::Goster.into() };
+        let hand = Rules::from([("Mirror of Kalandra".to_string(), chosen), ("Regal Orb".into(), Level::Vurgula.into())]);
+        let new = written(&text, &hand, false);
+        assert_eq!(own_rules(&new), hand);
+        assert_eq!(at(&new, "Mirror of Kalandra", 1.0).style["SetFontSize"], "30");
+        // A limit of ours stays the limit, whatever stacks the filter knows.
+        let some = Rules::from([("Regal Orb".to_string(), Rule { stack: 5, ..Level::Goster.into() })]);
+        let new = written(&text, &some, true);
+        assert_eq!([4.0, 5.0, 10.0].map(|n| at(&new, "Regal Orb", n).shown), [false, true, true]);
+        assert_eq!(own_rules(&new), some);
+    }
 
     #[test]
     fn an_earlier_copy_can_be_put_back() {

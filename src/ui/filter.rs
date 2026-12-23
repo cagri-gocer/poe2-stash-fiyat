@@ -486,7 +486,8 @@ fn bench(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
         true => (b.rule.stack == 0 || test.stack < b.rule.stack as f64) && (b.rule.quality == 0 || test.quality < b.rule.quality as f64),
         false => test.stack >= b.rule.stack as f64 && test.quality >= b.rule.quality as f64,
     };
-    let look = b.rule.look.clone().unwrap_or_else(|| Look::of(b.rule.level));
+    let first = Look::first(&b.rule, &base, &a.blocks);
+    let look = b.rule.look.clone().unwrap_or_else(|| first.clone());
     columns(ui, &[1.0, 1.25], 640.0, |ui, side| {
         if side == 0 {
             let after = if applies { as_verdict(&look, !hides) } else { before.clone() };
@@ -540,7 +541,7 @@ fn bench(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
         });
         muted(ui, tr("Boş bırakırsan sınır yok. Sınırın dışında kalanlara filtrenin kendi kuralı karar verir.", "Empty means no limit. The filter's own rules decide about everything outside it."));
         if !hides {
-            looks(ui, &mut b.rule);
+            looks(ui, &mut b.rule, first.clone());
         }
         row(ui, |ui| {
             if main_btn(ui, tr("Filtreye yaz", "Write to the filter")).clicked() {
@@ -564,8 +565,7 @@ fn threshold(ui: &mut egui::Ui, id: &str, v: &mut u32, most: f64) {
 }
 
 /// Colours, size, sound and beam of a rule.
-fn looks(ui: &mut egui::Ui, rule: &mut Rule) {
-    let first = Look::of(rule.level);
+fn looks(ui: &mut egui::Ui, rule: &mut Rule, first: Look) {
     let mut l = rule.look.clone().unwrap_or_else(|| first.clone());
     text(ui, tr("Görünüşü", "Its look"), 13.0, INK2);
     row(ui, |ui| {
