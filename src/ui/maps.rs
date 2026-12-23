@@ -364,7 +364,13 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let list: Vec<Run> = chosen.into_iter().flatten().collect();
     let about = period(span, live, list.first().map_or(m.now, |r| r.start), list.iter().map(end_of).max().unwrap_or(m.now));
     let in_maps: i64 = list.iter().map(|r| r.secs).sum();
-    let pace = pace_of::session(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
+    let from = match span {
+        Span::Sitting => visits::session_start(&m.visits).unwrap_or(i64::MAX),
+        Span::Day => m.now.div_euclid(86400) * 86400,
+        Span::Week => (m.now.div_euclid(86400) - 6) * 86400,
+        Span::All => i64::MIN,
+    };
+    let pace = pace_of::since(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits, from);
     section(ui, |ui| {
         between(ui, 480.0, |ui, side| match side {
             0 => {
@@ -415,12 +421,6 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             trail(ui, &list, m.running.is_some() && m.playing);
         }
     });
-    let from = match span {
-        Span::Sitting => visits::session_start(&m.visits).unwrap_or(i64::MAX),
-        Span::Day => m.now.div_euclid(86400) * 86400,
-        Span::Week => (m.now.div_euclid(86400) - 6) * 86400,
-        Span::All => i64::MIN,
-    };
     let spent = visits::spent(&m.visits, from);
     let days = visits::by_day(&m.visits);
     section(ui, |ui| {

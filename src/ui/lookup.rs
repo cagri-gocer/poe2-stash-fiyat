@@ -1027,7 +1027,7 @@ fn mark(ui: &Ui, row: Rect, x: f32, price: &str) {
     let (p, y) = (ui.painter(), row.top() - 0.5);
     p.hline(row.x_range(), y, Stroke::new(1.0_f32, MOLTEN));
     let g = p.layout_no_wrap(tf!("sen: {price}", "you: {price}"), body(11.0), COAL);
-    let tag = Rect::from_min_size(pos2(x - 4.0, y - 7.0), vec2(g.size().x + 10.0, 14.0));
+    let tag = Rect::from_min_size(pos2(x - 4.0, y - 14.0), vec2(g.size().x + 10.0, 14.0));
     p.rect_filled(tag, 2.0, MOLTEN);
     p.galley(tag.center() - g.size() / 2.0, g, COAL);
 }
@@ -1120,6 +1120,9 @@ fn caution(p: &Plan, want: u32, c: &Check, r: Rates) -> Option<(String, Color32)
     let short = if p.buy.pieces < want { tf!("Yalnız {} tane bulundu. ", "Only {} found. ", whole(p.buy.pieces as f64)) } else { String::new() };
     if p.dear > 0 {
         let (sum, unit) = total(p.dear_divine, p.dear, true, r.exalted);
+        if p.fair == 0 {
+            return Some((tf!("{short}Hepsi piyasadan pahalı ({sum} {unit})", "{short}All of them are above the going price ({sum} {unit})"), AMBER));
+        }
         let (fair, dear) = (whole(p.fair as f64), whole(p.dear as f64));
         return Some((tf!("{short}Bu fiyata yalnızca {fair} var, kalan {dear} tanesi pahalı ({sum} {unit})", "{short}Only {fair} at this price, the other {dear} are dear ({sum} {unit})"), AMBER));
     }
@@ -1192,7 +1195,8 @@ fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
     let g = p.layout(small.into(), body(13.0), INK2, all.width() - 80.0);
     p.galley(pos2(all.center().x - g.size().x / 2.0, y + 18.0), g, INK2);
     let (values, count) = (x.rows.iter().any(lowers), fewer(&x.rows, &x.options));
-    if !none || !values && count.is_none() {
+    let wider = check::wider_base(&x.options);
+    if !none || !values && count.is_none() && wider.is_none() {
         return false;
     }
     let mut pressed = false;
@@ -1200,7 +1204,12 @@ fn nothing(ui: &mut Ui, c: &Check, x: &mut Draft, all: Rect) -> bool {
     ui.scope_builder(UiBuilder::new().max_rect(spot), |ui| {
         ui.columns(2, |cols| {
             cols[0].with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(values, |ui| btn(ui, t("Değerleri %10 düşür", "Lower values by 10%"))).inner.clicked() {
+                if let Some(o) = &wider {
+                    if btn(ui, t("Magic ve rare da olsun", "Magic and rare ones too")).clicked() {
+                        x.loosen(|_, own| *own = o.clone());
+                        pressed = true;
+                    }
+                } else if ui.add_enabled_ui(values, |ui| btn(ui, t("Değerleri %10 düşür", "Lower values by 10%"))).inner.clicked() {
                     x.loosen(|rows, _| rows.iter_mut().filter(|r| lowers(r)).for_each(|r| r.min = r.min.map(lower)));
                     pressed = true;
                 }

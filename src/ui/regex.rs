@@ -493,6 +493,10 @@ fn least(u: &mut Ui, ui: &mut egui::Ui, kind: &str) {
             together(ui, g.size().x + 8.0 + 64.0, |ui| {
                 ui.label(g);
                 if number(ui, &key, &mut v, 64.0).on_hover_text(label).changed() {
+                    if *name == "tier" {
+                        // A tier there is none of would light up nothing.
+                        v = v.map(|v| v.min(crate::data::top_waystone() as f64));
+                    }
                     match v.filter(|v| *v > 0.0) {
                         Some(v) => u.kept.marks.n.insert(key.clone(), v),
                         None => u.kept.marks.n.remove(&key),

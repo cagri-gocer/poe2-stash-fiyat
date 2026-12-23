@@ -1215,12 +1215,12 @@ mod tests {
         let l = |v: f64| serde_json::json!({ "amount": 1, "currency": "exalted", "divine": v });
         let c = bakis(serde_json::json!({ "ilanlar": [l(0.1), l(0.1), l(0.12), l(0.13)], "toplam": 4, "tahmin": 0.11 }));
         assert!(range(&c, 300.0).unwrap().starts_with("Satıcıların çoğu 30–"), "{:?}", range(&c, 300.0));
-        // Below one the pieces are counted, never the coin split.
-        let c = bakis(serde_json::json!({ "ilanlar": [l(0.001), l(0.001), l(0.0011), l(0.0012)], "toplam": 4, "tahmin": 0.001 }));
+        // Below a tenth the pieces are counted, the coin is not split.
+        let c = bakis(serde_json::json!({ "ilanlar": [l(0.0002), l(0.0002), l(0.00022), l(0.00024)], "toplam": 4, "tahmin": 0.0002 }));
         let line = range(&c, 300.0).unwrap();
         assert!(line.starts_with("Satıcıların çoğu 1 ex'e ") && !line.contains("0,"), "{line}");
         assert!(range(&bakis(serde_json::json!({})), 300.0).is_none());
-        assert_eq!(single(&c, 0.001, 300.0), "10 tanesi 3 ex");
+        assert_eq!((single(&c, 0.0002, 300.0), single(&c, 0.002, 300.0)), ("17 tanesi 1 ex".into(), "0,6 ex".into()));
     }
 
     #[test]

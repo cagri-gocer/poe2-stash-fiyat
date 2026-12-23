@@ -1167,7 +1167,7 @@ pub fn signed(v: f64) -> (String, Color32) {
 /// What the growth of the stash is and is not.
 pub fn pace_tip() -> [String; 2] {
     [
-        tr("Stash artışı: bu oturumun ilk ve son sayımı arasındaki fark, oynadığın süreye bölünmüş", "Growth of the stash: this session's last count against its first, by the time played").into(),
+        tr("Stash artışı: bu süredeki ilk ve son sayımın farkı, oynadığın süreye bölünmüş", "Growth of the stash: the last count of this time against its first, by the time played").into(),
         tr("Yalnız sayılan public sekmeler; fiyatlar değişince de oynar", "Only the public tabs that are counted; it moves with the prices too").into(),
     ]
 }
