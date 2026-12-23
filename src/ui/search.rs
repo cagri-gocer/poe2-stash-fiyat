@@ -138,7 +138,19 @@ fn starters(ui: &mut egui::Ui, p: &mut Page) {
     });
 }
 
+/// How the form calls a pair of numbers.
+fn wrong_name(s: &Search, key: &str) -> String {
+    if key == "price" {
+        return t("Fiyat", "Price").into();
+    }
+    let number = search::NUMBERS.iter().find(|n| n.0 == key).map(|n| t(n.1, n.2).to_string());
+    number.or_else(|| s.groups.iter().flat_map(|g| &g.lines).find(|l| l.id == key).map(|l| l.text.clone())).unwrap_or_else(|| key.into())
+}
+
 fn run(u: &mut Ui, s: &Search) {
+    if s.problem().is_some() {
+        return;
+    }
     if s.is_empty() {
         let why = t("Önce ne aradığını yaz ya da bir tür seç", "First type what you look for or choose a kind");
         u.run(Err(why.into()));
@@ -228,9 +240,13 @@ fn form(u: &mut Ui, ui: &mut egui::Ui, p: &mut Page) {
             combo(ui, "lig", &all, &mut p.form.league);
         });
     });
+    let wrong = p.form.problem().map(|key| wrong_name(&p.form, key));
+    if let Some(what) = &wrong {
+        text(ui, tf!("En az değer en çoktan büyük: {what}", "The least is more than the most: {what}"), 13.0, BAD);
+    }
     row(ui, |ui| {
         let label = if u.d.desk.busy { t("Aranıyor…", "Searching…") } else { t("Trade sitesinde ara", "Search the trade site") };
-        if ui.add_enabled_ui(!u.d.desk.busy, |ui| main_btn(ui, label)).inner.clicked() {
+        if ui.add_enabled_ui(!u.d.desk.busy && wrong.is_none(), |ui| main_btn(ui, label)).inner.clicked() {
             run(u, &p.form);
         }
         if btn(ui, t("Temizle", "Clear")).clicked() {
@@ -416,6 +432,7 @@ fn kind_name(id: &str) -> &str {
 
 fn groups(ui: &mut egui::Ui, p: &mut Page) {
     p.adding.resize(p.form.groups.len(), String::new());
+    let category = p.form.option("type_filters/category").to_string();
     let mut gone = None;
     let many = p.form.groups.len() > 1;
     for (n, g) in p.form.groups.iter_mut().enumerate() {
@@ -450,7 +467,7 @@ fn groups(ui: &mut egui::Ui, p: &mut Page) {
             if let Some(i) = drop {
                 g.lines.remove(i);
             }
-            add_stat(ui, n, &mut p.adding[n], &p.stats, g);
+            add_stat(ui, n, &mut p.adding[n], &p.stats, g, &category);
         });
     }
     if let Some(n) = gone {
@@ -509,7 +526,7 @@ fn stat_line(ui: &mut egui::Ui, id: (usize, usize), l: &mut Line, drop: &mut Opt
     }
 }
 
-fn add_stat(ui: &mut egui::Ui, n: usize, typed: &mut String, all: &[StatText], g: &mut Group) {
+fn add_stat(ui: &mut egui::Ui, n: usize, typed: &mut String, all: &[StatText], g: &mut Group, category: &str) {
     if all.is_empty() {
         muted(ui, t("Mod listesi yükleniyor…", "Loading the list of modifiers…"));
         return;
@@ -518,7 +535,7 @@ fn add_stat(ui: &mut egui::Ui, n: usize, typed: &mut String, all: &[StatText], g
     if typed.trim().len() < 2 {
         return;
     }
-    let list = search::find_stats(all, typed, 9);
+    let list = search::find_stats_for(all, typed, 9, category);
     if list.is_empty() {
         muted(ui, t("Böyle bir mod yok. Oyundaki İngilizce adıyla yaz.", "No such modifier"));
         return;

@@ -426,12 +426,14 @@ fn converter(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
     let old = u.kept.convert.clone();
     level(ui, |ui| {
         let mut n = Some(u.kept.convert.n);
-        if number(ui, "miktar", &mut n, 84.0).changed() {
+        let r = number(ui, "miktar", &mut n, 84.0);
+        if r.changed() {
             u.kept.convert.n = n.unwrap_or(0.0);
         }
+        let bad = no_number(ui, &r);
         thing(u, ui, m, 0);
         let c = &u.kept.convert;
-        let worth = by_name(m, &c.a).zip(by_name(m, &c.b)).filter(|(_, b)| b.divine > 0.0).map(|(a, b)| c.n * a.divine / b.divine);
+        let worth = by_name(m, &c.a).zip(by_name(m, &c.b)).filter(|(_, b)| b.divine > 0.0 && !bad).map(|(a, b)| c.n * a.divine / b.divine);
         // Kept together, so the result cannot be torn from its unit.
         ui.horizontal(|ui| {
             text(ui, "=", 18.0, INK2);

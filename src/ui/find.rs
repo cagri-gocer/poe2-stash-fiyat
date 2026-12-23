@@ -208,7 +208,9 @@ pub fn show(u: &mut Ui, ctx: &Context) {
     }
     let mut chosen = (keys.2 && n > 0).then_some(u.find.picked);
     let d = u.d.clone();
-    let sum = tally(&u.find.text, d.exalted, d.chaos, u.market.as_deref()).filter(|_| d.ready);
+    // "5 div in ex": the amount alone, with the currency asked for in front.
+    let (amount, to) = crate::price::asked(&u.find.text);
+    let sum = tally(&amount, d.exalted, d.chaos, u.market.as_deref()).filter(|_| d.ready);
     let w = (screen.width() - 32.0).min(640.0);
     let at = pos2(screen.center().x - w / 2.0, screen.top() + screen.height() * 0.11);
     let f = &mut u.find;
@@ -240,7 +242,9 @@ pub fn show(u: &mut Ui, ctx: &Context) {
             if let Some(v) = sum {
                 Frame::new().inner_margin(Margin::symmetric(18, 12)).show(ui, |ui| {
                     row(ui, |ui| {
-                        for (unit, k) in [("divine", 1.0), ("exalted", d.exalted), ("chaos", d.chaos)] {
+                        let mut all = [("divine", 1.0), ("exalted", d.exalted), ("chaos", d.chaos)];
+                        all.sort_by_key(|(unit, _)| Some(*unit) != to);
+                        for (unit, k) in all {
                             ui.label(RichText::new(num(v * k)).font(display(25.0)).color(MOLTEN));
                             text(ui, unit, BODY, INK);
                         }

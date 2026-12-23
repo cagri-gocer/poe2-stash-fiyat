@@ -645,6 +645,12 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
         ui.data_mut(|d| d.remove::<String>(id));
     }
     r.flags.set(response::Flags::CHANGED, false);
+    // The old number stays until a new one can be read, so say that this is none.
+    let bad = !t.trim().is_empty() && !t.trim().replace(',', ".").parse::<f64>().is_ok_and(|v| v.is_finite()) && r.has_focus();
+    if bad {
+        ui.painter().rect_stroke(r.rect, 3.0, Stroke::new(1.5_f32, BAD), StrokeKind::Inside);
+    }
+    ui.data_mut(|d| d.insert_temp(r.id.with("sayı değil"), bad));
     if typed {
         let new = t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
         if new != *value && (new.is_some() || t.trim().is_empty()) {
@@ -653,6 +659,11 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
         }
     }
     r
+}
+
+/// Whether what stands in a field for a number is none.
+pub fn no_number(ui: &Ui, r: &Response) -> bool {
+    ui.data(|d| d.get_temp(r.id.with("sayı değil"))).unwrap_or(false)
 }
 
 /// Puts a text on the clipboard; the button says so for a moment.
