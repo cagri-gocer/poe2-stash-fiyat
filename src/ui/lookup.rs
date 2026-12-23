@@ -1083,7 +1083,8 @@ fn narrowing(c: &Check, x: &Draft) -> Vec<String> {
         .filter(|(_, v, all)| v != all)
         .map(|(list, v, _)| chosen(list, v))
         .collect();
-    let rolls = |r: &Row| !r.id.starts_with("alan:") && r.range.is_some_and(|(a, b)| a != b);
+    let known = x.rows.iter().any(|r| r.range.is_some());
+    let rolls = |r: &Row| !r.id.starts_with("alan:") && r.value.is_some() && (!known || r.range.is_some_and(|(a, b)| a != b));
     if c.item.rarity == Rarity::Unique && x.rows.iter().any(rolls) && !x.rows.iter().any(|r| r.on && rolls(r)) {
         out.insert(0, t("roll'lar aranmıyor", "rolls not searched").into());
     }
