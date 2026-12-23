@@ -491,6 +491,10 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, week: Opti
     if i.corrupted {
         line.push("corrupted".into());
     }
+    if let Some((p, s)) = check::open_affixes(i).filter(|(p, s)| p + s > 0) {
+        let part = |n: u8, word: &str| (n > 0).then(|| format!("{n} {word}"));
+        line.push(tf!("boş: {}", "open: {}", [part(p, "prefix"), part(s, "suffix")].into_iter().flatten().collect::<Vec<_>>().join(", ")));
+    }
     let room = left + third - end - 16.0;
     if room > 40.0 {
         cut(ui, pos2(end + 16.0, y + 0.5), room, &line.join(" · "), SMALL, INK2);
@@ -563,21 +567,30 @@ fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let edge = at.right() - 14.0;
     let top = at.top() + if at.height() > 70.0 { 5.0 } else { 1.0 };
     let asked = page::asking(c, r);
+    // For want of an answer an earlier price stands in, and says so.
+    let guess = c.guess().filter(|_| asked.is_none());
     let big = match &asked {
+        None if guess.is_some() => format!("~{}", cost(guess.map(|g| g.divine), r)),
         Some((n, unit)) => format!("{}{n} {unit}", if c.best().is_some_and(|b| b.approx()) { "~" } else { "" }),
         None if c.busy => "…".into(),
         None => "–".into(),
     };
-    let big = p.layout_no_wrap(big, display(26.0), dim(MOLTEN));
+    let gold = if guess.is_some() { fade(MOLTEN, PALE) } else { dim(MOLTEN) };
+    let big = p.layout_no_wrap(big, display(26.0), gold);
     let mut one = edge - big.size().x;
-    p.galley(pos2(one, top), big, dim(MOLTEN));
+    p.galley(pos2(one, top), big, gold);
     if c.item.stack > 1 && c.best().is_some_and(|b| Measure::of(b.divine, r.exalted) != Measure::PerEx) {
         // The number is for one of them.
         one = p.text(pos2(one - 8.0, top + 12.0), Align2::RIGHT_TOP, t("tanesi", "each"), body(13.5), dim(INK2)).left();
     }
-    let (word, ink) = match (fresh, &asked) {
+    let earlier = match guess.and_then(|g| g.at) {
+        Some(at) => tf!("eski fiyat, {}", "old price, {}", old(Some(crate::app::unix_now().saturating_sub(at)))),
+        None => t("eski fiyat, stash sayımından", "old price, from the stash count").into(),
+    };
+    let (word, ink) = match (fresh && guess.is_none(), &asked) {
         (true, _) => page::trust(c),
         (_, Some(_)) => (t("önceki arama", "previous search"), AMBER),
+        _ if guess.is_some() => (earlier.as_str(), AMBER),
         _ => ("", INK2),
     };
     // From right to left, the most telling part at the edge.
@@ -664,6 +677,9 @@ impl Lookup {
         let mut search = false;
         let mut todo: Option<(usize, Todo)> = None;
         if !x.rows.is_empty() {
+            // Only where some of the lines may be missing does it matter which may not.
+            let few = x.options.en_az.is_some_and(|n| n < modifiers(&x.rows));
+            let must = x.options.sart.clone();
             let from = &x.from.0;
             let shown = |r: &Row| all || Draft::shows(from, r);
             search |= numbers(ui, c.id, &mut x.rows, &shown);
@@ -686,13 +702,17 @@ impl Lookup {
                     }
                     let was = before.and_then(|b| b.iter().find(|b| b.id == r.id)).and_then(|b| b.min).filter(|m| r.min != Some(*m));
                     let mut own = None;
-                    search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, &mut own);
+                    search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, (few && r.on && !r.id.starts_with("alan:")).then(|| must.contains(&r.id)), &mut own);
                     todo = own.map(|t| (n, t)).or(todo.take());
                 }
                 });
             }
         }
         match todo {
+            Some((n, Todo::Must)) => {
+                let id = x.rows[n].id.clone();
+                x.options.toggle_must(&id);
+            }
             Some((n, Todo::Drop)) => drop(x.rows.remove(n)),
             Some((n, Todo::Tier(step))) => check::pick_tier(&mut x.rows, n, &step),
             None => {}
@@ -700,7 +720,7 @@ impl Lookup {
         if !all || !adds(c) {
             return search;
         }
-        let r = field(ui, &mut self.adding, t("Mod ekle (İngilizce): \"maximum life\", \"fire resist\"…", "Add a modifier: \"maximum life\", \"fire resist\"…"), 0.0);
+        let r = field(ui, &mut self.adding, t("Mod ekle: \"can\", \"ateş direnci\", \"fire resist\"…", "Add a modifier: \"maximum life\", \"fire resist\"…"), 0.0);
         if self.adding.trim().len() < 2 {
             // Nothing to add: Enter searches, as in the boxes.
             return search | (self.adding.trim().is_empty() && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
@@ -1147,13 +1167,15 @@ const ADDED: &str = "eklenen";
 /// What a line asks of the whole search.
 enum Todo {
     Drop,
+    Must,
     Tier(Step),
 }
 
 /// One line of the search: pressing it anywhere but in its numbers puts it in or takes it out.
-/// `was`: its least value before the search was loosened.
+/// `was`: its least value before the search was loosened. `must`: whether a listing has to have it although
+/// not all lines are asked for; `None` where they are.
 #[allow(clippy::too_many_arguments)]
-fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], was: Option<f64>, todo: &mut Option<Todo>) -> bool {
+fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], was: Option<f64>, must: Option<bool>, todo: &mut Option<Todo>) -> bool {
     let bounded = r.value.is_some() || r.kind == ADDED && r.text.contains('#');
     let (at, resp) = ui.allocate_exact_size(vec2(wide, LINE_HIGH), Sense::click());
     name(ui, &resp, &r.text);
@@ -1239,6 +1261,20 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
     };
     if !kind.is_empty() {
         right = p.text(pos2(right, y), Align2::RIGHT_CENTER, kind, body(TINY), INK2).left() - 8.0;
+    }
+    if let Some(on) = must {
+        let g = ui.painter().layout_no_wrap(t("şart", "must").into(), body(TINY), if on { MOLTEN } else { INK2 });
+        let spot = Rect::from_min_max(pos2(right - g.size().x - 12.0, y - 9.0), pos2(right, y + 9.0));
+        let tag = ui.interact(spot, ui.id().with(("şart", id)), Sense::click());
+        name(ui, &tag, &format!("{}: {}", t("şart", "must"), r.text));
+        let edge = if on || tag.hovered() { MOLTEN } else { AXIS };
+        ui.painter().rect(spot, 2.0, if on { fade(MOLTEN, 0.14) } else { Color32::TRANSPARENT }, Stroke::new(1.0_f32, edge), StrokeKind::Inside);
+        ui.painter().galley(spot.center() - g.size() / 2.0, g, INK2);
+        let tip = if on { t("Bu mod her ilanda olmalı. Tıkla: olmasa da olur", "Every listing must have this. Click to make it optional") } else { t("Tıkla: bu mod her ilanda olsun, eksik olabilen öbürleri olsun", "Click: every listing must have this, only the others may be missing") };
+        if hand(tag).on_hover_text(tip).clicked() {
+            *todo = Some(Todo::Must);
+        }
+        right = spot.left() - 8.0;
     }
     let ink = match (r.on, r.id.starts_with("alan:")) {
         (true, false) => MODS,
@@ -1532,7 +1568,7 @@ fn foot(ui: &mut Ui, w: &World, c: &Check, fresh: bool) {
     row(ui, |ui| {
         ui.spacing_mut().item_spacing.x = 14.0;
         if let Some(l) = &c.link {
-            if link(ui, t("Trade sitesinde aç", "Open on the trade site")).clicked() {
+            if link(ui, t("Trade sitesinde aç", "Trade site")).clicked() {
                 site(w, l);
             }
         }

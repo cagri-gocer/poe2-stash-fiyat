@@ -531,7 +531,7 @@ fn add_stat(ui: &mut egui::Ui, n: usize, typed: &mut String, all: &[StatText], g
         muted(ui, t("Mod listesi yükleniyor…", "Loading the list of modifiers…"));
         return;
     }
-    let r = ui.push_id(("ekle", n), |ui| field(ui, typed, t("Mod ekle: \"maximum life\", \"fire resist\"…", "Add a modifier: \"maximum life\", \"fire resist\"…"), 0.0)).inner;
+    let r = ui.push_id(("ekle", n), |ui| field(ui, typed, t("Mod ekle: \"can\", \"ateş direnci\", \"fire resist\"…", "Add a modifier: \"maximum life\", \"fire resist\"…"), 0.0)).inner;
     if typed.trim().len() < 2 {
         return;
     }
