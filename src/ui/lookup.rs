@@ -6,7 +6,7 @@ use super::hud::{self, World};
 use super::kit::*;
 use crate::actions;
 use crate::app::App;
-use crate::check::{self, Buy, Check, Listing, Options, Preset, Row, Sort, Step};
+use crate::check::{self, Check, Listing, Options, Plan, Preset, Row, Skip, Sort, Step};
 use crate::item::Rarity;
 use crate::lang::t;
 use crate::render::Rates;
@@ -29,7 +29,7 @@ pub struct Lookup {
     steps: HashMap<String, Vec<Step>>,
     /// How many of a stackable to buy, and the cheapest way: worked out anew when that or the listings change.
     want: Option<f64>,
-    buy: Option<((u32, u64), Option<Buy>)>,
+    buy: Option<((u32, u64), Option<Plan>)>,
     /// Whether the listings the estimate does not rest on are dimmed.
     why: bool,
 }
@@ -312,6 +312,7 @@ impl hud::Panel for Lookup {
                 }
             }
             let wrong = check::problem(&x.rows).is_some();
+            let warned = self.buy.as_ref().and_then(|b| caution(b.1.as_ref()?, b.0 .0, &c, rates));
             let waits = x.edited() && !c.busy;
             ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 if wrong {
@@ -320,6 +321,8 @@ impl hud::Panel for Lookup {
                     text(ui, t("Değişiklikler toplanıyor, birazdan aranacak", "Collecting your changes, the search starts in a moment"), 13.0, MOLTEN);
                 } else if waits {
                     text(ui, t("Site sınırına az kaldı: hazır olunca Ara'ya bas", "Near the site's limit: press Search when ready"), 13.0, AMBER);
+                } else if let Some((line, ink)) = warned.filter(|_| !c.busy && c.error.is_none()) {
+                    ui.add(Label::new(RichText::new(&line).font(body(13.0)).color(ink)).truncate()).on_hover_text(&line);
                 } else {
                     state(ui, &c, doing, Some(&mut self.why));
                 }
@@ -662,7 +665,7 @@ impl Lookup {
     fn filters(&mut self, ui: &mut Ui, w: &World, c: &Check) -> bool {
         let Some(x) = &mut self.draft else { return false };
         let mut search = false;
-        let mut drop = None;
+        let mut todo: Option<(usize, Todo)> = None;
         if !x.rows.is_empty() {
             search |= numbers(ui, c.id, &mut x.rows);
             let before = x.undo.as_ref().map(|u| &u.0 .0);
@@ -681,12 +684,16 @@ impl Lookup {
                         ui.painter().hline(at.x_range(), at.center().y, Stroke::new(1.0_f32, AXIS));
                     }
                     let was = before.and_then(|b| b.iter().find(|b| b.id == r.id)).and_then(|b| b.min).filter(|m| r.min != Some(*m));
-                    search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, &mut drop, n);
+                    let mut own = None;
+                    search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, &mut own);
+                    todo = own.map(|t| (n, t)).or(todo.take());
                 }
             });
         }
-        if let Some(n) = drop {
-            x.rows.remove(n);
+        match todo {
+            Some((n, Todo::Drop)) => drop(x.rows.remove(n)),
+            Some((n, Todo::Tier(step))) => check::pick_tier(&mut x.rows, n, &step),
+            None => {}
         }
         if c.item.rarity == Rarity::Currency || c.bulk.is_some() {
             return search;
@@ -699,7 +706,7 @@ impl Lookup {
             let list = std::fs::read(w.app.cfg.cache("modlar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
             self.stats = search::stat_texts(&list.unwrap_or_default());
         }
-        let found = search::find_stats(&self.stats, &self.adding, 6);
+        let found = search::find_stats_for(&self.stats, &self.adding, 6, check::kind_of(&c.item).category.unwrap_or(""));
         if found.is_empty() {
             muted(ui, t("Böyle bir mod yok", "No such modifier"));
         }
@@ -756,10 +763,10 @@ impl Lookup {
                         self.want = self.want.filter(|v| *v >= 1.0).map(f64::floor);
                         let want = self.want.map(|v| v.min(1e6) as u32);
                         if self.buy.as_ref().map(|b| b.0) != want.map(|w| (w, version)) {
-                            self.buy = want.map(|w| ((w, version), c.buy(w)));
+                            self.buy = want.map(|w| ((w, version), c.plan(w)));
                         }
                         if let (Some(want), Some((_, found))) = (want, &self.buy) {
-                            let (line, ink, tip) = cheapest(found.as_ref(), want, rates);
+                            let (line, ink, tip) = cheapest(found.as_ref().map(|p| &p.buy), want, rates);
                             text(ui, line, 14.0, ink).on_hover_text(tip);
                         }
                     });
@@ -805,9 +812,13 @@ impl Lookup {
         (search, sure)
     }
 
-    /// How many pieces to take of a listing.
-    fn take(&self, n: usize) -> Option<u32> {
-        self.buy.as_ref()?.1.as_ref()?.from.iter().find(|f| f.0 == n).map(|f| f.1)
+    fn plan(&self) -> Option<&Plan> {
+        self.buy.as_ref()?.1.as_ref()
+    }
+
+    /// What to buy of a listing.
+    fn take(&self, n: usize) -> Option<&check::Pay> {
+        self.plan()?.pay.iter().find(|p| p.listing == n)
     }
 
     /// Always as tall, whatever there is to show. `true`: the search was loosened.
@@ -841,7 +852,7 @@ impl Lookup {
                     self.open = if self.open == Some(n) { None } else { Some(n) };
                 }
                 if self.open == Some(n) {
-                    details(ui, w, c, l);
+                    details(ui, w, c, l, self.take(n));
                 }
             }
             if c.rest.is_empty() {
@@ -863,8 +874,30 @@ impl Lookup {
     }
 }
 
+/// What to know before buying so: pieces far above the going price, or why the cheapest seller is left out.
+fn caution(p: &Plan, want: u32, c: &Check, r: Rates) -> Option<(String, Color32)> {
+    let short = if p.buy.pieces < want { tf!("Yalnız {} tane bulundu. ", "Only {} found. ", whole(p.buy.pieces as f64)) } else { String::new() };
+    if p.dear > 0 {
+        let (sum, unit) = total(p.dear_divine, p.dear, true, r.exalted);
+        let (fair, dear) = (whole(p.fair as f64), whole(p.dear as f64));
+        return Some((tf!("{short}Bu fiyata yalnızca {fair} var, kalan {dear} tanesi pahalı ({sum} {unit})", "{short}Only {fair} at this price, the other {dear} are dear ({sum} {unit})"), AMBER));
+    }
+    if !short.is_empty() {
+        return Some((short.trim_end().into(), AMBER));
+    }
+    let (n, why) = p.skipped?;
+    let l = c.listings.get(n)?;
+    let why = match why {
+        Skip::Away => t("çevrimdışı", "is offline").into(),
+        Skip::Stock => t("stoğu bir alıma yetmiyor", "has too few for one trade").into(),
+        Skip::Least(n) => tf!("en az {} satıyor", "sells at least {}", whole(n as f64)),
+        Skip::Lots(n) => tf!("yalnız {}'in katlarını satıyor", "sells only in lots of {}", whole(n as f64)),
+    };
+    Some((tf!("En ucuz satıcı ({}) atlandı: {why}", "The cheapest seller ({}) is left out: {why}", l.seller), INK2))
+}
+
 /// What so many pieces cost at the least, in a few words and in full.
-fn cheapest(b: Option<&Buy>, want: u32, r: Rates) -> (String, Color32, String) {
+fn cheapest(b: Option<&check::Buy>, want: u32, r: Rates) -> (String, Color32, String) {
     let Some(b) = b else {
         return (t("satan yok", "none for sale").into(), INK2, t("İlanlardaki paranın kuru ya da stoğu bilinmiyor", "The stock or the currency's rate of these listings is unknown").into());
     };
@@ -872,7 +905,7 @@ fn cheapest(b: Option<&Buy>, want: u32, r: Rates) -> (String, Color32, String) {
     let (n, from) = (whole(b.pieces as f64), b.from.len());
     let tip = tf!("Eldeki ilanlardan en ucuzu: {from} satıcıdan {n} tane. Satırlarda kaçar tane alacağın yazar.", "The cheapest way with these listings: {n} from {from} sellers. The lines say how many of each.");
     match b.pieces {
-        p if p < want => (tf!("yalnız {n} var: {sum} {unit}", "only {n}: {sum} {unit}"), AMBER, tip),
+        p if p < want => (format!("{sum} {unit}"), AMBER, tip),
         p if p > want => (tf!("{n} tanesi {sum} {unit}", "{n} for {sum} {unit}"), MOLTEN, format!("{tip}\n{}", t("Satıcılar tam bu sayıya bölmüyor", "Sellers do not split it to this very number"))),
         _ => (format!("{sum} {unit}"), MOLTEN, tip),
     }
@@ -1007,9 +1040,9 @@ fn span((a, b): (f64, f64)) -> String {
     }
 }
 
-/// The ladder of a modifier under its tag; returns the least value of the tier pressed.
-fn tiers(tag: &Response, steps: &[Step]) -> Option<f64> {
-    let mut least = None;
+/// The ladder of a modifier under its tag; returns the tier pressed.
+fn tiers(tag: &Response, steps: &[Step]) -> Option<Step> {
+    let mut chosen = None;
     Popup::menu(tag).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         for s in steps {
@@ -1024,20 +1057,26 @@ fn tiers(tag: &Response, steps: &[Step]) -> Option<f64> {
             p.text(at.left_center() + vec2(48.0, 0.0), Align2::LEFT_CENTER, span(s.range), body(13.0), ink);
             p.text(at.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tf!("seviye {}", "level {}", s.ilvl), body(TINY), INK2);
             if hand(resp).on_hover_text(t("En az bu tier'ı ara", "Search for this tier at least")).clicked() {
-                least = Some(s.range.0);
+                chosen = Some(*s);
             }
         }
     });
-    least
+    chosen
 }
 
 /// Kind of a line the player added; only these can be removed again.
 const ADDED: &str = "eklenen";
 
+/// What a line asks of the whole search.
+enum Todo {
+    Drop,
+    Tier(Step),
+}
+
 /// One line of the search: pressing it anywhere but in its numbers puts it in or takes it out.
 /// `was`: its least value before the search was loosened.
 #[allow(clippy::too_many_arguments)]
-fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], was: Option<f64>, drop: &mut Option<usize>, n: usize) -> bool {
+fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], was: Option<f64>, todo: &mut Option<Todo>) -> bool {
     let bounded = r.value.is_some() || r.kind == ADDED && r.text.contains('#');
     let (at, resp) = ui.allocate_exact_size(vec2(wide, LINE_HIGH), Sense::click());
     name(ui, &resp, &r.text);
@@ -1062,8 +1101,8 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         if let Some(tag) = tag {
             name(ui, &tag, &format!("tier {}", r.text));
             let tag = hand(tag).on_hover_text(t("Bütün tier'ları göster", "Show every tier"));
-            if let Some(least) = tiers(&tag, steps) {
-                (r.min, r.on) = (Some(least), true);
+            if let Some(step) = tiers(&tag, steps) {
+                *todo = Some(Todo::Tier(step));
             }
         }
     }
@@ -1076,7 +1115,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         ui.painter().line_segment([spot.center() - vec2(3.5, 3.5), spot.center() + vec2(3.5, 3.5)], s);
         ui.painter().line_segment([spot.center() + vec2(-3.5, 3.5), spot.center() + vec2(3.5, -3.5)], s);
         if hand(x).on_hover_text(t("Satırı sil", "Remove the line")).clicked() {
-            *drop = Some(n);
+            *todo = Some(Todo::Drop);
         }
         right -= 20.0;
     }
@@ -1293,7 +1332,7 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
 
 /// One listing in a line; `true` when pressed. `each`: for stackables, what every offer is measured in; `take`: how many to buy here.
 #[allow(clippy::too_many_arguments)]
-fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, take: Option<u32>, open: bool, cols: &Columns, picked: &[&Row]) -> bool {
+fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, take: Option<&check::Pay>, open: bool, cols: &Columns, picked: &[&Row]) -> bool {
     need_letters(ui.ctx(), &l.seller);
     let (at, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click());
     name(ui, &resp, &format!("ilan {n}"));
@@ -1308,7 +1347,8 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, 
     let y = at.top() + 3.5;
     let put = |from: f32, to: f32, s: &str, c: Color32| cut(ui, pos2(from, y), to - from - 6.0, s, 13.5, c);
     let bulk = each.is_some();
-    put(cols.price, cols.worth, &if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }, if bulk { INK } else { MOLTEN });
+    // What to pay here says more than the rate, which the next column has.
+    put(cols.price, cols.worth, &if let Some(p) = take { tf!("{} {} öde", "pay {} {}", num(p.amount), p.currency) } else if bulk { rate(l.amount, l.lot as f64, &l.currency) } else { format!("{} {}", num(l.amount), l.currency) }, if take.is_some() { GOOD } else if bulk { INK } else { MOLTEN });
     // Only what the asked currency does not say already.
     let plain = l.currency == "divine" || l.currency == "exalted" && l.divine.is_some_and(|v| v < 1.0);
     if let Some(m) = each {
@@ -1319,7 +1359,7 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, 
     if bulk {
         // Where to buy, how many counts more than how many there are.
         let (stock, ink) = match take {
-            Some(n) => (tf!("{} al", "buy {}", whole(n as f64)), GOOD),
+            Some(p) => (tf!("{} al", "buy {}", whole(p.pieces as f64)), GOOD),
             None => (l.stock.map_or("–".into(), |s| whole(s as f64)), INK),
         };
         put(cols.values[0], cols.values[1], &stock, ink);
@@ -1348,19 +1388,20 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, 
     hand(resp).clicked()
 }
 
-fn details(ui: &mut Ui, w: &World, c: &Check, l: &Listing) {
+fn details(ui: &mut Ui, w: &World, c: &Check, l: &Listing, take: Option<&check::Pay>) {
+    let whisper = take.map_or(&l.whisper, |p| &p.whisper);
     Frame::new().fill(DEEP).inner_margin(Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 3.0;
         page::traits(ui, l, &page::own_values(c), true);
         ui.add_space(3.0);
         row(ui, |ui| {
-            if !l.instant && !l.whisper.is_empty() {
-                if btn(ui, t("Mesaj at", "Whisper")).on_hover_text(&l.whisper).clicked() {
-                    let line = l.whisper.clone();
+            if !l.instant && !whisper.is_empty() {
+                if btn(ui, t("Mesaj at", "Whisper")).on_hover_text(whisper).clicked() {
+                    let line = whisper.clone();
                     w.aside(move |_| crate::chat::send(&line, crate::chat::Into::Chat));
                 }
-                copy_btn(ui, t("Mesajı kopyala", "Copy whisper"), &l.whisper, false);
+                copy_btn(ui, t("Mesajı kopyala", "Copy whisper"), whisper, false);
             }
             if let Some(link) = &c.link {
                 if btn(ui, t("Sitede al", "Buy on the site")).on_hover_text(t("Arama tarayıcında açılır; \"Travel to Hideout\" oradadır", "The search opens in your browser, with \"Travel to Hideout\"")).clicked() {
@@ -1521,10 +1562,10 @@ mod tests {
     #[test]
     fn buying_many_says_what_it_costs() {
         let r = Rates { exalted: 300.0, chaos: 30.0 };
-        let b = |pieces| Buy { pieces, divine: 0.1, from: vec![(0, pieces)] };
+        let b = |pieces| check::Buy { pieces, divine: 0.1, from: vec![(0, pieces)] };
         assert_eq!(cheapest(Some(&b(7)), 7, r).0, "30 ex");
         assert_eq!(cheapest(Some(&b(10)), 7, r).0, "10 tanesi 30 ex");
-        assert_eq!(cheapest(Some(&b(5)), 7, r).0, "yalnız 5 var: 30 ex");
+        assert_eq!(cheapest(Some(&b(5)), 7, r).0, "30 ex");
         assert_eq!(cheapest(None, 7, r).0, "satan yok");
     }
 
@@ -1544,6 +1585,9 @@ mod tests {
         assert_eq!(short("Toplam elemental resistance"), "Ele Res");
         assert_eq!(short("Total DPS"), "DPS");
         assert_eq!((kind_name("accessory.ring"), kind_name("armour.chest")), ("Ring".into(), "Body Armour".into()));
-        assert_eq!(picked(&draft().rows).len(), 1);
+        let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let mut c = Check::scene(item, &serde_json::json!({}));
+        c.rows = draft().rows;
+        assert_eq!(picked(&c).len(), 1);
     }
 }
