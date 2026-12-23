@@ -2,9 +2,10 @@
 //! oturum özeti; hepsi oyunun günlüğünden.
 
 use super::kit::*;
+use crate::pace as pace_of;
 use super::{art, hud, Ui, View};
 use crate::actions::Maps;
-use crate::app::{App, Worth};
+use crate::app::App;
 use crate::lang::t;
 use crate::log::Run;
 use crate::visits::{self, Kind, Visit};
@@ -112,25 +113,13 @@ pub fn session(m: &Maps, worth: &[(i64, f64)]) -> Option<Session> {
     let secs = runs.last().map_or(0, |l| end_of(l) - runs[0].start);
     let pace = if secs > 0 { runs.len() as f64 * 3600.0 / secs as f64 } else { 0.0 };
     let done = |sold: bool| m.traded.iter().filter(|(at, s)| *at >= start && *s == sold).count();
-    Some(Session { start, end, pace, spent: visits::spent(&m.visits, start), gain: gain(worth, start), sold: done(true), bought: done(false), runs })
-}
-
-/// Change of the stash since `start`, measured from the last count before it or else the first after it.
-fn gain(worth: &[(i64, f64)], start: i64) -> Option<f64> {
-    let last = worth.last().filter(|w| w.0 >= start)?;
-    let first = worth.iter().rev().find(|w| w.0 < start).or(worth.iter().find(|w| w.0 >= start))?;
-    (first.0 != last.0).then_some(last.1 - first.1)
-}
-
-/// Counts of the stash in one league, in local time.
-fn counts(all: &[Worth], league: &str) -> Vec<(i64, f64)> {
-    all.iter().filter(|w| w.league == league).map(|w| (to_local(w.at), w.divine)).collect()
+    Some(Session { start, end, pace, spent: visits::spent(&m.visits, start), gain: pace_of::gain(worth, start, end), sold: done(true), bought: done(false), runs })
 }
 
 fn session_of(app: &App) -> Option<Session> {
     let m = crate::actions::maps(app);
     let state = app.lock();
-    let worth = counts(&state.worth, &state.league);
+    let worth = pace_of::counts(&state.worth, &state.league);
     drop(state);
     session(&m, &worth)
 }
@@ -379,7 +368,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             (or(n > 0, clock(in_maps / n.max(1) as i64)), t("ortalama süre", "average time")),
             (whole(list.iter().map(|r| r.deaths as f64).sum()), t("ölüm", "deaths")),
         ];
-        let pace = crate::pace::session(&counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
+        let pace = pace_of::session(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
         if let Some(p) = pace {
             all.push((super::stash::signed(p.hourly()).0.replace(" div", ""), t("div / saat", "div / hour")));
         }
@@ -422,7 +411,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             if sold + bought > 0 {
                 muted(ui, tf!("{sold} satış, {bought} alış yaptın.", "You made {sold} sales and {bought} purchases."));
             }
-            if let Some(g) = gain(&counts(&u.d.worth, &u.d.league), from) {
+            if let Some(g) = pace_of::gain(&pace_of::counts(&u.d.worth, &u.d.league), from, m.now) {
                 let (words, col) = change_of(g);
                 mixed(ui, &[(t("Stash değerin: ", "Your stash: "), SMALL, INK2), (&words, BODY, col)]);
             }
@@ -727,13 +716,13 @@ mod tests {
             traded: vec![(10 * h, true), (100 * h + 5, true), (100 * h + 6, false), (100 * h + 7, true)],
             ..Default::default()
         };
-        let s = session(&m, &[(9 * h, 5.0), (50 * h, 10.0), (100 * h + 60, 12.5)]).unwrap();
+        let s = session(&m, &[(9 * h, 5.0), (100 * h + 30, 10.0), (100 * h + 60, 12.5)]).unwrap();
         assert_eq!((s.start, s.end, s.runs.len(), s.deaths()), (100 * h, 100 * h + 1800, 2, 1));
         assert_eq!((s.pace, s.sold, s.bought, s.gain), (4.0, 2, 1, Some(2.5)));
         assert_eq!((s.spent[Kind::Map as usize], s.spent[Kind::Hideout as usize], s.played()), (1500, 300, 1800));
         assert!(worth_telling(&s) && session(&Maps::default(), &[]).is_none());
         // One count says nothing about a change, nor do counts from before.
-        assert_eq!((gain(&[(5, 1.0)], 0), gain(&[(5, 1.0), (6, 4.0)], 9), gain(&[(5, 1.0), (6, 4.0)], 5)), (None, None, Some(3.0)));
+        assert_eq!(session(&m, &[(50 * h, 10.0), (100 * h + 60, 12.5)]).unwrap().gain, None);
     }
 
     #[test]

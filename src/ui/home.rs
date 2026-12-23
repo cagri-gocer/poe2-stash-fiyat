@@ -65,10 +65,10 @@ fn sat(colour: Option<Color32>, tip: Vec<String>, go: Go) -> Sat {
 
 /// How the stash's value moved since the count of about a day ago, in divines and days.
 fn growth(all: &[Worth], league: &str) -> Option<(f64, u64)> {
-    let mut mine = all.iter().filter(|w| w.league == league).rev();
-    let last = mine.next()?;
-    let old = mine.find(|w| last.at.saturating_sub(w.at) >= 18 * 3600)?;
-    Some((last.divine - old.divine, ((last.at - old.at) as f64 / 86400.0).round().max(1.0) as u64))
+    let counts = crate::pace::counts(all, league);
+    let last = counts.last()?;
+    let old = counts.iter().rev().find(|w| last.0 - w.0 >= 18 * 3600)?;
+    Some((last.1 - old.1, ((last.0 - old.0) as f64 / 86400.0).round().max(1.0) as u64))
 }
 
 /// Valuable things the filter hides, dearest first; `None` until the audit is in.

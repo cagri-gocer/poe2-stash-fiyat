@@ -449,8 +449,17 @@ fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
             box_glow(ui.painter(), done.shrink(2.0));
             ui.painter().rect_filled(done, 0.0, MOLTEN);
         }
-        if left > 5 && d.activity.is_some() {
-            muted(ui, tr("Site az soru kabul ettiği için eşya başına yaklaşık 2 dakika sürer. Sayım kendiliğinden devam eder, bu sırada oyunda fiyat bakabilirsin.", "The site accepts few questions, so it takes about 2 minutes per item. Counting goes on by itself; you can check prices in the game meanwhile."));
+        if left > 5 && (d.activity.is_some() || d.left.is_some()) {
+let rest = tr("Sayım kendiliğinden sürer, bu sırada oyunda fiyat bakabilirsin.", "Counting goes on by itself; you can check prices in the game meanwhile.");
+            let line = match d.left {
+                Some(l) => {
+                    let mins = l.until.saturating_sub(crate::app::unix_now()).div_ceil(60).max(1);
+                    let long = if mins < 90 { tf!("{mins} dakika", "{mins} minutes") } else { tf!("{} saat", "{} hours", num(mins as f64 / 60.0)) };
+                    tf!("Tahminen {long} daha, saat {} gibi biter: {} farklı eşya aranacak. {rest}", "About {long} more, done near {}: {} different items to look up. {rest}", hour(to_local(l.until)), l.items)
+                }
+                None => tf!("Site az soru kabul ettiği için eşya başına yaklaşık 2 dakika sürer. {rest}", "The site accepts few questions, so it takes about 2 minutes per item. {rest}"),
+            };
+            muted(ui, line);
         }
     }
     if one {
@@ -747,9 +756,9 @@ fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], near: &[&Entr
 
 /// How much the whole stash gained between the last two counts, and when the earlier one was.
 fn gain(d: &Live) -> Option<(f64, u64)> {
-    let mut own = d.worth.iter().rev().filter(|w| w.league == d.league);
-    let (now, before) = (own.next()?, own.next()?);
-    let by = now.divine - before.divine;
+    let before = d.worth.iter().rev().filter(|w| w.league == d.league).nth(1)?;
+    let [.., old, new] = crate::pace::counts(&d.worth, &d.league)[..] else { return None };
+    let by = new.1 - old.1;
     (d.scope == Scope::All && by.abs() >= 0.05).then_some((by, before.at))
 }
 
@@ -1055,9 +1064,12 @@ fn history(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
         })
         .collect();
     let last = b.at as f64;
+    // The curve is what was counted; growth is only what changed in tabs both counts knew.
+    let counts = crate::pace::counts(&d.worth, &d.league);
     let since = |days: f64| {
-        let first = points.iter().find(|p| p.0 >= last - days * 86400.0)?;
-        let by = points.last()?.1 - first.1;
+        let n = list.iter().position(|w| w.at as f64 >= last - days * 86400.0 && value(w).is_some())?;
+        let first = points.iter().find(|p| p.0 == list[n].at as f64)?;
+        let by = if line.is_empty() { counts.last()?.1 - counts.get(n)?.1 } else { points.last()?.1 - first.1 };
         (first.0 < last).then_some(by)
     };
     section(ui, |ui| {
@@ -1085,7 +1097,7 @@ fn history(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
                 mixed(ui, &[(label, SMALL, INK2), ("  ", SMALL, INK2), (&signed(by).0, BODY, c)]);
                 ui.add_space(8.0);
             }
-            if let Some(p) = crate::pace::session(&list.iter().map(|w| (to_local(w.at), w.divine)).collect::<Vec<_>>(), &u.maps.visits).filter(|_| line.is_empty()) {
+            if let Some(p) = crate::pace::session(&counts, &u.maps.visits).filter(|_| line.is_empty()) {
                 let (words, c) = signed(p.gain);
                 let speed = tf!(" · saatte {}", " · {} per hour", signed(p.hourly()).0);
                 let r = mixed(ui, &[(tr("Bu oturum", "This session"), SMALL, INK2), ("  ", SMALL, INK2), (&words, BODY, c), (&speed, SMALL, INK2)]);

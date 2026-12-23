@@ -162,6 +162,7 @@ impl Trial {
                 {
                     let mut s = self.ui.app.lock();
                     s.leagues = serde_json::from_value(v["ligler"].clone()).unwrap_or_default();
+                    s.left = v["kalan"].as_u64().map(|n| crate::app::Left { items: n as usize, until: unix_now() + n * 105 });
                     // So many of the items looked at are news.
                     let new = v["taze"].as_u64().unwrap_or(0) as usize;
                     s.recent.iter_mut().rev().take(new).for_each(|r| r.short.at = unix_now());
