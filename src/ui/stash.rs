@@ -145,7 +145,7 @@ fn worth<'a>(items: impl IntoIterator<Item = &'a Entry>) -> f64 {
 /// What they are worth together, as far as they are counted.
 fn sum(items: &[&Entry], d: &Live) -> String {
     let v = price(Some(worth(items.iter().copied())), d);
-    match waiting(items.iter().copied()) {
+    match waiting(items.iter().copied()) + skipped(items) {
         0 => v,
         n if n == items.len() => "–".into(),
         _ => tf!("en az {v}", "at least {v}"),
@@ -166,6 +166,19 @@ fn progress(items: &[&Entry]) -> [usize; 3] {
 
 fn waiting<'a>(items: impl IntoIterator<Item = &'a Entry>) -> usize {
     items.into_iter().filter(|i| i.known == Known::Waiting).count()
+}
+
+/// Those the site was not asked about because they look cheap.
+fn skipped(items: &[&Entry]) -> usize {
+    items.iter().filter(|i| i.known == Known::Skipped).count()
+}
+
+/// Looks one of them up after all, where that is what it is.
+fn after_all(u: &mut Ui, ui: &mut egui::Ui, i: &Entry) {
+    if i.known == Known::Skipped && btn(ui, tr("Yine de ara", "Look it up anyway")).on_hover_text(tr("Tier'ları düşük olduğu için siteye sorulmadı", "Its tiers are low, so the site was not asked")).clicked() {
+        u.app.price_skipped(Some((i.tab, i.n)));
+        u.run(Ok(()));
+    }
 }
 
 /// How bright an item is lit: 0 to 3.
@@ -388,7 +401,7 @@ fn cards(u: &mut Ui, ui: &mut egui::Ui, d: &Live, tabs: &[usize]) {
                 }
                 None => (tr("Hepsi", "All"), tf!("{} eşya · {} sekme", "{} items · {} tabs", items.len(), tabs.len()), d.scope == Scope::All),
             };
-            let (left, all) = (waiting(items.iter().copied()), items.len());
+            let (left, all) = (waiting(items.iter().copied()), items.len() - skipped(&items));
             let state = match left {
                 0 => sum(&items, d),
                 _ if on => tf!("Sayılıyor: {} / {all}", "Counting: {} / {all}", all - left),
@@ -428,7 +441,8 @@ fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
     let one = d.scope == Scope::Tab;
     let Some(page) = d.tabs.tabs.get(d.current) else { return };
     let items: Vec<&Entry> = d.items.iter().filter(|i| !one || i.tab == d.current).collect();
-    let (all, left) = (items.len(), waiting(items));
+    let cheap = skipped(&items);
+    let (all, left) = (items.len() - cheap, waiting(items));
     let what = if one { &page.name } else { tr("Tüm sekmeler", "All tabs") };
     let state = if left > 0 { tf!("{what}: {} / {all} eşya fiyatlandı", "{what}: {} / {all} items priced", all - left) } else { tf!("{what}: tamamlandı", "{what}: done") };
     ui.add_space(6.0);
@@ -461,6 +475,21 @@ let rest = tr("Sayım kendiliğinden sürer, bu sırada oyunda fiyat bakabilirsi
             };
             muted(ui, line);
         }
+    }
+    if cheap > 0 {
+        row(ui, |ui| {
+            muted(ui, tf!("{cheap} eşya aranmadı: tier'ları düşük, muhtemelen ucuz", "{cheap} items were not looked up: low tiers, probably cheap"));
+            if link(ui, tr("Yine de ara", "Look them up anyway")).on_hover_text(tr("Sayım o kadar uzar", "The count takes that much longer")).clicked() {
+                // In a single tab only its own; the rest was not asked for.
+                let own: Vec<(usize, usize)> = d.items.iter().filter(|i| i.known == Known::Skipped && i.tab == d.current).map(|i| (i.tab, i.n)).collect();
+                if one {
+                    own.into_iter().for_each(|i| u.app.price_skipped(Some(i)));
+                } else {
+                    u.app.price_skipped(None);
+                }
+                u.run(Ok(()));
+            }
+        });
     }
     if one {
         ui.add_space(2.0);
@@ -629,7 +658,7 @@ fn cell(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry, r: Rect, fits: bool)
     // In a quad tab there is no room for digits; light and tooltip tell the value.
     if r.width() >= 30.0 {
         let (t, c) = match i.total {
-            None => (if i.known == Known::Waiting { "…" } else { "–" }.into(), INK2),
+            None => (match i.known { Known::Waiting => "…", Known::Skipped => "?", _ => "–" }.into(), INK2),
             Some(v) if v >= 1.0 => (format!("{}d", num(v)), MOLTEN),
             Some(v) => (format!("{}e", num(v * d.exalted)), INK),
         };
@@ -703,12 +732,18 @@ fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], near: &[&Entr
         }
     }
     let left = waiting(items.iter().copied());
-    if left > 0 && left < items.len() && limit == Least::Any {
-        text(ui, tf!("en az bu kadar, {left} eşya daha sayılacak", "at least this much, {left} items are still to be counted"), 13.5, AMBER);
+    let cheap = skipped(items);
+    if left + cheap > 0 && left + cheap < items.len() && limit == Least::Any {
+        let line = match (left, cheap) {
+            (0, _) => tf!("en az bu kadar, {cheap} eşya aranmadı", "at least this much, {cheap} items were not looked up"),
+            (_, 0) => tf!("en az bu kadar, {left} eşya daha sayılacak", "at least this much, {left} items are still to be counted"),
+            _ => tf!("en az bu kadar: {left} eşya sayılacak, {cheap} aranmadı", "at least this much: {left} items to count, {cheap} not looked up"),
+        };
+        text(ui, line, 13.5, AMBER);
     }
     ui.add_space(4.0);
     let total = worth(items.iter().copied());
-    let none_yet = left == items.len() && left > 0;
+    let none_yet = left + cheap == items.len() && !items.is_empty();
     let tile = |k: f64| if none_yet { "–".into() } else { num(total * k) };
     tiles(ui, true, &[(tile(1.0), "Divine"), (tile(d.exalted), "Exalted"), (tile(d.chaos), "Chaos")]);
     // Half a count is less than the last one, which is no loss.
@@ -722,6 +757,9 @@ fn sums(u: &mut Ui, ui: &mut egui::Ui, d: &Live, items: &[&Entry], near: &[&Entr
     fact(ui, tr("Fiyatlanan eşya", "Items priced"), &format!("{} / {}", whole(priced as f64), whole(near.len() as f64)));
     if none > 0 {
         fact(ui, tr("Benzer ilan yok", "No similar listing"), &whole(none as f64));
+    }
+    if cheap > 0 {
+        fact(ui, tr("Aranmadı, ucuz görünüyor", "Not looked up, looks cheap"), &whole(cheap as f64));
     }
     fact(ui, tr("En değerli", "Most valuable"), &top.map_or("–".into(), |t| format!("{} ({})", t.name, price(t.total, d))));
     sell(u, ui, d, items);
@@ -847,6 +885,7 @@ fn picked(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry) {
     let place = i.place.filter(|_| tab.kind != TabKind::Special).map_or(String::new(), |[x, y, ..]| tf!(": {x}. sütun, {y}. satır", ": column {x}, row {y}"));
     say(ui, tf!("Sekme {}{place}", "Tab {}{place}", tab.name));
     row(ui, |ui| {
+        after_all(u, ui, i);
         if main_btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
             look(u, i);
         }
@@ -1035,9 +1074,12 @@ fn details(u: &mut Ui, ui: &mut egui::Ui, d: &Live, i: &Entry, cols: &[Field]) {
                 i.mods.iter().for_each(|m| mod_line(ui, m));
             }
             ui.add_space(7.0);
-            if btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
-                look(u, i);
-            }
+            row(ui, |ui| {
+                after_all(u, ui, i);
+                if btn(ui, tr("Benzer ilanlara bak", "See similar listings")).clicked() {
+                    look(u, i);
+                }
+            });
         });
     });
 }
@@ -1206,6 +1248,13 @@ mod tests {
         };
         assert_eq!([names(Field::Divine, true), names(Field::Divine, false), names(Field::Unit, true)], ["CaB", "aCB", "CaB"]);
         assert_eq!([names(Field::Name, false), names(Field::Name, true)], ["aBC", "CBa"]);
+    }
+
+    #[test]
+    fn what_was_not_looked_up_leaves_the_total_open() {
+        let (dear, mut poor) = (entry("a", Some(2.0)), entry("b", None));
+        poor.known = Known::Skipped;
+        assert_eq!((waiting([&dear, &poor]), skipped(&[&dear, &poor])), (0, 1));
     }
 
     #[test]
