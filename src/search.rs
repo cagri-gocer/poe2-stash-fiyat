@@ -588,6 +588,11 @@ fn from_turkish(typed: &str) -> Vec<Vec<&str>> {
     out
 }
 
+/// For each typed word, in lower case, what it may stand for in the game's English; one of them has to be there.
+pub fn meant(typed: &str) -> Vec<Vec<&str>> {
+    if crate::lang::en() { typed.split_whitespace().map(|w| vec![w]).collect() } else { from_turkish(typed) }
+}
+
 /// Modifiers that hold every typed word, the likeliest first.
 #[cfg(test)]
 pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a StatText> {
@@ -598,8 +603,7 @@ pub fn find_stats<'a>(all: &'a [StatText], typed: &str, most: usize) -> Vec<&'a 
 /// of the item itself come first where the item has those, and last elsewhere.
 pub fn find_stats_for<'a>(all: &'a [StatText], typed: &str, most: usize, category: &str) -> Vec<&'a StatText> {
     let typed = typed.to_lowercase();
-    // Each word with what it may stand for; one of them has to be there.
-    let words: Vec<Vec<&str>> = if crate::lang::en() { typed.split_whitespace().map(|w| vec![w]).collect() } else { from_turkish(&typed) };
+    let words = meant(&typed);
     if words.is_empty() {
         return vec![];
     }

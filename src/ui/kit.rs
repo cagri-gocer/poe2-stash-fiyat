@@ -607,6 +607,10 @@ pub fn combo<T: PartialEq + Clone>(ui: &mut Ui, id: impl std::hash::Hash, list: 
         }
     });
     name(ui, &r.response, now);
+    // A list whose box was scrolled away belongs to nothing any more.
+    if r.inner.is_some() && !ui.is_rect_visible(r.response.rect) {
+        Popup::close_all(ui.ctx());
+    }
     changed
 }
 
@@ -664,6 +668,10 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
         ui.painter().rect_stroke(r.rect, 3.0, Stroke::new(1.5_f32, BAD), StrokeKind::Inside);
     }
     ui.data_mut(|d| d.insert_temp(r.id.with("sayı değil"), bad));
+    if r.lost_focus() && !t.trim().is_empty() && crate::data::typed_number(&t).is_none() {
+        let now = ui.input(|i| i.time);
+        ui.data_mut(|d| d.insert_temp(Id::new("okunmayan"), (r.id, t.trim().to_string(), now)));
+    }
     if typed {
         let new = crate::data::typed_number(&t);
         if new != *value && (new.is_some() || t.trim().is_empty()) {
@@ -673,6 +681,18 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
     }
     r
 }
+
+/// What was typed into a field for a number and could not be read as one, for some seconds after it was
+/// left: the old number stands there again.
+pub fn unread(ui: &Ui) -> Option<(Id, String)> {
+    let (id, text, at) = ui.data(|d| d.get_temp::<(Id, String, f64)>(Id::new("okunmayan")))?;
+    let left = at + TOLD - ui.input(|i| i.time);
+    ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(left.max(0.0) + 0.05));
+    (left > 0.0).then_some((id, text))
+}
+
+/// How long a word on something typed wrongly stays, in seconds.
+pub const TOLD: f64 = 6.0;
 
 /// Whether what stands in a field for a number is none.
 pub fn no_number(ui: &Ui, r: &Response) -> bool {

@@ -21,8 +21,12 @@ fn families(group: &str, kind: &str, q: &str) -> Vec<(usize, &'static Family)> {
     let all = data::tables();
     let q = q.trim().to_lowercase();
     // Words of the game's data count from their beginning: "mana" is not in "amanamu_mod".
-    let word = |g: &String| format!(" {}", g.replace('_', " ")).contains(&format!(" {q}"));
-    let fits = |f: &Family| q.is_empty() || f.t[0].2.to_lowercase().contains(&q) || f.g.iter().any(word);
+    let tagged = |f: &Family, w: &str| f.g.iter().any(|g| format!(" {}", g.replace('_', " ")).contains(&format!(" {w}")));
+    let words = crate::search::meant(&q);
+    let fits = |f: &Family| {
+        let text = f.t[0].2.to_lowercase();
+        words.iter().all(|w| w.iter().any(|w| text.contains(w) || tagged(f, w)))
+    };
     let mut own: Vec<_> = all.groups.get(group).into_iter().flatten().map(|i| (*i, &all.families[*i])).filter(|(_, f)| f.k == kind && fits(f)).collect();
     own.sort_by_cached_key(|(_, f)| (f.d, f.t[0].2.chars().filter(char::is_ascii_alphabetic).collect::<String>().to_ascii_lowercase()));
     own
@@ -325,5 +329,9 @@ mod tests {
         assert!(families("Rings", "p", "MAXIMUM life").iter().all(|f| f.1.t[0].2.to_lowercase().contains("maximum life")));
         assert!(!families("Rings", "s", "resistance").is_empty() && families("Rings", "p", "yok böyle").is_empty());
         assert!(families("yok", "p", "").is_empty());
+        // In Turkish as in the panel: "can" is life, not what can be.
+        let life = families("Rings", "p", "can");
+        assert!(!life.is_empty() && life.iter().all(|f| f.1.t[0].2.to_lowercase().contains("life") || f.1.g.iter().any(|g| g.contains("life"))));
+        assert!(families("Rings", "s", "ateş direnci").iter().any(|f| f.1.t[0].2.contains("Fire Resistance")));
     }
 }
