@@ -116,7 +116,7 @@ fn between<'a>(s: &'a str, a: &str, b: &str) -> Option<&'a str> {
 }
 
 /// "Hi, I would like to buy your X listed for 1 exalted in League (stash tab "T"; position: left 6, top 1) note"
-fn parse_offer(text: &str) -> Option<Trade> {
+pub fn parse_offer(text: &str) -> Option<Trade> {
     let rest = ["Hi, I would like to buy your ", "Hi, I'd like to buy your "].iter().find_map(|p| text.strip_prefix(p))?;
     let (head, tail) = match rest.find(" (stash tab \"") {
         Some(i) => (&rest[..i], &rest[i..]),

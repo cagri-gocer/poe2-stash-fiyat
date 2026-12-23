@@ -266,6 +266,13 @@ fn alarm_text(s: &str) -> bool {
 }
 
 impl State {
+    /// A price as if it had been counted.
+    #[cfg(test)]
+    pub fn know(&mut self, item: &Item, divine: f64) {
+        self.market.get_or_insert_with(Arc::default);
+        self.prices.insert(item.price_key(), Outcome::Priced(Price { divine, samples: 9, rough: false }, u64::MAX));
+    }
+
     pub fn page(&self) -> &Page {
         &self.pages[self.current]
     }

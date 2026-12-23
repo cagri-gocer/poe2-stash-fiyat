@@ -23,6 +23,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// How many of what: "50 Regal Orb" or "50x Regal Orb".
+    pub fn goods(&self) -> (u32, &str) {
+        let split = self.item.split_once(' ').and_then(|(n, rest)| Some((n.strip_suffix(['x', 'X']).unwrap_or(n).parse().ok().filter(|n| *n > 0)?, rest)));
+        split.unwrap_or((1, &self.item))
+    }
+
     pub fn divine(&self, m: Option<&Market>) -> Option<f64> {
         if self.currency.is_empty() { None } else { divines(self.amount, &self.currency, m) }
     }
@@ -140,7 +146,7 @@ impl Ledger {
             let s = if s.starts_with(['=', '+', '-', '@']) { format!("'{s}") } else { s.to_string() };
             format!("\"{}\"", s.replace('"', "\"\""))
         };
-        let head = if en() { ["Date", "Time", "Type", "Item", "Amount", "Currency", "Divine", "Player", "League"] } else { ["Tarih", "Saat", "Tür", "Eşya", "Miktar", "Birim", "Divine", "Oyuncu", "Lig"] };
+        let head = if en() { ["Date", "Time", "Type", "Item", "Count", "Price", "Currency", "Divine", "Player", "League"] } else { ["Tarih", "Saat", "Tür", "Eşya", "Adet", "Fiyat", "Birim", "Divine", "Oyuncu", "Lig"] };
         let mut out = format!("\u{feff}{}\r\n", head.join(&sep.to_string()));
         for e in &self.book.entries {
             let (y, mo, d) = date(e.at);
@@ -155,7 +161,8 @@ impl Ledger {
                 format!("{y}-{mo:02}-{d:02}"),
                 format!("{:02}:{:02}", s / 3600, s / 60 % 60),
                 kind.into(),
-                word(&e.item),
+                word(e.goods().1),
+                e.goods().0.to_string(),
                 n(e.amount),
                 word(&e.currency),
                 e.divine(m).map_or(String::new(), n),
@@ -229,7 +236,17 @@ mod tests {
         assert_eq!(players(l.entries().iter(), Some(&m))[0].0, "A");
         assert_eq!(l.entries()[0].at, 3 * day);
         let csv = l.csv(Some(&m));
-        assert!(csv.contains("\"'=X \"\"y\"\"\";2;\"divine\";2;\"A\"") && csv.lines().count() == 5, "{csv}");
+        assert!(csv.contains("\"'=X \"\"y\"\"\";1;2;\"divine\";2;\"A\"") && csv.lines().count() == 5, "{csv}");
+    }
+
+    #[test]
+    fn the_count_stands_before_the_name() {
+        let goods = |s: &str| {
+            let e = Entry { item: s.into(), ..Default::default() };
+            (e.goods().0, e.goods().1.to_string())
+        };
+        assert_eq!([goods("50 Regal Orb"), goods("1000x Regal Orb"), goods("Doom Edge Gold Ring")], [(50, "Regal Orb".into()), (1000, "Regal Orb".into()), (1, "Doom Edge Gold Ring".into())]);
+        assert_eq!([goods("0 Orb").0, goods("5").0, goods("").0], [1, 1, 1]);
     }
 
     #[test]

@@ -47,6 +47,39 @@ pub struct Page {
     file: Option<String>,
     /// How many entries of the ledger are shown.
     more: usize,
+    /// Column the ledger is sorted by, and whether from the top down.
+    sort: (By, bool),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum By {
+    #[default]
+    Time,
+    Item,
+    Player,
+    Count,
+    Price,
+}
+
+/// The entries in the order asked for; those without a known price last.
+fn sorted<'a>(all: &[&'a Entry], (by, down): (By, bool), m: Option<&Market>) -> Vec<&'a Entry> {
+    let mut v = all.to_vec();
+    // Newest first among equals.
+    v.sort_by_key(|e| std::cmp::Reverse((e.at, e.id)));
+    v.sort_by(|a, b| {
+        let turn = |o: std::cmp::Ordering| if down { o.reverse() } else { o };
+        match by {
+            By::Time => turn((a.at, a.id).cmp(&(b.at, b.id))),
+            By::Item => turn(a.goods().1.to_lowercase().cmp(&b.goods().1.to_lowercase())),
+            By::Player => turn(a.player.to_lowercase().cmp(&b.player.to_lowercase())),
+            By::Count => turn(a.goods().0.cmp(&b.goods().0)),
+            By::Price => match (a.divine(m), b.divine(m)) {
+                (Some(a), Some(b)) => turn(a.total_cmp(&b)),
+                (a, b) => b.is_some().cmp(&a.is_some()),
+            },
+        }
+    });
+    v
 }
 
 /// Leaving the page keeps what was typed.
@@ -250,9 +283,51 @@ fn nothing(ui: &mut egui::Ui) {
     p.text(s.center() + vec2(0.0, 16.0), Align2::CENTER_CENTER, line, body(13.5), PEN2);
 }
 
-/// What the item asked for is worth, as last seen by a check or the count of the stash. Only for what is sold.
-pub fn known_worth(s: &crate::app::State, o: &Trade) -> Option<String> {
-    if !o.incoming {
+/// What an offer card says about the money.
+#[derive(Default)]
+pub struct Worth {
+    pub about: Option<String>,
+    /// The price or what the buyer offers is well below it.
+    pub low: Option<String>,
+}
+
+/// Less than this part of what an item is worth is pointed out.
+const LOW: f64 = 0.7999;
+
+/// What the item is worth and whether less is offered.
+pub fn known_worth(s: &crate::app::State, o: &Trade) -> Worth {
+    let m = s.market();
+    let m = m.as_deref();
+    let worth = worth_of(s, o);
+    let paid = crate::deals::price(&o.price).and_then(|(n, c)| crate::deals::divines(n, &c, m));
+    // The last word counts.
+    let said = || o.messages.iter().rev().chain(Some(&o.note)).find_map(|t| crate::deals::haggle(&o.price, t, m));
+    let bid = o.incoming.then(said).flatten().and_then(|(n, c)| Some((crate::deals::divines(n, &c, m)?, format!("{} {c}", num(n)))));
+    // Whole hundredths, so that a rounding is not told as a difference.
+    let under = |v: f64, of: f64| whole(((1.0 - v / of) * 100.0).round());
+    let low = match (bid, worth, paid) {
+        (Some((v, t)), Some(w), _) if v < w * LOW => Some(tf!("{t} öneriyor: tahminin %{} altında", "offers {t}: {}% below the estimate", under(v, w))),
+        (Some((v, t)), _, Some(p)) if p > 0.0 => Some(tf!("{t} öneriyor: istediğinin %{} altında", "offers {t}: {}% below your price", under(v, p))),
+        (None, Some(w), Some(p)) if o.incoming && p < w * LOW => Some(tf!("Fiyatın tahminin %{} altında", "Your price is {}% below the estimate", under(p, w))),
+        _ => None,
+    };
+    let about = worth.map(|v| {
+        let (n, unit) = total(v, 1, false, s.rates().exalted);
+        tf!("tahmini değeri {n} {unit}", "worth about {n} {unit}")
+    });
+    Worth { about, low }
+}
+
+/// The league an offer names. What the buyer added may stand right behind it.
+pub fn league_of<'a>(s: &'a crate::app::State, o: &'a Trade) -> Option<&'a str> {
+    let known = s.leagues.iter().chain([&s.league]).filter(|l| !l.is_empty() && o.league.starts_with(l.as_str())).max_by_key(|l| l.len());
+    known.map(|l| l.as_str()).or(Some(o.league.as_str())).filter(|l| !l.is_empty())
+}
+
+/// In divines, as last seen by a check or the count of the stash. Only for what is sold, in the league
+/// the prices are of.
+fn worth_of(s: &crate::app::State, o: &Trade) -> Option<f64> {
+    if !o.incoming || !league_of(s, o).is_none_or(|l| l == s.league) {
         return None;
     }
     let asked = o.item.replace(", ", " ");
@@ -267,9 +342,7 @@ pub fn known_worth(s: &crate::app::State, o: &Trade) -> Option<String> {
             _ => None,
         }
     };
-    let v = looked().or_else(counted)?;
-    let (n, unit) = total(v, 1, false, s.rates().exalted);
-    Some(tf!("tahmini değeri {n} {unit}", "worth about {n} {unit}"))
+    looked().or_else(counted)
 }
 
 fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
@@ -277,7 +350,10 @@ fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
         need_letters(ui.ctx(), s);
     }
     let game = u.d.game;
-    let worth = known_worth(&u.app.lock(), o);
+    let (worth, league) = {
+        let s = u.app.lock();
+        (known_worth(&s, o), league_of(&s, o).map_or(String::new(), |l| format!("  ·  {l}")))
+    };
     let back = ui.painter().add(Shape::Noop);
     // Where the sheet was folded.
     let mut fold = 0.0;
@@ -291,10 +367,13 @@ fn letter(u: &mut Ui, ui: &mut egui::Ui, o: &Trade) {
             ui.set_max_width((right - top.x - 96.0).max(120.0));
             ui.set_min_height(92.0);
             let who = if o.incoming { tf!("{} yazdı", "From {}", o.player) } else { tf!("{} adlı oyuncuya yazdın", "To {}", o.player) };
-            text(ui, format!("{who}  ·  {}", deals::age(o)), 13.0, PEN2);
+            text(ui, format!("{who}  ·  {}{league}", deals::age(o)), 13.0, PEN2);
             ui.add(Label::new(RichText::new(&o.item).font(display(21.0)).color(PEN)).wrap());
-            if let Some(v) = &worth {
+            if let Some(v) = &worth.about {
                 text(ui, v, 14.0, PEN);
+            }
+            if let Some(v) = &worth.low {
+                text(ui, v, 14.0, hex(0x8a1f12));
             }
             if o.here {
                 text(ui, t("Şu an yanında", "Standing right here with you"), 14.0, hex(0x1f5c2c));
@@ -538,6 +617,12 @@ fn paid(e: &Entry) -> String {
     }
 }
 
+/// The price of one, where several changed hands.
+fn each(e: &Entry) -> Option<String> {
+    let n = e.goods().0;
+    (n > 1 && !e.currency.is_empty()).then(|| format!("{} {}", exact(e.amount / n as f64), e.currency))
+}
+
 fn entries(u: &mut Ui, ui: &mut egui::Ui, all: &[&Entry], m: Option<&Market>) {
     list(ui, |ui| {
         pad(ui, |ui| {
@@ -565,33 +650,54 @@ fn entries(u: &mut Ui, ui: &mut egui::Ui, all: &[&Entry], m: Option<&Market>) {
         }
         let wide = ui.available_width() >= 560.0;
         let last = if wide { 96.0 } else { 84.0 };
-        let cols: &[Col] = if wide { &[(W::Part(1.7), false), (W::Part(1.0), false), (W::Pt(98.0), true), (W::Pt(74.0), true), (W::Pt(last), true)] } else { &[(W::Part(1.0), false), (W::Pt(98.0), true), (W::Pt(last), true)] };
+        let cols: &[Col] = if wide { &[(W::Part(1.7), false), (W::Part(1.0), false), (W::Pt(46.0), true), (W::Pt(98.0), true), (W::Pt(98.0), true), (W::Pt(66.0), true), (W::Pt(last), true)] } else { &[(W::Part(1.0), false), (W::Pt(98.0), true), (W::Pt(last), true)] };
         let table = Table::new(ui, cols);
-        let names = [t("Eşya", "Item"), t("Oyuncu", "Player"), t("Fiyat", "Price"), t("Zaman", "When"), ""];
-        table.head(ui, &if wide { names.to_vec() } else { vec![names[0], names[2], names[4]] });
+        let heads = [(t("Eşya", "Item"), Some(By::Item)), (t("Oyuncu", "Player"), Some(By::Player)), (t("Adet", "Count"), Some(By::Count)), (t("Fiyat", "Price"), Some(By::Price)), (t("Tanesi", "Each"), None), (t("Zaman", "When"), Some(By::Time)), ("", None)];
+        table.row(ui, 30.0, false, |ui, i| {
+            let (label, by) = heads[if wide { i } else { [0, 3, 6][i] }];
+            let (now, down) = u.trades.sort;
+            let arrow = if by != Some(now) { "" } else if down { " ↓" } else { " ↑" };
+            let r = Label::new(RichText::new(format!("{label}{arrow}")).font(body(13.0)).color(if arrow.is_empty() { INK2 } else { MOLTEN }));
+            let Some(by) = by else { return drop(ui.add(r)) };
+            let r = ui.add(r.sense(Sense::click()));
+            name(ui, &r, &format!("başlık {label}"));
+            focus_ring(ui, &r, r.rect, 2.0);
+            if hand(r).clicked() {
+                // Words begin with A, numbers and times with the largest.
+                u.trades.sort = (by, if by == now { !down } else { !matches!(by, By::Item | By::Player) });
+            }
+        });
         let shown = 25 + u.trades.more * 50;
-        for e in all.iter().rev().take(shown) {
+        for e in sorted(all, u.trades.sort, m).iter().take(shown) {
             need_letters(ui.ctx(), &e.player);
             ui.push_id(e.id, |ui| {
                 table.row(ui, 34.0, false, |ui, i| {
-                    let what = if wide { i } else { [0, 2, 4][i] };
+                    let what = if wide { i } else { [0, 3, 6][i] };
+                    let (count, item) = e.goods();
                     match what {
                         0 => {
                             let (c, _) = ui.allocate_exact_size(vec2(8.0, 8.0), Sense::hover());
                             ui.painter().circle_filled(c.center(), 4.0, if e.sold { art::accent(View::Trades) } else { VERDIGRIS });
-                            say(ui, if e.item.is_empty() { "?" } else { &e.item }).on_hover_text(if e.sold { t("sattın", "sold") } else { t("aldın", "bought") });
+                            say(ui, if e.item.is_empty() { "?" } else if wide { item } else { &e.item }).on_hover_text(if e.sold { t("sattın", "sold") } else { t("aldın", "bought") });
                         }
                         1 => {
                             muted(ui, &e.player);
                         }
                         2 => {
+                            muted(ui, if count > 1 { whole(count as f64) } else { String::new() });
+                        }
+                        4 => {
+                            // A single thing costs what its price says.
+                            muted(ui, each(e).unwrap_or_default());
+                        }
+                        3 => {
                             let sign = if e.sold { "+" } else { "−" };
                             let r = text(ui, format!("{sign}{}", paid(e)), BODY, if e.sold { MOLTEN } else { INK2 });
                             if let Some(v) = e.divine(m).filter(|_| e.currency != "divine") {
                                 r.on_hover_text(format!("{} div", num(v)));
                             }
                         }
-                        3 => {
+                        5 => {
                             muted(ui, if crate::window::local_time().div_euclid(86400) == e.at.div_euclid(86400) { hour(e.at) } else { short(e.at) });
                         }
                         _ => {
@@ -629,7 +735,19 @@ fn change(u: &mut Ui, ui: &mut egui::Ui, mut e: Entry) {
             }
         }
     });
-    field(ui, &mut e.item, t("Eşya", "Item"), 0.0);
+    // The count is kept in front of the name, as the game's trade messages write it.
+    row(ui, |ui| {
+        let (count, item) = e.goods();
+        let (mut n, mut item) = (Some(count as f64), item.to_string());
+        let left = ui.available_width() - 150.0;
+        let a = field(ui, &mut item, t("Eşya", "Item"), left).changed();
+        muted(ui, t("Adet", "Count"));
+        let b = number(ui, ("adet", e.id), &mut n, 70.0).changed();
+        if a || b {
+            let n = n.unwrap_or(1.0).clamp(1.0, 1e6) as u32;
+            e.item = if n > 1 { format!("{n} {item}") } else { item };
+        }
+    });
     row(ui, |ui| {
         let mut n = Some(e.amount);
         number(ui, ("miktar", e.id), &mut n, 90.0);
@@ -641,12 +759,15 @@ fn change(u: &mut Ui, ui: &mut egui::Ui, mut e: Entry) {
         }
         combo(ui, "birim", &units, &mut e.currency);
         field(ui, &mut e.player, t("Oyuncu", "Player"), 190.0);
+        if let Some(v) = each(&e) {
+            muted(ui, tf!("tanesi {v}", "{v} each"));
+        }
     });
     let mut over = false;
     row(ui, |ui| {
         if main_btn(ui, t("Kaydet", "Save")).clicked() {
             e.item = e.item.trim().into();
-            if e.item.is_empty() {
+            if e.goods().1.is_empty() {
                 u.error = Some(t("Eşyanın adını yaz", "Enter the item's name").into());
             } else {
                 u.error = None;
@@ -936,4 +1057,50 @@ fn discord(u: &mut Ui, ui: &mut egui::Ui, d: &mut Deals) {
 
 fn typing_now(ui: &egui::Ui) -> bool {
     ui.ctx().wants_keyboard_input()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::App;
+
+    #[test]
+    fn the_ledger_sorts_by_what_is_asked() {
+        let e = |id: u64, item: &str, player: &str, amount: f64, currency: &str| Entry { id, at: id as i64, item: item.into(), player: player.into(), amount, currency: currency.into(), ..Default::default() };
+        let all = [e(1, "50 Regal Orb", "b", 2.0, "divine"), e(2, "Axe", "C", 9.0, "divine"), e(3, "2 Belt", "a", 1.0, "")];
+        let all: Vec<&Entry> = all.iter().collect();
+        let ids = |by, down| sorted(&all, (by, down), None).iter().map(|e| e.id).collect::<Vec<_>>();
+        assert_eq!([ids(By::Time, true), ids(By::Item, false), ids(By::Player, false), ids(By::Count, true)], [[3, 2, 1], [2, 3, 1], [3, 1, 2], [1, 3, 2]]);
+        assert_eq!([ids(By::Price, true), ids(By::Price, false)], [[2, 1, 3], [1, 2, 3]]);
+        assert_eq!((each(all[0]), each(all[1]), each(all[2])), (Some("0,04 divine".into()), None, None));
+    }
+
+    #[test]
+    fn a_low_offer_is_pointed_out() {
+        let app = App::new(toml::from_str(include_str!("../../config.ornek.toml")).unwrap());
+        let mut s = app.lock();
+        s.league = "Standard".into();
+        s.recent.clear();
+        let mut page = crate::layout::Page::manual();
+        page.name = "A".into();
+        let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Rare\nDoom Loop\nGold Ring\n--------\nItem Level: 80\n").unwrap();
+        page.put(crate::layout::Pos::Cell { x: 0, y: 0, w: 1, h: 1 }, item.clone());
+        s.pages.push(page);
+        s.know(&item, 3.0);
+        let offer = |price: &str, note: &str, league: &str| Trade { note: note.into(), ..log::parse_offer(&format!("Hi, I would like to buy your Doom Loop Gold Ring listed for {price} in {league} (stash tab \"A\"; position: left 1, top 1)")).unwrap() };
+        let offer = |price: &str, note: &str, league: &str| Trade { incoming: true, ..offer(price, note, league) };
+        let low = |o: &Trade| known_worth(&s, o).low;
+        assert_eq!(low(&offer("3 divine", "", "Standard")), None);
+        assert_eq!(low(&offer("2.4 divine", "", "Standard")), None);
+        assert_eq!(low(&offer("1.5 divine", "", "Standard")).unwrap(), "Fiyatın tahminin %50 altında");
+        assert_eq!(low(&offer("3 divine", "can you do 1.5?", "Standard")).unwrap(), "1,5 divine öneriyor: tahminin %50 altında");
+        assert_eq!(low(&offer("3 divine", "can you do 2.7?", "Standard")).unwrap(), "2,7 divine öneriyor: istediğinin %10 altında");
+        // Nothing is known of another league, but the asked price is.
+        let o = offer("4 divine", "2 div?", "Hardcore");
+        assert!(known_worth(&s, &o).about.is_none());
+        assert_eq!(low(&o).unwrap(), "2 divine öneriyor: istediğinin %50 altında");
+        assert_eq!(low(&offer("1 divine", "", "Hardcore")), None);
+        let bulk = Trade { league: "Standard ok?".into(), ..offer("1.5 divine", "", "Standard") };
+        assert!(league_of(&s, &bulk) == Some("Standard") && low(&bulk).is_some());
+    }
 }
