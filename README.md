@@ -11,7 +11,7 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 ## Ne işine yarar?
 
-- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Modları seçip en az/en çok değerlerini değiştirerek oradan yeniden ararsın. Currency alırken kaç tane istediğini yaz, en ucuz satıcıları işaretlesin.
+- **Oyunda bir eşyanın üstüne gel, `Ctrl+D` bas:** oyunun üstünde fiyatı, mod tier'ları ve satıştaki benzerleri çıkar. Aranan modları ve en az/en çok değerlerini değiştirip **Ara** dersin; öbür modlar ve filtreler birer tık uzakta. Currency alırken kaç tane istediğini yaz, en ucuz satıcıları işaretlesin.
 - **Stash'in kaç divine, öğren:** public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar.
 - **Satışları kolaylaştır:** gelen teklif oyunun üstünde bir kart olur; davet et, trade aç, teşekkür et.
 - **Haritalarını izle:** saatte kaç harita, ortalama süre, ölümler, stash'inin saatte kaç divine arttığı.
@@ -133,7 +133,7 @@ Get-FileHash StashFiyat.zip
 
 **Sekmem listede yok.** Sekme public olmalı ve içinde eşya bulunmalı. Siteye düşmesi birkaç dakika, bazen daha uzun sürer.
 
-**Rare eşyalar neden yavaş sayılıyor?** Trade sitesi az soru kabul eder: sayarken eşya başına yaklaşık 2 dakika. Program açık kaldıkça sayım sürer; currency ve unique'ler hemen gelir.
+**Rare eşyalar neden yavaş sayılıyor?** Trade sitesi az soru kabul eder: sayarken eşya başına yaklaşık bir dakika. Program açık kaldıkça sayım sürer; currency ve unique'ler hemen gelir. Sonraki sayımlar çok daha kısadır, çünkü fiyatlar 6-24 saat saklanır. Tier'ları düşük, muhtemelen ucuz eşyalar aranmaz ve "?" görünür; **Yine de ara** dersen onlar da sayılır.
 
 **Fiyatlar kesin mi?** Rare fiyatları tahmindir, en ucuz benzer ilanlara dayanır. Güven yazısına bak.
 

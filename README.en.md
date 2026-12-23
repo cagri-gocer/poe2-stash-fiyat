@@ -11,7 +11,7 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 ## What does it do for you?
 
-- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Pick modifiers, change their min/max and search again right there. When buying currency, type how many you want and it marks the cheapest sellers.
+- **Point at an item in the game and press `Ctrl+D`:** its price, mod tiers and similar items for sale show up over the game. Change the modifiers searched for and their min/max and press **Search**; the other modifiers and the filters are one click away. When buying currency, type how many you want and it marks the cheapest sellers.
 - **See how many divines your stash is worth:** it counts your public tabs and writes the prices over the items in the game.
 - **Sell with less typing:** an incoming offer becomes a card over the game; invite, open trade, say thanks.
 - **Keep track of your maps:** maps per hour, average time, deaths, and how many divines an hour your stash grew.
@@ -133,7 +133,7 @@ The SHA-256 it prints has to match the one on the release page (capital letters 
 
 **My tab is not in the list.** The tab has to be public and must not be empty. It takes a few minutes to reach the site, sometimes longer.
 
-**Why are rare items counted so slowly?** The trade site accepts few questions: about 2 minutes per item while counting. It goes on as long as the program is open; currency and uniques come at once.
+**Why are rare items counted so slowly?** The trade site accepts few questions: about a minute per item while counting. It goes on as long as the program is open; currency and uniques come at once. Later counts are much shorter, because prices are kept for 6 to 24 hours. Items with low tiers, which are probably cheap, are not looked up and show "?"; **Look them up anyway** counts them too.
 
 **Are the prices exact?** Prices of rares are estimates based on the cheapest similar listings. Look at the confidence shown with them.
 
