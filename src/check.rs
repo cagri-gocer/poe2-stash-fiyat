@@ -399,7 +399,31 @@ fn least(r: &Row, percent: f64) -> Option<f64> {
     // Counts and small whole numbers (+3 to skill level) either match or they do not.
     let counted = ["rune_sockets", "gem_level", "ilvl", "quality"].iter().any(|k| r.id.ends_with(k));
     let level = !r.id.starts_with("pseudo.") && !r.id.starts_with("alan:") && is_level(v, &r.text);
-    Some(if counted || level { v } else { round(v - v.abs() * percent / 100.0) })
+    if counted || level {
+        return Some(v);
+    }
+    let low = v - v.abs() * percent / 100.0;
+    // Modifiers that only roll whole numbers are not asked for in parts of one.
+    let whole = !r.id.starts_with("alan:") && v.fract() == 0.0 && r.range.is_none_or(|(a, b)| a.fract() == 0.0 && b.fract() == 0.0);
+    let low = if whole && v.abs() < 20.0 { low.ceil() } else { round(low) };
+    // Not below the worst roll of its tier: that would let the next tier in.
+    let floor = r.range.filter(|(a, _)| r.tier.is_some() && *a <= v).map(|x| x.0);
+    Some(floor.map_or(low, |f| low.max(f)))
+}
+
+/// Asks for a modifier at this tier or better, on its own: the sum it is part of is no longer asked for.
+pub fn pick_tier(rows: &mut [Row], n: usize, step: &Step) {
+    let Some(r) = rows.get_mut(n) else { return };
+    (r.min, r.on) = (Some(step.range.0), true);
+    if r.max.is_some_and(|m| m < step.range.0) {
+        r.max = None;
+    }
+    let (res, life) = sums(std::iter::once(r.text.as_str()));
+    for r in rows.iter_mut().filter(|r| r.kind == "toplam") {
+        if res.is_some() && r.id.ends_with("_resistance") || life.is_some() && r.id.ends_with("_life") {
+            r.on = false;
+        }
+    }
 }
 
 /// Sets the rows for one of the ready-made searches; `first` are the rows as they were chosen for the item.
@@ -565,21 +589,22 @@ pub fn rows(item: &Item, stats: &Stats) -> Vec<Row> {
             && !JUNK.iter().any(|j| low.contains(j))
             && !weak_tier;
         let twins = stats.twins(&f.id);
-        let whole = f.value.is_some_and(|v| is_level(v, &m.text));
-        out.push(Row {
+        let mut r = Row {
             id: f.id,
             text: m.text.clone(),
             kind: m.kind.clone(),
             tier: m.tier.clone(),
             roll: m.roll,
             value: f.value,
-            min: f.value.map(|v| if whole { v } else { round(v - v.abs() * 0.1) }),
+            min: None,
             max: None,
             on,
             // "reduced" is searched as less than nothing of "increased".
             range: m.range.map(|(a, b)| if f.value.is_some_and(|v| (a > 0.0 && v < 0.0) || (b < 0.0 && v > 0.0)) { (-b, -a) } else { (a, b) }),
             twins,
-        });
+        };
+        r.min = least(&r, 10.0);
+        out.push(r);
     }
     if modded && !out.iter().any(|r| r.on) {
         // Nothing stood out: the item's own modifiers are all there is to go by.
@@ -2204,6 +2229,33 @@ Item Level: 80
         assert_eq!((c.plan(5000).unwrap().buy.pieces, c.plan(5000).unwrap().there), (2330, 2330));
         c.options.durum = "any".into();
         assert_eq!(c.plan(5000).unwrap().buy.pieces, 5000);
+    }
+
+    #[test]
+    fn least_values_are_whole_and_stay_in_their_tier() {
+        let row = |v: f64, range: Option<(f64, f64)>, tier: Option<&str>| Row { id: "explicit.x".into(), text: "#% x".into(), kind: "explicit".into(), tier: tier.map(String::from), range, ..field("a", "b", "", v, true) };
+        let min = |v, range, tier| least(&row(v, range, tier), 10.0).unwrap();
+        assert_eq!([min(12.0, None, None), min(-14.0, None, None), min(1.0, None, None), min(62.0, None, None)], [11.0, -15.0, 1.0, 55.0]);
+        // Parts of one where the modifier has them.
+        assert_eq!([min(4.5, None, None), min(5.0, Some((4.5, 5.9)), None)], [4.05, 4.5]);
+        assert_eq!([min(38.0, Some((36.0, 40.0)), Some("S2")), min(45.0, Some((36.0, 45.0)), Some("S2"))], [36.0, 40.0]);
+        // What a unique rolls has no tier below it, and quality can lift a value out of its range.
+        assert_eq!([min(38.0, Some((36.0, 40.0)), None), min(-14.0, Some((-14.0, -10.0)), Some("P3"))], [34.0, -14.0]);
+    }
+
+    #[test]
+    fn a_tier_stands_for_its_sum() {
+        let named = |id: &str, text: &str, kind: &str| Row { id: id.into(), text: text.into(), kind: kind.into(), ..field("a", "b", "", 50.0, true) };
+        let all = || vec![named("pseudo.pseudo_total_elemental_resistance", "", "toplam"), named("pseudo.pseudo_total_life", "", "toplam"), named("explicit.l", "+82 to maximum Life", "explicit"), named("explicit.f", "+38% to Fire Resistance", "explicit"), named("explicit.m", "+38 to maximum Mana", "explicit")];
+        let on = |n: usize| {
+            let mut r = all();
+            r[n].on = false;
+            r[n].max = Some(100.0);
+            pick_tier(&mut r, n, &Step { tier: 1, ilvl: 80, range: (120.0, 129.0), here: false });
+            assert_eq!((r[n].min, r[n].max, r[n].on), (Some(120.0), None, true));
+            (r[0].on, r[1].on)
+        };
+        assert_eq!([on(2), on(3), on(4)], [(true, false), (false, true), (true, true)]);
     }
 
     #[test]
