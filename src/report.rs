@@ -86,6 +86,8 @@ pub struct Snapshot {
     pub activity: Option<String>,
     /// Items of the count that still need a search, and when it should be through.
     pub left: Option<crate::app::Left>,
+    /// The kind that is counted first; "" for what may be dear.
+    pub first: String,
     pub scope: Scope,
     pub current: usize,
     /// Prices are shown over the game.
@@ -152,6 +154,7 @@ pub fn collect(s: &State) -> Snapshot {
         account: s.account.clone(),
         loading: s.reload,
         left: s.left,
+        first: s.first.clone(),
         read_at: s.tabs_at,
         notice: s.notice.clone(),
         message: message.map(Into::into),
@@ -185,7 +188,7 @@ pub fn group_name(key: &str) -> &str {
 }
 
 /// Broad category for the value breakdown.
-fn group(i: &Item) -> &'static str {
+pub fn group(i: &Item) -> &'static str {
     let class = data::base(&i.base).map_or("", |b| b.class);
     match data::trade_category(class).map(|c| c.split('.').next().unwrap_or(c)) {
         Some("weapon") => return "Silah",
