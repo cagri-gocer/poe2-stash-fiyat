@@ -25,7 +25,7 @@ pub const AXIS: Color32 = hex(0x454a4c);
 pub const EDGE: Color32 = hex(0x70767a);
 pub const VERDIGRIS: Color32 = hex(0x7fb5a8);
 pub const INK: Color32 = hex(0xeee9dd);
-pub const INK2: Color32 = hex(0xa8a498);
+pub const INK2: Color32 = hex(0xb4b0a4);
 pub const MOLTEN: Color32 = hex(0xffd892);
 pub const AMBER: Color32 = hex(0xf0b45c);
 pub const GOOD: Color32 = hex(0x7fdc9c);
@@ -36,7 +36,11 @@ pub const COAL: Color32 = hex(0x1b1405);
 pub const MODS: Color32 = hex(0xa5a8ff);
 
 pub const BODY: f32 = 14.0;
-pub const SMALL: f32 = 12.5;
+pub const SMALL: f32 = 13.0;
+/// The least there is, for the signs beside a modifier.
+pub const TINY: f32 = 12.5;
+/// How much is left of what is out of date or does not count: still 4.5:1 for the dim text.
+pub const PALE: f32 = 0.75;
 
 /// A colour made see-through; `a` from 0 to 1.
 pub fn fade(c: Color32, a: f32) -> Color32 {
@@ -439,7 +443,7 @@ pub fn mod_line(ui: &mut Ui, m: &Mod) {
 /// A box in the corner of the eye: "çaldı", "yanında", "gizler".
 pub fn badge(ui: &mut Ui, s: &str, good: bool) -> Response {
     let (fill, line, c) = if good { (hex(0x0e2016), hex(0x2c5a3d), GOOD) } else { (hex(0x2b1210), hex(0x6b2f29), hex(0xffb4aa)) };
-    let g = ui.painter().layout_no_wrap(s.into(), body(12.0), c);
+    let g = ui.painter().layout_no_wrap(s.into(), body(TINY), c);
     let (r, resp) = ui.allocate_exact_size(g.size() + vec2(14.0, 4.0), Sense::hover());
     ui.painter().rect(r, 2.0, fill, Stroke::new(1.0_f32, line), StrokeKind::Inside);
     ui.painter().galley(r.center() - g.size() / 2.0, g, c);
@@ -615,7 +619,7 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
     let quiet = quiet && !ui.memory(|m| m.has_focus(id)) && !ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let ink = if quiet { INK2 } else { INK };
-    let edit = TextEdit::singleline(&mut t).id(id).text_color(ink).hint_text(RichText::new(hint).font(body(13.5)).color(fade(INK2, 0.75)));
+    let edit = TextEdit::singleline(&mut t).id(id).text_color(ink).hint_text(RichText::new(hint).font(body(13.5)).color(fade(INK2, 0.85)));
     let edit = if quiet { edit.background_color(Color32::TRANSPARENT) } else { edit };
     let old = ui.visuals().widgets.inactive.bg_stroke;
     if quiet {

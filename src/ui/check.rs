@@ -431,12 +431,12 @@ pub fn graded(ui: &mut egui::Ui, list: &[Mod]) {
         if !tier.is_empty() {
             let chip = Rect::from_center_size(pos2(r.left() + 13.0, y), vec2(26.0, 17.0));
             p.rect(chip, 2.0, fade(grade(&tier), 0.12), Stroke::new(1.0_f32, fade(grade(&tier), 0.5)), StrokeKind::Inside);
-            p.text(chip.center(), Align2::CENTER_CENTER, &tier, body(11.5), grade(&tier));
+            p.text(chip.center(), Align2::CENTER_CENTER, &tier, body(TINY), grade(&tier));
         }
         p.galley(pos2(r.left() + left, y - g.size().y / 2.0), g, ink);
         if let Some(q) = m.roll {
             let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
-            p.text(pos2(r.right(), y - 2.0), Align2::RIGHT_CENTER, percent(q * 100.0), body(11.5), c);
+            p.text(pos2(r.right(), y - 2.0), Align2::RIGHT_CENTER, percent(q * 100.0), body(TINY), c);
             let bar = Rect::from_min_max(pos2(r.right() - 34.0, y + 6.0), pos2(r.right(), y + 8.0));
             p.rect_filled(bar, 0.0, LINE);
             p.rect_filled(Rect::from_min_size(bar.min, vec2(34.0 * q as f32, 2.0)), 0.0, c);
@@ -629,7 +629,7 @@ fn scale(u: &mut Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
     ui.scope(|ui| {
         if !fresh {
             // Still readable, but not the answer to what is chosen now.
-            ui.set_opacity(0.45);
+            ui.set_opacity(PALE);
         }
         dial(ui, c, &known, best, d);
     });
@@ -792,7 +792,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
                 p.line_segment([at(f, r - 7.0), at(f, r - 14.0)], Stroke::new(1.0_f32, INK2));
                 let clear = mid.is_none_or(|e| (part(e) - f).abs() * std::f32::consts::PI * r > 30.0);
                 if clear && (f - last) * std::f32::consts::PI * r > 34.0 {
-                    p.text(at(f, r - 25.0), Align2::CENTER_CENTER, num(n), body(11.0), INK2);
+                    p.text(at(f, r - 25.0), Align2::CENTER_CENTER, num(n), body(TINY), INK2);
                     last = f;
                 }
             }

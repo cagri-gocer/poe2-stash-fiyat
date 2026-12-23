@@ -493,7 +493,7 @@ fn head(ui: &mut Ui, c: &Check, x: &mut Draft, r: Rates, fresh: bool, week: Opti
     }
     let room = left + third - end - 16.0;
     if room > 40.0 {
-        cut(ui, pos2(end + 16.0, y + 0.5), room, &line.join(" · "), 12.5, INK2);
+        cut(ui, pos2(end + 16.0, y + 0.5), room, &line.join(" · "), SMALL, INK2);
     }
     warnings(ui, c);
 }
@@ -559,7 +559,7 @@ fn kind_name(category: &str) -> String {
 /// how far to trust it; returns where each line begins.
 fn worth(ui: &Ui, c: &Check, at: Rect, r: Rates, fresh: bool) -> [f32; 3] {
     let p = ui.painter();
-    let dim = |c: Color32| if fresh { c } else { fade(c, 0.6) };
+    let dim = |c: Color32| if fresh { c } else { fade(c, PALE) };
     let edge = at.right() - 14.0;
     let top = at.top() + if at.height() > 70.0 { 5.0 } else { 1.0 };
     let asked = page::asking(c, r);
@@ -828,12 +828,12 @@ impl Lookup {
             ui.spacing_mut().item_spacing.y = 1.0;
             if c.busy || !fresh {
                 // Still readable, but not the answer to what is chosen now.
-                ui.set_opacity(0.45);
+                ui.set_opacity(PALE);
             }
             for (n, l) in c.listings.iter().enumerate() {
                 let pressed = ui.scope(|ui| {
                     if counted.get(n) == Some(&false) {
-                        ui.multiply_opacity(0.4);
+                        ui.multiply_opacity(PALE * 0.95);
                     }
                     listing(ui, n, l, r, measure, self.take(n), self.open == Some(n), &cols, &picked)
                 });
@@ -1022,7 +1022,7 @@ fn tiers(tag: &Response, steps: &[Step]) -> Option<f64> {
             let ink = if s.here { MOLTEN } else { INK };
             p.text(at.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, format!("T{}", s.tier), body(13.0), ink);
             p.text(at.left_center() + vec2(48.0, 0.0), Align2::LEFT_CENTER, span(s.range), body(13.0), ink);
-            p.text(at.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tf!("seviye {}", "level {}", s.ilvl), body(12.0), INK2);
+            p.text(at.right_center() - vec2(8.0, 0.0), Align2::RIGHT_CENTER, tf!("seviye {}", "level {}", s.ilvl), body(TINY), INK2);
             if hand(resp).on_hover_text(t("En az bu tier'ı ara", "Search for this tier at least")).clicked() {
                 least = Some(s.range.0);
             }
@@ -1057,7 +1057,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         let tag = (!steps.is_empty()).then(|| ui.interact(chip.expand(2.0), ui.id().with(("tier", id)), Sense::click()));
         let lit = tag.as_ref().is_some_and(|t| t.hovered());
         p.rect(chip, 2.0, fade(grade(tier), if lit { 0.3 } else { 0.12 }), Stroke::new(1.0_f32, fade(grade(tier), if lit { 1.0 } else { 0.5 })), StrokeKind::Inside);
-        p.text(chip.center(), Align2::CENTER_CENTER, tier, body(11.5), grade(tier));
+        p.text(chip.center(), Align2::CENTER_CENTER, tier, body(TINY), grade(tier));
         left += 33.0;
         if let Some(tag) = tag {
             name(ui, &tag, &format!("tier {}", r.text));
@@ -1103,14 +1103,14 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
     }
     let p = ui.painter();
     if let Some(m) = was {
-        let a = p.text(pos2(right, y), Align2::RIGHT_CENTER, tf!("{} idi", "was {}", num(m)), body(11.5), AMBER);
+        let a = p.text(pos2(right, y), Align2::RIGHT_CENTER, tf!("{} idi", "was {}", num(m)), body(TINY), AMBER);
         right = a.left() - 8.0;
     } else if let Some(q) = r.roll {
         // How good the roll is within its tier.
         let c = if q >= 0.8 { MOLTEN } else if q >= 0.5 { GOOD } else { INK2 };
         // The range of a tier says more than the share, and the bar shows the share anyway.
         let says = r.range.filter(|_| r.tier.is_some()).map_or(percent(q * 100.0), span);
-        let says = p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, says, body(11.5), c);
+        let says = p.text(pos2(right, y - 2.0), Align2::RIGHT_CENTER, says, body(TINY), c);
         let bar = Rect::from_min_max(pos2(right - 32.0, y + 6.0), pos2(right, y + 8.0));
         p.rect_filled(bar, 1.0, AXIS);
         p.rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * q.clamp(0.0, 1.0) as f32, 2.0)), 1.0, c);
@@ -1122,7 +1122,7 @@ fn line(ui: &mut Ui, wide: f32, id: (u64, usize), r: &mut Row, steps: &[Step], w
         k => k,
     };
     if !kind.is_empty() {
-        right = p.text(pos2(right, y), Align2::RIGHT_CENTER, kind, body(12.0), INK2).left() - 8.0;
+        right = p.text(pos2(right, y), Align2::RIGHT_CENTER, kind, body(TINY), INK2).left() - 8.0;
     }
     let ink = match (r.on, r.id.starts_with("alan:")) {
         (true, false) => MODS,
@@ -1226,10 +1226,10 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
         let on = sort.as_ref() == Some(&now);
         let resp = ui.interact(r, ui.id().with(("sutun", from as i32)), if sort.is_some() { Sense::click() } else { Sense::hover() });
         let ink = if on { MOLTEN } else if resp.hovered() && sort.is_some() { INK } else { INK2 };
-        cut(ui, pos2(from, at.top() + 3.0), to - from - if on { 18.0 } else { 6.0 }, label, 12.5, ink);
+        cut(ui, pos2(from, at.top() + 3.0), to - from - if on { 18.0 } else { 6.0 }, label, SMALL, ink);
         if on {
             // Which way it is sorted: up means the smallest number first.
-            let end = from + ui.painter().layout_no_wrap(label.into(), body(12.5), ink).size().x + 8.0;
+            let end = from + ui.painter().layout_no_wrap(label.into(), body(SMALL), ink).size().x + 8.0;
             let c = pos2(end.min(to - 10.0), at.center().y);
             let d = if matches!(now, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != ters { -3.0 } else { 3.0 };
             ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -d), c + vec2(4.0, -d), c + vec2(0.0, d)], MOLTEN, Stroke::NONE));
@@ -1303,7 +1303,7 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, 
     for (r, x) in picked.iter().zip(&cols.values) {
         let v = l.value_of(r);
         let ink = match (v, r.value) {
-            (None, _) => fade(INK2, 0.6),
+            (None, _) => INK2,
             (Some(v), Some(own)) if v >= own => GOOD,
             _ => INK,
         };
@@ -1318,7 +1318,7 @@ fn listing(ui: &mut Ui, n: usize, l: &Listing, r: Rates, each: Option<Measure>, 
         (_, true) => (t("çevrimiçi", "online"), INK),
         _ => (t("çevrimdışı", "offline"), INK2),
     };
-    let word = ui.painter().text(pos2(cols.end, at.center().y), Align2::RIGHT_CENTER, word, body(12.0), ink);
+    let word = ui.painter().text(pos2(cols.end, at.center().y), Align2::RIGHT_CENTER, word, body(TINY), ink);
     put(cols.seller, word.left(), &l.seller, INK);
     hand(resp).clicked()
 }
