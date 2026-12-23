@@ -231,6 +231,10 @@ impl Shown {
         if let Some(w) = &mut self.window {
             w.hide();
         }
+        // The window tells nothing of the mouse once it is gone: no tip may wait for the next item.
+        if self.inside {
+            self.events.push(Event::PointerGone);
+        }
         (self.made, self.drag, self.inside) = (None, None, false);
         self.stop_typing();
         if std::mem::take(&mut self.typing) {

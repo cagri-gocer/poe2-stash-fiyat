@@ -95,6 +95,9 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let (low, high) = (s.low * k, s.high * k);
     Some(if !stackable(c) && c.item.stack <= 1 {
         tf!("Çoğu {} {unit}", "Most {} {unit}", between(about(low), about(high)))
+    } else if low >= 1.0 && c.by_market() && c.best().is_some_and(|b| s.high < b.divine * 0.7) {
+        // The big number is what the in-game exchange pays, not what these sellers want.
+        tf!("Satıcıların çoğu yalnızca {} {unit} istiyor (tanesi)", "Most sellers ask only {} {unit} each", between(about(low), about(high)))
     } else if low >= 1.0 {
         tf!("Satıcıların çoğu {} {unit} istiyor (tanesi)", "Most sellers ask {} {unit} each", between(about(low), about(high)))
     } else {
