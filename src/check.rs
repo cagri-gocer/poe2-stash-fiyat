@@ -1645,12 +1645,15 @@ impl Check {
         self.item.rarity == Rarity::Unique && rows.iter().any(rolls) && !rows.iter().any(|r| r.on && rolls(r))
     }
 
-    /// What to ask for one piece of a stackable on the site: as the cheapest seller who counts, but no less
-    /// than the in-game exchange pays.
-    pub fn selling(&self) -> Option<f64> {
+    /// What one piece of a stackable sells for: as the cheapest seller who counts asks, or what the in-game
+    /// exchange pays where that is more. `true`: the exchange, as nobody buys at that price on the site.
+    pub fn selling(&self) -> Option<(f64, bool)> {
         self.bulk.as_ref()?;
         let rate = self.market.map_or(0.0, |m| m.divine);
-        fair(&self.listings).first().and_then(|n| self.listings[*n].divine).map(|low| low.max(rate))
+        // Whatever order they are shown in.
+        let mut list = self.listings.clone();
+        list.sort_by(|a, b| a.divine.unwrap_or(f64::INFINITY).total_cmp(&b.divine.unwrap_or(f64::INFINITY)));
+        fair(&list).first().and_then(|n| list[*n].divine).map(|low| if rate > low { (rate, true) } else { (low, false) })
     }
 
     /// Modifiers of the item that no search asks for, because the site's list does not have them.
@@ -2695,9 +2698,11 @@ Item Level: 80
         c.take_offers(found.iter(), "", &market);
         c.market = Some(Price { divine: 4.5, samples: 99, rough: false });
         // The one with a single piece is bait.
-        assert_eq!(c.selling(), Some(5.0));
+        assert_eq!(c.selling(), Some((5.0, false)));
+        c.sort_here(Sort::Fiyat, true);
+        assert_eq!(c.selling(), Some((5.0, false)));
         c.market = Some(Price { divine: 5.5, samples: 99, rough: false });
-        assert_eq!(c.selling(), Some(5.5));
+        assert_eq!(c.selling(), Some((5.5, true)));
     }
 
     #[test]

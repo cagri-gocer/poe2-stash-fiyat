@@ -1247,6 +1247,8 @@ fn cheapest(b: Option<&check::Buy>, want: u32, r: Rates) -> (String, Color32, St
     let tip = tf!("Eldeki ilanlardan: {from} satıcıdan {n} tane. Satırlarda kaçar tane alacağın yazar.", "With these listings: {n} from {from} sellers. The lines say how many of each.");
     match b.pieces {
         p if p < want => (format!("{sum} {unit}"), AMBER, tip),
+        // Far more than asked for: the sum is not for what was typed, and has to say so.
+        p if p > want.saturating_add(want / 2) => (tf!("en az {n} alınıyor: {sum} {unit}", "sold from {n} up: {sum} {unit}"), AMBER, format!("{tip}\n{}", t("Satıcılar daha azını satmıyor. Az sayıda almak için oyun içi borsa daha uygundur.", "Sellers do not sell fewer. For a small number the in-game exchange suits better."))),
         p if p > want => (tf!("{n} tanesi {sum} {unit}", "{n} for {sum} {unit}"), MOLTEN, format!("{tip}\n{}", t("Satıcılar tam bu sayıya bölmüyor", "Sellers do not split it to this very number"))),
         _ => (format!("{sum} {unit}"), MOLTEN, tip),
     }
@@ -1837,9 +1839,14 @@ fn foot(ui: &mut Ui, w: &World, c: &Check, fresh: bool) {
         if selling.is_none() || c.note(rates, true).is_some() {
             page::note_btn(ui, c, rates, fresh, false);
         }
-        if let Some(v) = selling {
-            let tip = t("Stoğu yeterli en ucuz satıcıyla aynı; oyun içi borsanın verdiğinin altına inmez", "The same as the cheapest seller with a fair stock, but no less than the in-game exchange pays");
-            text(ui, tf!("Satacaksan tanesi: {}", "To sell, each: {}", page::single(c, v, rates.exalted)), 13.0, INK).on_hover_text(tip);
+        if let Some((v, exchange)) = selling {
+            let each = page::single(c, v, rates.exalted);
+            let (line, tip) = if exchange {
+                (tf!("Oyun içi borsada sat: tanesi ~{each}", "Sell on the in-game exchange: ~{each} each"), t("Borsa, sitedeki en ucuz satıcının istediğinden fazlasını veriyor (poe.ninja kuru)", "The exchange pays more than the cheapest seller on the site asks (poe.ninja rate)"))
+            } else {
+                (tf!("Satacaksan tanesi: {each}", "To sell, each: {each}"), t("Stoğu yeterli en ucuz satıcıyla aynı", "The same as the cheapest seller with a fair stock"))
+            };
+            text(ui, line, 13.0, INK).on_hover_text(tip);
         }
         if link(ui, t("Pencerede aç", "Open in the window")).clicked() {
             w.app.lock().lookup = false;
