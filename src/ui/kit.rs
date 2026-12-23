@@ -588,6 +588,13 @@ pub fn check_job(ui: &mut Ui, on: &mut bool, label: &str, mut job: LayoutJob) ->
 pub fn combo<T: PartialEq + Clone>(ui: &mut Ui, id: impl std::hash::Hash, list: &[(T, &str)], value: &mut T) -> bool {
     let now = list.iter().find(|(v, _)| v == value).map_or("", |(_, t)| *t);
     let mut changed = false;
+    // A box does not go to the next line by itself where one is full.
+    if ui.layout().main_wrap() {
+        let wide = ui.painter().layout_no_wrap(now.into(), TextStyle::Button.resolve(ui.style()), INK).size().x + 42.0;
+        if ui.available_size_before_wrap().x < wide {
+            ui.end_row();
+        }
+    }
     let r = ComboBox::from_id_salt(id).selected_text(now).show_ui(ui, |ui| {
         ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
         for (v, t) in list {

@@ -158,7 +158,7 @@ fn third(u: &mut Ui, ui: &mut egui::Ui) {
         });
     }
     if p.alt_e {
-        muted(ui, t("Alt+E de fiyata bakar. PoE Overlay II açıkken ona kalır; Ayarlar'dan değişir.", "Alt+E checks prices too. PoE Overlay II keeps it while running; change that in Settings."));
+        muted(ui, t("Alt+E de fiyata bakar. PoE Overlay II açıkken ona kalır; Ayarlar'dan değişir.", "Alt+E checks prices too, unless PoE Overlay II is running (see Settings)."));
     }
     muted(ui, t("Oyunun dili İngilizce, penceresi \"Windowed Fullscreen\" olmalı.", "The game has to run in English and in \"Windowed Fullscreen\"."));
     ui.add_space(2.0);
