@@ -164,14 +164,35 @@ fn privacy(ui: &mut egui::Ui) {
         ("github.com", t("Yeni sürüm sorusu; yukarıdan kapatılır", "The question for a new version; switched off above")),
         ("Discord", t("Yalnız sen açarsan, kendi kanalına: alıcının adı, eşya, fiyat ve notu", "Only if you turn it on, to your own channel: the buyer's name, the item, the price and their note")),
     ];
-    ui.spacing_mut().item_spacing.y = 5.0;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        pairs(ui, &all);
+    });
+    ui.add_space(8.0);
+    muted(ui, t("Bilgisayarında bunları okur:", "On your computer it reads:"));
+    ui.add_space(3.0);
+    let reads = [
+        (t("Pano", "Clipboard"), t("Fiyat tuşuna basınca oyunun kopyaladığı eşya metni", "The item text the game copies when you press the price key")),
+        (t("Oyun günlüğü", "Game log"), t("Client.txt: haritalar, ölümler ve ticaret mesajları", "Client.txt: maps, deaths and trade messages")),
+        (t("Loot filtresi", "Loot filter"), t("Seçtiğin filtre dosyası; yalnız sen istersen değiştirilir", "The filter file you choose; changed only when you ask")),
+        (t("Oyun penceresi", "Game window"), t("Yeri ve önde olup olmadığı, açık programların adları; kaydı açarsan görüntü ve ses", "Where it is and whether it is in front, the names of open programs; picture and sound if you turn recording on")),
+    ];
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        pairs(ui, &reads);
+    });
+    ui.add_space(8.0);
+    text(ui, t("GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.", "GGG does not approve third-party tools; you use it at your own risk."), SMALL, AMBER);
+}
+
+fn pairs(ui: &mut egui::Ui, all: &[(&str, &str)]) {
     for (place, what) in all {
         ui.horizontal(|ui| {
             ui.allocate_ui_with_layout(vec2(130.0, 18.0), Layout::left_to_right(Align::Min), |ui| {
                 ui.set_min_width(130.0);
-                say(ui, place);
+                say(ui, *place);
             });
-            ui.add(Label::new(RichText::new(what).font(body(SMALL)).color(INK2)).wrap());
+            ui.add(Label::new(RichText::new(*what).font(body(SMALL)).color(INK2)).wrap());
         });
     }
 }
@@ -388,9 +409,18 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
         u.set(|p| p.oyun_tuslari = on);
     }
     let mut on = d.prefs.alt_e;
-    let what = t("Alt+E de fiyata bakar (PoE Overlay II açıkken ona bırakılır)", "Alt+E checks prices too (left to PoE Overlay II while that is running)");
-    if check(ui, &mut on, what).changed() {
+    if check(ui, &mut on, t("Alt+E de fiyata bakar", "Alt+E checks prices too")).changed() {
         u.set(|p| p.alt_e = on);
+    }
+    if on {
+        ui.horizontal_wrapped(|ui| {
+            muted(ui, t("PoE Overlay II de açıksa Alt+E'yi alan:", "With PoE Overlay II running too, Alt+E goes to:"));
+            for (ours, label) in [(false, "PoE Overlay II"), (true, "Stash Fiyat")] {
+                if pill(ui, label, d.prefs.alt_e_bizde == ours).clicked() {
+                    u.set(|p| p.alt_e_bizde = ours);
+                }
+            }
+        });
     }
     type Slot = fn(&mut crate::config::Prefs) -> &mut String;
     let all: [(&str, &str, &String, Slot); 4] = [

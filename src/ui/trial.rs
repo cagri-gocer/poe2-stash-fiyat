@@ -43,10 +43,15 @@ struct Trial {
 type Names = Vec<(String, Rect, bool)>;
 
 impl Trial {
+    /// Pixels per point: a larger writing leaves less room, as in the real window.
+    fn points(&self) -> f32 {
+        self.scale * self.ui.d.prefs.olcek.clamp(0.75, 2.0)
+    }
+
     /// Draws one frame `dt` seconds after the last.
     fn frame(&mut self, dt: f64) {
         self.time += dt;
-        let size = vec2(self.size.0 as f32, self.size.1 as f32) / self.scale;
+        let size = vec2(self.size.0 as f32, self.size.1 as f32) / self.points();
         let mut raw = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, size)), time: Some(self.time), focused: true, events: std::mem::take(&mut self.events), ..Default::default() };
         raw.viewports.entry(ViewportId::ROOT).or_default().native_pixels_per_point = Some(self.scale);
         let t = std::time::Instant::now();
@@ -86,7 +91,7 @@ impl Trial {
 
     /// The place of a named thing; scrolls down the page until it is there.
     fn find(&mut self, label: &str) -> Result<Pos2> {
-        let screen = Rect::from_min_size(Pos2::ZERO, vec2(self.size.0 as f32, self.size.1 as f32) / self.scale);
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(self.size.0 as f32, self.size.1 as f32) / self.points());
         for turn in 0..60 {
             let hit = self.names().into_iter().find(|n| n.0.starts_with(label) && n.1.is_positive() && screen.contains(n.1.center()));
             if let Some(n) = hit {
@@ -99,7 +104,7 @@ impl Trial {
     }
 
     fn wheel(&mut self, y: f32) {
-        let mid = pos2(self.size.0 as f32 * 0.6, self.size.1 as f32 * 0.6) / self.scale;
+        let mid = pos2(self.size.0 as f32 * 0.6, self.size.1 as f32 * 0.6) / self.points();
         self.events.push(Event::PointerMoved(mid));
         self.events.push(Event::MouseWheel { unit: MouseWheelUnit::Point, delta: vec2(0.0, y), modifiers: Modifiers::NONE });
         (0..12).for_each(|_| self.frame(0.05));

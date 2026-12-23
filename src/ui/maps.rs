@@ -91,6 +91,8 @@ pub struct Session {
     pub spent: [i64; 6],
     /// How much more the stash was worth at the end, in divines; `None` if it was not counted twice.
     pub gain: Option<f64>,
+    /// The same against the time played between those counts, once that is long enough to say something.
+    pub earned: Option<pace_of::Pace>,
     pub sold: usize,
     pub bought: usize,
 }
@@ -113,7 +115,7 @@ pub fn session(m: &Maps, worth: &[(i64, f64)]) -> Option<Session> {
     let secs = runs.last().map_or(0, |l| end_of(l) - runs[0].start);
     let pace = if secs > 0 { runs.len() as f64 * 3600.0 / secs as f64 } else { 0.0 };
     let done = |sold: bool| m.traded.iter().filter(|(at, s)| *at >= start && *s == sold).count();
-    Some(Session { start, end, pace, spent: visits::spent(&m.visits, start), gain: pace_of::gain(worth, start, end), sold: done(true), bought: done(false), runs })
+    Some(Session { start, end, pace, spent: visits::spent(&m.visits, start), gain: pace_of::gain(worth, start, end), earned: pace_of::session(worth, &m.visits), sold: done(true), bought: done(false), runs })
 }
 
 fn session_of(app: &App) -> Option<Session> {
@@ -150,6 +152,31 @@ fn kind_colour(k: Kind) -> Color32 {
 fn change_of(g: f64) -> (String, Color32) {
     let sign = if g > 0.0 { "+" } else { "" };
     (format!("{sign}{} div", num(g)), if g < 0.0 { BAD } else { GOOD })
+}
+
+/// "39 dk oyunda +1,5 div → 2,31 div/saat": with the time it was made in, which is not the whole session.
+fn earning(p: &pace_of::Pace) -> [String; 2] {
+    let (gain, hourly) = (change_of(p.gain).0, change_of(p.hourly()).0);
+    [tf!("{} oyunda {gain}", "{gain} in {} played", short(p.secs)), tf!("{hourly}/saat", "{hourly}/hour")]
+}
+
+/// The span a sum is about, with its hours where that is one stay.
+fn period(span: Span, live: bool, from: i64, to: i64) -> String {
+    match span {
+        Span::Sitting => format!("{}, {}–{}", if live { t("bu oturum", "this session") } else { t("son oturum", "last session") }, hour(from), hour(to)),
+        Span::Day => t("bugün", "today").into(),
+        Span::Week => t("son 7 gün", "last 7 days").into(),
+        Span::All => t("tüm günlük", "the whole log").into(),
+    }
+}
+
+/// A heading and, dimmer, what time it is about.
+fn titled(ui: &mut egui::Ui, title: &str, about: &str) {
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        h2(ui, title);
+        muted(ui, about);
+    });
 }
 
 /// One bar cut into the kinds of places, with their times below.
@@ -335,11 +362,13 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
     let chosen = within(all, span, m.now);
     let total = lasted(&chosen);
     let list: Vec<Run> = chosen.into_iter().flatten().collect();
+    let about = period(span, live, list.first().map_or(m.now, |r| r.start), list.iter().map(end_of).max().unwrap_or(m.now));
     let in_maps: i64 = list.iter().map(|r| r.secs).sum();
+    let pace = pace_of::session(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
     section(ui, |ui| {
         between(ui, 480.0, |ui, side| match side {
             0 => {
-                h2(ui, t("Yürüdüğün yol", "The road you took"));
+                titled(ui, t("Yürüdüğün yol", "The road you took"), if list.is_empty() { "" } else { &about });
             }
             _ => {
                 let mut pills = [(Span::Sitting, if live { t("Bu oturum", "This session") } else { t("Son oturum", "Last session") }), (Span::Day, t("Bugün", "Today")), (Span::Week, t("7 gün", "7 days")), (Span::All, t("Tümü", "All"))];
@@ -368,13 +397,16 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             (or(n > 0, clock(in_maps / n.max(1) as i64)), t("ortalama süre", "average time")),
             (whole(list.iter().map(|r| r.deaths as f64).sum()), t("ölüm", "deaths")),
         ];
-        let pace = pace_of::session(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits).filter(|_| span == Span::Sitting);
         if let Some(p) = pace {
             all.push((super::stash::signed(p.hourly()).0.replace(" div", ""), t("div / saat", "div / hour")));
         }
         let r = ui.scope(|ui| tiles(ui, false, &all)).response;
         if pace.is_some() {
             tip(r, &super::stash::pace_tip());
+        }
+        if let Some(p) = &pace {
+            let [made, hourly] = earning(p);
+            muted(ui, tf!("Stash: {made} → {hourly}", "Stash: {made} → {hourly}"));
         }
         ui.add_space(6.0);
         if list.is_empty() {
@@ -398,7 +430,8 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
                 heat(ui, &days, &runs, m.now);
                 return;
             }
-            h2(ui, t("Zamanın nereye gitti", "Where the time went"));
+            let last = m.visits.iter().map(Visit::end).max().unwrap_or(m.now);
+            titled(ui, t("Zamanın nereye gitti", "Where the time went"), &period(span, live, from, last));
             let all: i64 = spent.iter().sum();
             if all == 0 {
                 muted(ui, t("Bu aralıkta oynamamışsın.", "You did not play in this span."));
@@ -411,14 +444,14 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             if sold + bought > 0 {
                 muted(ui, tf!("{sold} satış, {bought} alış yaptın.", "You made {sold} sales and {bought} purchases."));
             }
-            if let Some(g) = pace_of::gain(&pace_of::counts(&u.d.worth, &u.d.league), from, m.now) {
+            if let Some(g) = pace_of::gain(&pace_of::counts(&u.d.worth, &u.d.league), from, m.now).filter(|_| pace.is_none()) {
                 let (words, col) = change_of(g);
                 mixed(ui, &[(t("Stash değerin: ", "Your stash: "), SMALL, INK2), (&words, BODY, col)]);
             }
         });
     });
     if !list.is_empty() {
-        columns(ui, &[1.0, 1.0], 660.0, |ui, i| self::list(ui, |ui| if i == 0 { by_map(ui, &list) } else { latest(ui, &list) }));
+        columns(ui, &[1.0, 1.0], 660.0, |ui, i| self::list(ui, |ui| if i == 0 { by_map(ui, &list, &about) } else { latest(ui, &list, &about) }));
     }
     if !m.characters.is_empty() {
         section(ui, |ui| {
@@ -442,7 +475,7 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
 
 const ROW: f32 = 32.0;
 
-fn by_map(ui: &mut egui::Ui, list: &[Run]) {
+fn by_map(ui: &mut egui::Ui, list: &[Run], about: &str) {
     let mut by: BTreeMap<&str, (i64, i64, u32)> = BTreeMap::new();
     for r in list {
         let g = by.entry(&r.name).or_default();
@@ -450,7 +483,7 @@ fn by_map(ui: &mut egui::Ui, list: &[Run]) {
     }
     let mut by: Vec<_> = by.into_iter().collect();
     by.sort_by(|(_, a), (_, b)| b.0.cmp(&a.0).then((a.1 * b.0).cmp(&(b.1 * a.0))));
-    pad(ui, |ui| h2(ui, t("Haritaya göre", "By map")));
+    pad(ui, |ui| titled(ui, t("Haritaya göre", "By map"), about));
     let table = Table::new(ui, &[(W::Part(1.0), false), (W::Pt(34.0), true), (W::Pt(60.0), true), (W::Pt(46.0), true)]);
     table.head(ui, &[t("Harita", "Map"), t("Kez", "Runs"), t("Ortalama", "Average"), t("Ölüm", "Deaths")]);
     for (name, (n, secs, deaths)) in by.into_iter().take(25) {
@@ -461,8 +494,8 @@ fn by_map(ui: &mut egui::Ui, list: &[Run]) {
     }
 }
 
-fn latest(ui: &mut egui::Ui, list: &[Run]) {
-    pad(ui, |ui| h2(ui, t("Son haritalar", "Latest maps")));
+fn latest(ui: &mut egui::Ui, list: &[Run], about: &str) {
+    pad(ui, |ui| titled(ui, t("Son haritalar", "Latest maps"), about));
     let table = Table::new(ui, &[(W::Part(1.0), false), (W::Pt(44.0), true), (W::Pt(48.0), true), (W::Pt(88.0), true)]);
     table.head(ui, &[t("Harita", "Map"), t("Seviye", "Level"), t("Süre", "Time"), t("Başlangıç", "Started")]);
     for r in list.iter().rev().take(25) {
@@ -533,7 +566,7 @@ impl hud::Panel for Recap {
         let s = self.s.as_ref()?;
         let last = s.runs.last().map(|r| (r.start, r.secs, r.deaths));
         // Without a map running only whole minutes show.
-        Some(hud::hash((self.away, s.start, s.runs.len(), last, s.played() / 60, s.sold, s.bought, s.gain.map(f64::to_bits))))
+        Some(hud::hash((self.away, s.start, s.runs.len(), last, s.played() / 60, s.sold, s.bought, s.gain.map(f64::to_bits), s.earned.map(|p| p.secs / 60))))
     }
     fn draw(&mut self, ui: &mut egui::Ui, _: &hud::World, small: bool) {
         let Some(s) = &self.s else { return };
@@ -544,6 +577,9 @@ impl hud::Panel for Recap {
         }
         if small {
             muted(ui, tf!("{} harita · {}/sa · {} ölüm", "{} maps · {}/h · {} deaths", s.runs.len(), num(s.pace), s.deaths()));
+            if let Some(p) = &s.earned {
+                text(ui, earning(p)[1].clone(), SMALL, change_of(p.gain).1);
+            }
             return;
         }
         facts(ui, s);
@@ -596,7 +632,11 @@ fn harvest(ui: &mut egui::Ui, s: &Session) {
     if s.sold + s.bought > 0 {
         muted(ui, tf!("{} satış, {} alış", "{} sold, {} bought", s.sold, s.bought));
     }
-    if let Some(g) = s.gain {
+    if let Some(p) = &s.earned {
+        let [made, hourly] = earning(p);
+        let ink = change_of(p.gain).1;
+        mixed(ui, &[(&hourly, 15.0, ink), ("  ", SMALL, INK2), (&made, SMALL, INK2)]);
+    } else if let Some(g) = s.gain {
         let (words, col) = change_of(g);
         mixed(ui, &[(t("stash ", "stash "), SMALL, INK2), (&words, BODY, col)]);
     }
@@ -718,6 +758,9 @@ mod tests {
         };
         let s = session(&m, &[(9 * h, 5.0), (100 * h + 30, 10.0), (100 * h + 60, 12.5)]).unwrap();
         assert_eq!((s.start, s.end, s.runs.len(), s.deaths()), (100 * h, 100 * h + 1800, 2, 1));
+        // Half an hour between the counts is the least that says something by the hour.
+        assert_eq!(s.earned, None);
+        assert_eq!(earning(&pace_of::Pace { gain: 1.5, secs: 39 * 60 }), ["39 dk oyunda +1,5 div", "+2,31 div/saat"]);
         assert_eq!((s.pace, s.sold, s.bought, s.gain), (4.0, 2, 1, Some(2.5)));
         assert_eq!((s.spent[Kind::Map as usize], s.spent[Kind::Hideout as usize], s.played()), (1500, 300, 1800));
         assert!(worth_telling(&s) && session(&Maps::default(), &[]).is_none());

@@ -601,6 +601,8 @@ pub fn picture(app: &Arc<App>, id: &str, steps: Option<&str>) -> anyhow::Result<
         (p.mods, p.filters) = (false, false);
     }
     let at = Place { small: small || place(&*s.panel).small, ..s.panel.first() };
+    // A size chosen in the settings shows here too.
+    let zoom = zoom * place(&*s.panel).scale / s.panel.first().scale;
     let l = Live { world: World::new(app.clone(), Default::default()), at, zoom };
     s.panel.key(&l.world).context("panelde gösterilecek bir şey yok")?;
     s.inside = steps.is_some();

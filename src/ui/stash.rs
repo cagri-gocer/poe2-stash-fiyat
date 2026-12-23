@@ -436,6 +436,9 @@ fn cards(u: &mut Ui, ui: &mut egui::Ui, d: &Live, tabs: &[usize]) {
     }
 }
 
+/// Seconds an item of the count takes on average, by the site's limits.
+const USUAL: u64 = 65;
+
 /// How the counting goes and how the open tab is drawn over the game.
 fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
     let one = d.scope == Scope::Tab;
@@ -444,7 +447,14 @@ fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
     let cheap = skipped(&items);
     let (all, left) = (items.len() - cheap, waiting(items));
     let what = if one { &page.name } else { tr("Tüm sekmeler", "All tabs") };
-    let state = if left > 0 { tf!("{what}: {} / {all} eşya fiyatlandı", "{what}: {} / {all} items priced", all - left) } else { tf!("{what}: tamamlandı", "{what}: done") };
+    let state = if left > 0 {
+        let done = tf!("{what}: {} / {all} eşya fiyatlandı", "{what}: {} / {all} items priced", all - left);
+        // Said by the worker once it knows how busy the site is; until then by what an item usually takes.
+        let secs = d.left.map_or(left as u64 * USUAL, |l| l.until.saturating_sub(crate::app::unix_now()));
+        let mins = secs.div_ceil(60).max(1);
+        let long = if mins < 90 { tf!("{mins} dakika", "{mins} minutes") } else { tf!("{} saat", "{} hours", num((mins as f64 / 6.0).round() / 10.0)) };
+        tf!("{done} · tahminen {long} kaldı", "{done} · about {long} left")
+    } else { tf!("{what}: tamamlandı", "{what}: done") };
     ui.add_space(6.0);
     match d.activity.as_ref().filter(|_| left > 0) {
         None => {
@@ -463,15 +473,13 @@ fn tools(u: &mut Ui, ui: &mut egui::Ui, d: &Live) {
             box_glow(ui.painter(), done.shrink(2.0));
             ui.painter().rect_filled(done, 0.0, MOLTEN);
         }
-        if left > 5 && (d.activity.is_some() || d.left.is_some()) {
+        if left > 5 {
 let rest = tr("Sayım kendiliğinden sürer, bu sırada oyunda fiyat bakabilirsin.", "Counting goes on by itself; you can check prices in the game meanwhile.");
             let line = match d.left {
                 Some(l) => {
-                    let mins = l.until.saturating_sub(crate::app::unix_now()).div_ceil(60).max(1);
-                    let long = if mins < 90 { tf!("{mins} dakika", "{mins} minutes") } else { tf!("{} saat", "{} hours", num(mins as f64 / 60.0)) };
-                    tf!("Tahminen {long} daha, saat {} gibi biter: {} farklı eşya aranacak. {rest}", "About {long} more, done near {}: {} different items to look up. {rest}", hour(to_local(l.until)), l.items)
+                    tf!("Saat {} gibi biter, {} farklı eşya aranacak. {rest}", "Done near {}, {} different items to look up. {rest}", hour(to_local(l.until)), l.items)
                 }
-                None => tf!("Site az soru kabul ettiği için eşya başına yaklaşık 2 dakika sürer. {rest}", "The site accepts few questions, so it takes about 2 minutes per item. {rest}"),
+                None => tf!("Site az soru kabul ettiği için eşya başına yaklaşık 1 dakika sürer. {rest}", "The site accepts few questions, so it takes about a minute per item. {rest}"),
             };
             muted(ui, line);
         }

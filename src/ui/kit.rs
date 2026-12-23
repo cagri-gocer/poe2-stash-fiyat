@@ -25,7 +25,7 @@ pub const AXIS: Color32 = hex(0x454a4c);
 pub const EDGE: Color32 = hex(0x70767a);
 pub const VERDIGRIS: Color32 = hex(0x7fb5a8);
 pub const INK: Color32 = hex(0xeee9dd);
-pub const INK2: Color32 = hex(0xb4b0a4);
+pub const INK2: Color32 = hex(0xc6c2b6);
 pub const MOLTEN: Color32 = hex(0xffd892);
 pub const AMBER: Color32 = hex(0xf0b45c);
 pub const GOOD: Color32 = hex(0x7fdc9c);
@@ -148,7 +148,7 @@ pub fn exact(v: f64) -> String {
 pub enum Measure {
     Div,
     Ex,
-    /// Pieces for one exalted, where one piece costs less than that.
+    /// Pieces for one exalted, where one piece costs next to nothing.
     PerEx,
 }
 
@@ -157,7 +157,7 @@ impl Measure {
     pub fn of(divine: f64, exalted: f64) -> Measure {
         match divine * exalted {
             _ if divine >= 1.0 || exalted <= 0.0 => Measure::Div,
-            v if v >= 0.995 => Measure::Ex,
+            v if v >= 0.1 => Measure::Ex,
             _ => Measure::PerEx,
         }
     }
@@ -170,6 +170,8 @@ impl Measure {
     pub fn say(self, divine: f64, exalted: f64) -> String {
         match self {
             Measure::Div => format!("{} div", exact(divine)),
+            // Offers for something cheap lie close together.
+            Measure::Ex if divine * exalted < 1.0 => format!("{} ex", fixed(divine * exalted, 3)),
             Measure::Ex => format!("{} ex", num(divine * exalted)),
             Measure::PerEx => num(1.0 / (divine * exalted).max(1e-9)),
         }
@@ -178,7 +180,11 @@ impl Measure {
 
 /// One piece of a currency in the easiest unit, from its value in divine.
 pub fn apiece(divine: f64, exalted: f64) -> String {
-    if divine >= 1.0 || exalted <= 0.0 { each(divine, "div") } else { each(divine * exalted, "ex") }
+    match divine * exalted {
+        _ if divine >= 1.0 || exalted <= 0.0 => each(divine, "div"),
+        v if (0.1..1.0).contains(&v) => format!("{} ex", num(v)),
+        v => each(v, "ex"),
+    }
 }
 
 /// A sum in the units it is worth at least one of.
@@ -202,7 +208,7 @@ pub fn total(divine: f64, stack: u32, stackable: bool, exalted: f64) -> (String,
         v if v >= 1.0 => (num(v), "ex"),
         v if stackable && stack <= 1 && v > 0.0 => match Measure::of(divine, exalted) {
             Measure::PerEx => (tf!("{} tanesi 1", "{} for 1", num(1.0 / v)), "ex"),
-            _ => ("1".into(), "ex"),
+            _ => (num(v), "ex"),
         },
         _ if stackable => ("<1".into(), "ex"),
         v if v < 0.1 => (t("<0,1", "<0.1").into(), "ex"),
@@ -1215,9 +1221,10 @@ mod tests {
     #[test]
     fn offers_share_one_measure() {
         let ex = |v: f64| v / 300.0;
-        assert_eq!([4.55, 0.6, 1.0, 600.0].map(|v| Measure::of(ex(v), 300.0)), [Measure::Ex, Measure::PerEx, Measure::Ex, Measure::Div]);
+        assert_eq!([4.55, 0.6, 1.0, 600.0].map(|v| Measure::of(ex(v), 300.0)), [Measure::Ex, Measure::Ex, Measure::Ex, Measure::Div]);
         assert_eq!([(3.0 / 5.0), (20.0 / 33.0), (4.0 / 7.0)].map(|v| Measure::PerEx.say(ex(v), 300.0)), ["1,67", "1,65", "1,75"]);
-        assert_eq!(Measure::Ex.say(ex(0.5), 300.0), "0,5 ex");
+        assert_eq!([Measure::of(ex(0.09), 300.0), Measure::of(ex(0.1), 300.0)], [Measure::PerEx, Measure::Ex]);
+        assert_eq!([Measure::Ex.say(ex(0.5), 300.0), Measure::Ex.say(ex(7.0 / 11.0), 300.0), apiece(ex(0.637), 300.0)], ["0,5 ex", "0,636 ex", "0,64 ex"]);
     }
 
     #[test]
@@ -1229,7 +1236,7 @@ mod tests {
         assert_eq!(rate(499.0, 100.0, "exalted"), "4,99 exalted");
         assert_eq!([exact(1.0 / 303.6), exact(303.6), exact(0.0), exact(0.05)], ["0,00329", "304", "0", "0,05"]);
         assert_eq!((total(0.0001, 1, true, 300.0).0, total(0.0001, 5, true, 300.0).0), ("33,3 tanesi 1".into(), "<1".into()));
-        assert_eq!(total(0.002, 1, true, 300.0).0, "1,67 tanesi 1");
+        assert_eq!(total(0.002, 1, true, 300.0).0, "0,6");
         assert_eq!(total(0.0001, 1, false, 300.0).0, "<0,1");
         assert_eq!(sums(0.5, 300.0, 30.0), ["150 ex", "15 c"]);
         assert_eq!(stand_in("/invite {son}"), "/invite {son}");

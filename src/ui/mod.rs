@@ -121,7 +121,7 @@ impl View {
             ("Public sekmelerini sayar, fiyatları oyunda eşyaların üzerine yazar", "Prices your public tabs and writes the prices over the items in the game"),
             ("Bir eşyayı tart: ne eder, neden eder", "Weigh an item: what it is worth and why"),
             ("Trade sitesinde ara, aramanı sakla, yenisi düşünce haberin olsun", "Search the trade site, keep the search, hear about new listings"),
-            ("Bugün neyin değeri yükseldi, neyinki düştü", "What rose and what fell today"),
+            ("Fiyatlar ve son 7 günde neyin yükselip düştüğü", "Prices, and what rose and fell in the last 7 days"),
             ("Alıcılar, sattıkların ve kazandıkların", "Buyers, what you sold and what you earned"),
             ("Haritaların, hızın ve oturumun özeti", "Your maps, your pace and the session"),
             ("Ölümlerin ve kaydettiğin anlar", "Your deaths and the moments you kept"),

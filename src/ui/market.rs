@@ -38,11 +38,13 @@ pub struct Page {
     sky: Sky,
     /// The list has to come into view.
     to_list: bool,
+    /// All of a long list is shown.
+    whole: bool,
 }
 
 impl Default for Page {
     fn default() -> Page {
-        Page { q: String::new(), cat: "Currency".into(), sort: Sort::Value, alarm: None, show_alarm: false, names: [None, None], picked: 0, sky: Sky::default(), to_list: false }
+        Page { q: String::new(), cat: "Currency".into(), sort: Sort::Value, alarm: None, show_alarm: false, names: [None, None], picked: 0, sky: Sky::default(), to_list: false, whole: false }
     }
 }
 
@@ -186,15 +188,22 @@ pub fn lines(ui: &mut egui::Ui, top: &str, c: Color32, sub: &str) -> Response {
     resp
 }
 
-/// The course of a week as a small line.
-fn spark(ui: &mut egui::Ui, v: &[Option<f64>]) {
+/// The course of a week as a small line, in the colour of what it came to. The days are told against the one
+/// before the first, so the line starts there: else a fall followed by a rise would look like a gain.
+fn spark(ui: &mut egui::Ui, v: &[Option<f64>], change: Option<f64>) {
+    let v: Vec<Option<f64>> = std::iter::once(Some(0.0)).chain(v.iter().copied()).collect();
     let (r, _) = ui.allocate_exact_size(vec2(70.0, 20.0), Sense::hover());
     let known = v.iter().enumerate().filter_map(|(i, y)| Some((i as f32, (*y)? as f32)));
     let (lo, hi) = known.clone().fold((f32::MAX, f32::MIN), |(l, h), (_, y)| (l.min(y), h.max(y)));
     let span = if hi > lo { hi - lo } else { 1.0 };
     let pts: Vec<Pos2> = known.map(|(x, y)| r.min + vec2(2.0 + x / (v.len() - 1).max(1) as f32 * 66.0, 18.0 - (y - lo) / span * 16.0)).collect();
     if pts.len() > 1 {
-        ui.painter().add(PathShape::line(pts, Stroke::new(1.5_f32, VERDIGRIS)));
+        let ink = match change.unwrap_or(0.0) {
+            c if c > 0.0 => GOOD,
+            c if c < 0.0 => BAD,
+            _ => INK2,
+        };
+        ui.painter().add(PathShape::line(pts, Stroke::new(1.5_f32, ink)));
     }
 }
 
@@ -211,13 +220,13 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
         section(ui, |ui| empty(ui, tr("Piyasa verisi yükleniyor, birazdan burada.", "Market prices are loading and will be here shortly.")));
         return;
     };
-    section(ui, |ui| sky(u, ui, &m));
-    section(ui, |ui| converter(u, ui, &m));
-    section(ui, |ui| alarms(u, ui, &m));
     if std::mem::take(&mut u.market_page.to_list) {
         ui.scroll_to_rect(Rect::from_min_size(ui.cursor().min, vec2(10.0, 400.0)), Some(Align::Min));
     }
     list(ui, |ui| prices(u, ui, &m));
+    section(ui, |ui| sky(u, ui, &m));
+    section(ui, |ui| converter(u, ui, &m));
+    section(ui, |ui| alarms(u, ui, &m));
     let up = upgrades(&m);
     if up.is_empty() {
         return;
@@ -403,7 +412,7 @@ fn sky(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             text(ui, &e.name, 15.0, INK);
             let (t, c) = change(e.change);
             mixed(ui, &[(&t, BODY, c), (tr("  7 günde", "  in 7 days"), SMALL, INK2)]);
-            spark(ui, &e.spark);
+            spark(ui, &e.spark, e.change);
             muted(ui, rates);
             muted(ui, sold);
         });
@@ -411,7 +420,7 @@ fn sky(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
             hit = Some(e.name.clone());
         }
     }
-    muted(ui, tr("Yükseklik son 7 günün değişimi, büyüklük işlem hacmi. Birine basınca aşağıdaki listede açılır.", "Height is the change over 7 days, size is the traded volume. Press one to open it in the list below."));
+    muted(ui, tr("Yükseklik son 7 günün değişimi, büyüklük işlem hacmi. Birine basınca yukarıdaki listede açılır.", "Height is the change over 7 days, size is the traded volume. Press one to open it in the list above."));
     if let Some(n) = hit {
         u.market_page.q = n;
         u.market_page.to_list = true;
@@ -635,6 +644,9 @@ fn alarms(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
 
 // ---- prices ----
 
+/// Lines of a long list before it is unfolded.
+const FIRST: usize = 12;
+
 /// Name of a column that sorts by it; golden while it does.
 fn head(ui: &mut egui::Ui, label: &str, by: Sort, now: &mut Sort) {
     let on = *now == by;
@@ -711,7 +723,10 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
         _ => {}
     });
     let (mut starred, mut bell) = (None, None);
-    for e in found {
+    // The rest of the page has to stay within reach.
+    let shut = !searching && !p.whole && found.len() > FIRST + 3;
+    let all_of = found.len();
+    for e in found.into_iter().take(if shut { FIRST } else { usize::MAX }) {
         t.row(ui, 41.0, false, |ui, i| match shown[i] {
             0 => {
                 ui.spacing_mut().item_spacing.x = 8.0;
@@ -733,12 +748,20 @@ fn prices(u: &mut Ui, ui: &mut egui::Ui, m: &Market) {
                 let (t, c) = change(e.change);
                 text(ui, t, BODY, c);
             }
-            5 => spark(ui, &e.spark),
+            5 => spark(ui, &e.spark, e.change),
             6 => drop(say(ui, num(e.volume))),
             _ => {
                 if link(ui, "Alarm").clicked() {
                     bell = Some(e);
                 }
+            }
+        });
+    }
+    if !searching && all_of > FIRST + 3 {
+        pad(ui, |ui| {
+            if link(ui, &if shut { tf!("Hepsini göster ({all_of})", "Show all ({all_of})") } else { tr("Kısalt", "Show fewer").into() }).clicked() {
+                u.market_page.whole = shut;
+                u.market_page.to_list |= !shut;
             }
         });
     }

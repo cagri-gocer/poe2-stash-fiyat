@@ -85,7 +85,7 @@ pub fn trust(c: &Check) -> (&'static str, Color32) {
     }
 }
 
-/// "Çoğu 30–61 ex"; for what is sold by the piece who asks it, and that it is for one.
+/// "çoğu 30–61 ex"; for what is sold by the piece who asks it, and that it is for one.
 pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let s = c.span()?;
     let k = if s.low >= 1.0 || exalted <= 0.0 { 1.0 } else { exalted };
@@ -94,11 +94,11 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
     let between = |a: String, b: String| if a == b { a } else { format!("{a}–{b}") };
     let (low, high) = (s.low * k, s.high * k);
     Some(if !stackable(c) && c.item.stack <= 1 {
-        tf!("Çoğu {} {unit}", "Most {} {unit}", between(about(low), about(high)))
-    } else if low >= 1.0 && c.by_market() && c.best().is_some_and(|b| s.high < b.divine * 0.7) {
+        tf!("çoğu {} {unit}", "most {} {unit}", between(about(low), about(high)))
+    } else if low >= 0.1 && c.by_market() && c.best().is_some_and(|b| s.high < b.divine * 0.7) {
         // The big number is what the in-game exchange pays, not what these sellers want.
         tf!("Satıcıların çoğu yalnızca {} {unit} istiyor (tanesi)", "Most sellers ask only {} {unit} each", between(about(low), about(high)))
-    } else if low >= 1.0 {
+    } else if low >= 0.1 {
         tf!("Satıcıların çoğu {} {unit} istiyor (tanesi)", "Most sellers ask {} {unit} each", between(about(low), about(high)))
     } else {
         let count = |v: f64| if v >= 10.0 { whole(v) } else { fixed(v, 1) };
@@ -106,7 +106,7 @@ pub fn range(c: &Check, exalted: f64) -> Option<String> {
     })
 }
 
-/// "acele satış 24 ex": the price for who will not wait, where it differs from the one asked otherwise.
+/// "çabuk satmak için 24 ex": the price for who will not wait, where it differs from the one asked otherwise.
 pub fn rush(c: &Check, rates: Rates) -> Option<String> {
     let price = match c.quick_note(rates) {
         Some(n) => format!("{} {}", whole(n.amount as f64), coin(n.currency)),
@@ -114,7 +114,7 @@ pub fn rush(c: &Check, rates: Rates) -> Option<String> {
         None if c.note(rates, true).is_none() => single(c, c.quick().filter(|q| c.best().is_none_or(|b| q.0 < b.divine))?.0, rates.exalted),
         None => return None,
     };
-    Some(tf!("acele satış {price}", "rush sale {price}"))
+    Some(tf!("çabuk satmak için {price}", "{price} to sell fast"))
 }
 
 fn coin(currency: &str) -> &'static str {
@@ -140,7 +140,18 @@ pub fn beside(c: &Check, rates: Rates, unit: &str) -> Vec<String> {
         let first = all.first().cloned().unwrap_or_else(|| t("1 ex'ten az", "less than 1 ex").into());
         return vec![tf!("{} tanesi {first}", "{} for {first}", whole(stack as f64))];
     }
+    // What costs a part of an exalted is traded by the exalted.
+    let ex = b.divine * rates.exalted;
+    if stackable(c) && ex < 1.0 && Measure::of(b.divine, rates.exalted) == Measure::Ex {
+        return vec![tf!("1 ex'e {} tane", "{} for 1 ex", num(1.0 / ex))];
+    }
     all.into_iter().find(|s| !s.ends_with(&format!(" {unit}"))).into_iter().collect()
+}
+
+/// Whether the big number has to say that it is for one piece.
+pub fn one_of_many(c: &Check, exalted: f64) -> bool {
+    let Some(b) = c.best().filter(|b| Measure::of(b.divine, exalted) != Measure::PerEx) else { return false };
+    c.item.stack > 1 || stackable(c) && b.divine * exalted < 1.0
 }
 
 /// What to do with a copied note.
@@ -163,20 +174,25 @@ pub fn note_btn(ui: &mut egui::Ui, c: &Check, rates: Rates, fresh: bool, golden:
     let quick = c.quick_note(rates);
     let sum = if n.pieces > 1 { tf!("{} tanesi {} {}", "{} for {} {}", n.pieces, n.amount, n.currency) } else { format!("{} {}", n.amount, n.currency) };
     let how = how();
-    let r = copy_btn(ui, &tf!("{sum} · notu kopyala", "{sum} · copy note"), &n.text, golden);
+    let r = copy_btn(ui, &tf!("Notu kopyala: {sum}", "Copy note: {sum}"), &n.text, golden);
     tip(r, &[n.text.clone(), how.into()]);
     if let Some(q) = quick {
-        let r = copy_btn(ui, &tf!("{} {} · acele satış", "{} {} · rush sale", q.amount, q.currency), &q.text, false);
+        let r = copy_btn(ui, &tf!("Çabuk satış: {} {}", "Fast sale: {} {}", q.amount, q.currency), &q.text, false);
         let less = c.best().zip(c.quick()).map_or(0.0, |(b, q)| (1.0 - q.0 / b.divine) * 100.0);
         tip(r, &[q.text.clone(), how.into(), tf!("En ucuz inandırıcı ilanın fiyatı: tahminin {} altında", "The price of the cheapest listing that looks real: {} below the estimate", percent(less))]);
     }
 }
 
-/// How many listings there are, how many came and how many of them the estimate rests on.
-pub fn basis(c: &Check) -> String {
+/// How many listings there are and how many came.
+pub fn came(c: &Check) -> String {
     let total = if c.total >= 10000 { t("10.000+", "10,000+").into() } else { whole(c.total as f64) };
     let n = c.listings.len();
-    let came = if n as u64 >= c.total { tf!("{n} ilan", "{n} listings") } else { tf!("{total} ilandan {n} tanesi geldi", "{n} of {total} listings") };
+    if n as u64 >= c.total { tf!("{n} ilan", "{n} listings") } else { tf!("{total} ilandan {n} tanesi geldi", "{n} of {total} listings") }
+}
+
+/// The same with how many of them the estimate rests on.
+pub fn basis(c: &Check) -> String {
+    let came = came(c);
     match c.counted().iter().filter(|x| **x).count() {
         used if used > 0 && estimated(c) => tf!("{came}, tahmin {used} ilana dayanıyor", "{came}, estimate based on {used}"),
         _ => came,
@@ -834,7 +850,7 @@ fn dial(ui: &mut egui::Ui, c: &Check, list: &[&Listing], est: Option<f64>, d: &L
     p.galley(pos2(x + g.size().x + 6.0, y - u.size().y - size * 0.10), u, AMBER);
     p.galley(pos2(x, y - g.size().y), g, MOLTEN);
     let mut other = beside(c, rates, unit);
-    if c.item.stack > 1 && c.best().is_some_and(|b| Measure::of(b.divine, d.exalted) != Measure::PerEx) {
+    if one_of_many(c, d.exalted) {
         other.insert(0, t("tanesi", "each").into());
     }
     other.extend(rush(c, rates));
@@ -865,7 +881,8 @@ fn course(u: &Ui, ui: &mut egui::Ui, c: &Check, d: &Live) {
         let known = c.item.label();
         let same: Vec<_> = m.entries.iter().filter(|e| e.name == known || e.name.strip_suffix(" (corrupted)") == Some(known)).collect();
         if let Some(e) = same.iter().find(|e| e.name == known).filter(|e| e.spark.iter().flatten().count() > 1) {
-            let days: Vec<f64> = e.spark.iter().flatten().copied().collect();
+            // The days are told against the one before the first.
+            let days: Vec<f64> = std::iter::once(0.0).chain(e.spark.iter().flatten().copied()).collect();
             let by = e.change.map_or(String::new(), |c| change(c));
             graph(ui, t("Piyasada 7 gün", "7 days on the market"), &days, &by, if e.change.unwrap_or(0.0) < 0.0 { BAD } else { GOOD });
         }
