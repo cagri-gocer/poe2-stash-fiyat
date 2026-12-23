@@ -174,6 +174,16 @@ fn mods(kind: &str) -> &'static [Token] {
     data::tables().regex.get(kind).map_or(&[], Vec::as_slice)
 }
 
+/// The wanted modifiers by ready choice, and those chosen one by one together: an item has to have
+/// one of each group.
+fn groups<'a>(m: &Marks, yes: &[&'a str]) -> Vec<Vec<&'a str>> {
+    let on: Vec<&Ready> = presets(&m.kind).iter().filter(|p| !p.yes.is_empty() && p.on(m)).collect();
+    let mut out: Vec<Vec<&str>> = on.iter().map(|p| yes.iter().copied().filter(|y| p.yes.contains(y)).collect()).collect();
+    out.push(yes.iter().copied().filter(|y| !on.iter().any(|p| p.yes.contains(y))).collect());
+    out.retain(|g| !g.is_empty());
+    out
+}
+
 /// The text for the game's search box; empty when nothing is chosen.
 pub fn search_text(m: &Marks) -> String {
     let key = |k: &str| format!("{}:{k}", m.kind);
@@ -192,8 +202,8 @@ pub fn search_text(m: &Marks) -> String {
     }
     if m.all {
         out.extend(yes.iter().map(|y| y.to_string()));
-    } else if !yes.is_empty() {
-        out.push(yes.join("|"));
+    } else {
+        out.extend(groups(m, &yes).iter().map(|g| g.join("|")));
     }
     out.iter().map(|t| format!("\"{t}\"")).collect::<Vec<_>>().join(" ")
 }
@@ -615,6 +625,31 @@ mod tests {
                 assert!(p.on(&m) && (1..=LONGEST).contains(&search_text(&m).len()));
                 p.press(&mut m);
                 assert!(m.no.is_empty() && m.yes.is_empty() && m.n.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn one_of_each_ready_choice_is_wanted() {
+        let mut m = Marks { kind: "tablet".into(), no: BTreeMap::new(), yes: BTreeMap::new(), n: BTreeMap::new(), all: false };
+        let press = |m: &mut Marks, name: &str| presets("tablet").iter().find(|p| p.name.1 == name).unwrap().press(m);
+        press(&mut m, "Expedition");
+        assert_eq!(search_text(&m), "\"of ex|ter m|nal b|aal r|tain an\"");
+        press(&mut m, "Rarity and packs");
+        assert_eq!(search_text(&m), "\"ems f|ize i|ed ma|r of ra|d monster r\" \"of ex|ter m|nal b|aal r|tain an\"");
+        // Those chosen by hand are a group of their own.
+        m.yes.insert("tablet:sed g".into(), 1);
+        m.yes.insert("tablet:nce g".into(), 1);
+        assert!(search_text(&m).ends_with(" \"sed g|nce g\""));
+        // Any two fit into the game's box.
+        let all = presets("tablet");
+        for (n, a) in all.iter().enumerate() {
+            for b in &all[n + 1..] {
+                let mut m = Marks { yes: BTreeMap::new(), ..m.clone() };
+                a.press(&mut m);
+                b.press(&mut m);
+                let made = search_text(&m);
+                assert!(made.chars().count() <= LONGEST && made.matches('"').count() == 4, "{made}");
             }
         }
     }
