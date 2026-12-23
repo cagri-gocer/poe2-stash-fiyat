@@ -414,6 +414,16 @@ pub fn show(u: &mut Ui, ui: &mut egui::Ui) {
             let [made, hourly] = earning(p);
             muted(ui, tf!("Stash: {made} → {hourly}", "Stash: {made} → {hourly}"));
         }
+        // An answer that is missing is explained, or it looks forgotten.
+        if pace.is_none() && total > 0 {
+            let (n, secs) = pace_of::missing(&pace_of::counts(&u.d.worth, &u.d.league), &m.visits, from);
+            let now = match n {
+                0 => t("bu aralıkta sayım yok", "no count in this span").to_string(),
+                1 => t("bu aralıkta 1 sayım var", "1 count in this span").into(),
+                _ => tf!("ilk ve son sayım arasında {} oynamışsın", "you played {} between the first and the last count", short(secs)),
+            };
+            muted(ui, tf!("div / saat için stash'in iki kez sayılmalı, arada en az 30 dakika oyunla; {now}.", "For div / hour the stash has to be counted twice with at least 30 minutes of play between; {now}."));
+        }
         ui.add_space(6.0);
         if list.is_empty() {
             empty(ui, t("Bu aralıkta harita yok.", "No maps in this span."));

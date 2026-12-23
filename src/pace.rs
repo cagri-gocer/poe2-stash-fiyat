@@ -7,6 +7,10 @@ use crate::visits::{session_start, spent, Visit};
 /// Less play than this between two counts says nothing about an hour.
 const LEAST: i64 = 30 * 60;
 
+/// How long before a span of time a count may lie to stand for its start, and how much of that may
+/// have been played.
+const BEFORE: (i64, i64) = (12 * 3600, 10 * 60);
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pace {
     /// Change of the stash in divine between the first and the last count of the session.
@@ -62,6 +66,15 @@ fn ends(counts: &[Count], from: i64, to: i64) -> Option<(Count, Count)> {
     Some((*own.next()?, *own.next_back()?))
 }
 
+/// Why [`since`] has no answer: how many counts there are from then on, and the seconds played between
+/// the first and the last of them.
+pub fn missing(worth: &[(i64, f64)], visits: &[Visit], from: i64) -> (usize, i64) {
+    let own: Vec<i64> = worth.iter().map(|w| w.0).filter(|t| *t >= from).collect();
+    let played = |from| spent(visits, from).iter().sum::<i64>();
+    let secs = own.first().zip(own.last()).map_or(0, |(a, b)| played(*a) - played(*b));
+    (own.len(), secs)
+}
+
 /// How the stash grew in the latest session, see [`since`].
 pub fn session(worth: &[(i64, f64)], visits: &[Visit]) -> Option<Pace> {
     since(worth, visits, session_start(visits)?)
@@ -72,10 +85,17 @@ pub fn session(worth: &[(i64, f64)], visits: &[Visit]) -> Option<Pace> {
 /// was played after them is not known.
 pub fn since(worth: &[(i64, f64)], visits: &[Visit], from: i64) -> Option<Pace> {
     let (start, end) = (visits.first()?.at.max(from), visits.last()?.end());
-    let (first, last) = ends(worth, start, end)?;
     let played = |from| spent(visits, from).iter().sum::<i64>();
-    let secs = played(first.0) - played(last.0);
-    (secs >= LEAST).then_some(Pace { gain: last.1 - first.1, secs })
+    let between = |from| {
+        let (first, last) = ends(worth, from, end)?;
+        let secs = played(first.0) - played(last.0);
+        (secs >= LEAST).then_some(Pace { gain: last.1 - first.1, secs })
+    };
+    // Counted once in this time: a count shortly before that nearly nothing was played after shows how
+    // things stood at its start.
+    let near = visits.first()?.at.max(start.saturating_sub(BEFORE.0))..start;
+    let before = || worth.iter().rev().find(|w| near.contains(&w.0)).filter(|w| played(w.0) - played(start) <= BEFORE.1);
+    between(start).or_else(|| between(before()?.0))
 }
 
 #[cfg(test)]
@@ -135,6 +155,11 @@ mod tests {
         assert_eq!(session(&[(101 * H, 10.0)], &one), None);
         assert_eq!(session(&[(101 * H, 10.0), (101 * H + 29 * 60, 14.0)], &one), None);
         assert!(session(&[(101 * H, 10.0), (101 * H + 30 * 60, 14.0)], &one).is_some());
+        // The end of the evening before stands for the morning's start, unless it is long ago.
+        let days = [stay(90 * H, 2 * H), stay(100 * H, 2 * H), stay(130 * H, 2 * H)];
+        assert_eq!(session(&[(92 * H - 300, 10.0), (101 * H, 14.0)], &days[..2]), Some(Pace { gain: 4.0, secs: H + 300 }));
+        assert_eq!(session(&[(102 * H, 10.0), (131 * H, 14.0)], &days), None);
+        assert_eq!(missing(&[(92 * H, 1.0), (101 * H, 1.0), (101 * H + 600, 1.0)], &days, 100 * H), (2, 600));
         // Counted before the session or after it.
         assert_eq!(session(&[(99 * H, 10.0), (103 * H, 14.0)], &one), None);
         assert_eq!(session(&[(101 * H, 10.0), (105 * H, 14.0)], &one), None);
