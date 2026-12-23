@@ -656,7 +656,7 @@ mod tests {
 
     #[test]
     fn library_only_touches_its_own_files() {
-        let dir = std::env::temp_dir().join(format!("stash-fiyat-kayit-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("poe2-hermes-kayit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for n in ["1.mp4", "2.mp4", "3.mp4", "tatil.mp4"] {
             std::fs::write(dir.join(n), "x").unwrap();

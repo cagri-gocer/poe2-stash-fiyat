@@ -216,7 +216,7 @@ fn program(u: &mut Ui, ui: &mut egui::Ui) {
     ui.add_space(3.0);
     ui.spacing_mut().item_spacing.y = APART;
     row(ui, |ui| {
-        say(ui, format!("Stash Fiyat {}", env!("CARGO_PKG_VERSION")));
+        say(ui, format!("PoE 2 Hermes {}", env!("CARGO_PKG_VERSION")));
         if let Some(v) = update::newer() {
             badge(ui, &tf!("{v} çıktı", "{v} is out"), true);
         }
@@ -289,7 +289,7 @@ fn program(u: &mut Ui, ui: &mut egui::Ui) {
 fn backup(u: &mut Ui) {
     let (d, m, y) = day_of(crate::window::local_time());
     let dir = u.app.cfg.dir.join("yedek");
-    let file = dir.join(format!("stash-fiyat-{y}-{m:02}-{d:02}.json"));
+    let file = dir.join(format!("poe2-hermes-{y}-{m:02}-{d:02}.json"));
     let made = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| update::backup(&u.app.cfg.cache(""), &file));
     if u.run(made.map(|_| ())) {
         u.app.lock().say(tf!("Yedek alındı: {}", "Backup saved: {}", file.file_name().unwrap_or_default().to_string_lossy()));
@@ -299,7 +299,7 @@ fn backup(u: &mut Ui) {
 }
 
 fn restore(u: &mut Ui) {
-    let Some(f) = crate::window::pick_file(t("Stash Fiyat yedeği\0*.json\0", "Stash Fiyat backup\0*.json\0")) else { return };
+    let Some(f) = crate::window::pick_file(t("PoE 2 Hermes yedeği\0*.json\0", "PoE 2 Hermes backup\0*.json\0")) else { return };
     let r = update::restore(&u.app.cfg.cache(""), &f);
     if u.run(r.map(|_| ())) {
         // What is in memory must not be written over the restored files.
@@ -428,7 +428,7 @@ fn keys(u: &mut Ui, ui: &mut egui::Ui) {
     if on {
         ui.horizontal_wrapped(|ui| {
             muted(ui, t("PoE Overlay II de açıksa Alt+E'yi alan:", "With PoE Overlay II running too, Alt+E goes to:"));
-            for (ours, label) in [(false, "PoE Overlay II"), (true, "Stash Fiyat")] {
+            for (ours, label) in [(false, "PoE Overlay II"), (true, "PoE 2 Hermes")] {
                 if pill(ui, label, d.prefs.alt_e_bizde == ours).clicked() {
                     u.set(|p| p.alt_e_bizde = ours);
                 }

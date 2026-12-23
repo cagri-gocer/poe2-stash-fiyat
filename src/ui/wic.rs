@@ -85,7 +85,7 @@ mod tests {
 
     #[test]
     fn a_broken_picture_is_no_picture() {
-        let f = std::env::temp_dir().join(format!("stash-fiyat-{}.png", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2-hermes-{}.png", std::process::id()));
         std::fs::write(&f, "yok").unwrap();
         assert!(open(&f.to_string_lossy()).is_none() && open("yok.gif").is_none());
         std::fs::remove_file(f).unwrap();
@@ -97,7 +97,7 @@ mod tests {
         let gif = [
             0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 2, 0, 1, 0, 0x80, 0, 0, 255, 0, 0, 0, 0, 255, 0x2c, 0, 0, 0, 0, 2, 0, 1, 0, 0, 2, 2, 0x44, 0x0a, 0, 0x3b,
         ];
-        let f = std::env::temp_dir().join(format!("stash-fiyat-{}.gif", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2-hermes-{}.gif", std::process::id()));
         std::fs::write(&f, gif).unwrap();
         let i = open(&f.to_string_lossy()).expect("gif açılmadı");
         std::fs::remove_file(f).unwrap();

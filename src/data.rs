@@ -52,7 +52,7 @@ pub fn class_name(id: &str) -> Option<&'static str> {
     tables().classes.get(id).map(String::as_str)
 }
 
-/// Areas, modifiers and search tokens, prepared by `stash-fiyat veri`.
+/// Areas, modifiers and search tokens, prepared by `poe2-hermes veri`.
 const GAME: &str = include_str!("../data/oyun.json");
 
 /// Modifiers of one kind, best tier first.

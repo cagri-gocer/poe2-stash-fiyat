@@ -2085,7 +2085,7 @@ mod tests {
     #[test]
     fn unwanted_map_modifiers_are_named() {
         let mut cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
-        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-uyari-{}", std::process::id()));
+        cfg.dir = std::env::temp_dir().join(format!("poe2-hermes-uyari-{}", std::process::id()));
         std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
         let dir = cfg.dir.clone();
         let app = App::new(cfg);
@@ -2155,7 +2155,7 @@ mod tests {
 
     fn test_app(name: &str) -> App {
         let mut cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
-        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-{name}-{}", std::process::id()));
+        cfg.dir = std::env::temp_dir().join(format!("poe2-hermes-{name}-{}", std::process::id()));
         std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
         App::new(cfg)
     }

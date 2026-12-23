@@ -1,8 +1,10 @@
 /target
 /cache
 /config.toml
-/stash-fiyat.exe
-/stash-fiyat.eski.exe
-/StashFiyat.zip*
+/poe2-hermes.exe
+/poe2-hermes.eski.exe
+/Poe2Hermes.zip*
 /yedek
 sanat/__pycache__/
+/stash-fiyat*.exe
+/StashFiyat.zip*

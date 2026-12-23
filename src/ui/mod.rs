@@ -549,9 +549,9 @@ impl Ui {
             if d.league.is_empty() { doing } else { format!("{} · {doing}", d.league) }
         };
         let home = |ui: &mut egui::Ui| {
-            let g = ui.painter().layout_no_wrap("Stash Fiyat".into(), display(17.0), INK);
+            let g = ui.painter().layout_no_wrap("PoE 2 Hermes".into(), display(17.0), INK);
             let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 35.0, 30.0), Sense::click());
-            name(ui, &resp, "Stash Fiyat");
+            name(ui, &resp, "PoE 2 Hermes");
             let lit = resp.hovered() || self.view == View::Tree;
             glyph(ui.painter(), "agac", pos2(r.left() + 13.0, r.center().y), 22.0, if lit { MOLTEN } else { VERDIGRIS });
             ui.painter().galley(pos2(r.left() + 32.0, r.center().y - g.size().y / 2.0), g, INK);

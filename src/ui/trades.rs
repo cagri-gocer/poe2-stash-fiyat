@@ -1041,7 +1041,7 @@ fn discord(u: &mut Ui, ui: &mut egui::Ui, d: &mut Deals) {
         if ui.add_enabled(ok, |ui: &mut egui::Ui| btn(ui, t("Dene", "Send a test"))).clicked() {
             let to = d.discord_adres.trim().to_string();
             u.aside(move |app| {
-                deals::post(&to, t("Stash Fiyat bağlandı. Teklifler buraya düşecek.", "Stash Fiyat is connected. Offers will show up here."))?;
+                deals::post(&to, t("PoE 2 Hermes bağlandı. Teklifler buraya düşecek.", "PoE 2 Hermes is connected. Offers will show up here."))?;
                 app.lock().say(t("Discord'a gönderildi", "Sent to Discord"));
                 Ok(())
             });

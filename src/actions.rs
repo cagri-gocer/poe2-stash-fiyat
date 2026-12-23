@@ -438,7 +438,7 @@ pub mod tests {
     /// A program with fresh settings in its own folder.
     pub fn fresh(name: &str) -> (App, PathBuf) {
         let mut cfg: crate::config::Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
-        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-{name}-{}", std::process::id()));
+        cfg.dir = std::env::temp_dir().join(format!("poe2-hermes-{name}-{}", std::process::id()));
         std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
         std::fs::write(cfg.dir.join("config.toml"), include_str!("../config.ornek.toml")).unwrap();
         let dir = cfg.dir.clone();

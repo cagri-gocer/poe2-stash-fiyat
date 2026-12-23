@@ -46,7 +46,7 @@ pub enum Status {
 
 /// The window, also when another copy of the program owns it.
 fn window() -> Option<HWND> {
-    let h = unsafe { FindWindowW(w!("StashFiyatPencere"), w!("Stash Fiyat")) };
+    let h = unsafe { FindWindowW(w!("StashFiyatPencere"), std::ptr::null()) };
     (!h.is_null()).then_some(h)
 }
 
@@ -168,7 +168,7 @@ impl ApplicationHandler<Duration> for Shell {
         }
         let icon = kit::app_icon(64).and_then(|(px, s)| Icon::from_rgba(px, s, s).ok());
         let attrs = Window::default_attributes()
-            .with_title("Stash Fiyat")
+            .with_title("PoE 2 Hermes")
             .with_class_name("StashFiyatPencere")
             .with_window_icon(icon.clone())
             .with_taskbar_icon(icon)
@@ -313,7 +313,7 @@ mod tests {
 
     #[test]
     fn returns_to_a_place_that_still_exists() {
-        let f = std::env::temp_dir().join(format!("stash-fiyat-yer-{}.json", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2-hermes-yer-{}.json", std::process::id()));
         let one = [Screen { x: 0, y: 0, w: 1920, h: 1080 }];
         let at = |t: &str| {
             std::fs::write(&f, t).unwrap();

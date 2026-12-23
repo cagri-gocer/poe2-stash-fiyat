@@ -454,7 +454,7 @@ mod tests {
 
     #[test]
     fn the_old_note_is_kept() {
-        let d = std::env::temp_dir().join(format!("stash-fiyat-notlar-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("poe2-hermes-notlar-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("sayfa.json"), r#"{"not":"eski\nnotum","odul":["G1_2"]}"#).unwrap();
         let mut s = Store::read(&d);

@@ -2178,7 +2178,7 @@ Item Level: 80
     fn a_check_starts_with_the_players_defaults() {
         let i = parse_clipboard(BOOTS).unwrap();
         let mut cfg: crate::config::Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
-        cfg.dir = std::env::temp_dir().join("stash-fiyat-yok");
+        cfg.dir = std::env::temp_dir().join("poe2-hermes-yok");
         let mut p = crate::config::Prefs::load(&cfg);
         let new = |p: &crate::config::Prefs| Check::new(1, i.clone(), &stats(), &Market::default(), Preset::default(), 10.0).sold(p).options;
         // Untouched they change nothing.

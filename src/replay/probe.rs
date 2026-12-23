@@ -1,6 +1,6 @@
-//! Kaydediciyi oyunsuz dener: `stash-fiyat kayitdene <saniye>`; `STASH_KAYIT_PENCERE` ile verilen
+//! Kaydediciyi oyunsuz dener: `poe2-hermes kayitdene <saniye>`; `STASH_KAYIT_PENCERE` ile verilen
 //! sınıftaki pencereyi kaydeder. Ölümü `STASH_DENEME` klasöründeki günlükten görür.
-//! `stash-fiyat kayitbak <mp4> <saniye> <png>` bir klipten resim çıkarır.
+//! `poe2-hermes kayitbak <mp4> <saniye> <png>` bir klipten resim çıkarır.
 
 use super::*;
 

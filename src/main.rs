@@ -1,4 +1,4 @@
-//! Path of Exile 2 stash fiyat katmanı.
+//! Path of Exile 2 yardımcısı.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
 #[macro_use]
@@ -71,14 +71,14 @@ fn main() {
             println!(
                 "{}",
                 lang::t(
-                    "Kullanım:\n  stash-fiyat                  programı başlat\n  \
-                     stash-fiyat fiyatla <dosya>  Ctrl+C metnini fiyatla\n  \
-                     stash-fiyat onizle <png>     ayardaki hesabın ilk public sekmesini resme çiz\n  \
-                     stash-fiyat kart <dosya> <png>  oyundaki fiyat kartını resme çiz",
-                    "Usage:\n  stash-fiyat                  start the program\n  \
-                     stash-fiyat fiyatla <file>   price a Ctrl+C text\n  \
-                     stash-fiyat onizle <png>     draw the first public tab of the account in the settings\n  \
-                     stash-fiyat kart <file> <png>   draw the price card shown in the game",
+                    "Kullanım:\n  poe2-hermes                  programı başlat\n  \
+                     poe2-hermes fiyatla <dosya>  Ctrl+C metnini fiyatla\n  \
+                     poe2-hermes onizle <png>     ayardaki hesabın ilk public sekmesini resme çiz\n  \
+                     poe2-hermes kart <dosya> <png>  oyundaki fiyat kartını resme çiz",
+                    "Usage:\n  poe2-hermes                  start the program\n  \
+                     poe2-hermes fiyatla <file>   price a Ctrl+C text\n  \
+                     poe2-hermes onizle <png>     draw the first public tab of the account in the settings\n  \
+                     poe2-hermes kart <file> <png>   draw the price card shown in the game",
                 )
             );
             Ok(())
@@ -124,6 +124,10 @@ fn run(quiet: bool) -> Result<()> {
     if !window::only_copy() {
         shell::front();
         return Ok(());
+    }
+    // After an update the entry still names the old file.
+    if window::trial().is_none() && window::starts_with_windows() {
+        window::start_with_windows(true);
     }
     let cfg = Config::load()?;
     update::remember_crashes(cfg.cache("hata.txt"));
@@ -654,7 +658,7 @@ mod tests {
     fn alt_e_is_the_second_price_key() {
         let cfg: Config = toml::from_str(include_str!("../config.ornek.toml")).unwrap();
         // No file there, so these are the first values.
-        let mut p = config::Prefs::load(&Config { dir: std::env::temp_dir().join("stash-fiyat-tus-yok"), ..cfg });
+        let mut p = config::Prefs::load(&Config { dir: std::env::temp_dir().join("poe2-hermes-tus-yok"), ..cfg });
         let id = |p: &config::Prefs, in_game, second| wanted_keys(p, &[], true, in_game, second).into_iter().find(|k| k.2 == "Alt+E").map(|k| k.0);
         assert_eq!(id(&p, true, true), Some(SECOND_CHECK_KEY));
         // The other overlay runs, or the game is not in front.

@@ -1,7 +1,7 @@
 //! Pencereyi açmadan deneme: bir dosyadaki adımları yapar, istenince ekran görüntüsü kaydeder.
 //! Yalnızca geliştirme sürümünde bulunur.
 //!
-//! `stash-fiyat dene <adımlar.txt>`; her satır bir adım:
+//! `poe2-hermes dene <adımlar.txt>`; her satır bir adım:
 //!   sahne <json>          kayıtlı veriyi yükle (site ve oyun olmadan dolu ekranlar)
 //!   canli                 siteye bağlanan iş parçacıklarını başlat
 //!   boyut <en> <boy> [ölçek]
@@ -129,7 +129,7 @@ impl Trial {
             let low = |n: &(String, Rect, bool)| (n.0.clone(), n.1, n.2);
             let next = self.names().iter().map(low).find(|n| {
                 let key = format!("{}@{}", n.0, n.1.left() as i32);
-                n.2 && n.1.is_positive() && !done.contains(&key) && !n.0.starts_with("menü") && n.0 != "Stash Fiyat" && n.0 != "Ara ya da hesapla"
+                n.2 && n.1.is_positive() && !done.contains(&key) && !n.0.starts_with("menü") && n.0 != "PoE 2 Hermes" && n.0 != "Ara ya da hesapla"
             });
             let Some((label, r, _)) = next else {
                 if turn == 0 || self.names().is_empty() {

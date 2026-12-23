@@ -65,14 +65,20 @@ pub enum Level {
 }
 
 const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
-/// The lines around our own part of a file, Turkish and English. Both are known whatever language is
-/// chosen, and must stay as they are: files out there have them.
-const MARKS: [(&str, &str); 2] = [("#==== STASH FIYAT BASLANGIC ====", "#==== STASH FIYAT BITIS ===="), ("#==== STASH FIYAT START ====", "#==== STASH FIYAT END ====")];
+/// The lines around our own part of a file, Turkish and English, then those of the time the program was
+/// called Stash Fiyat. All are known whatever language is chosen, and must stay as they are: files out there have
+/// them. New parts are written with the first two.
+const MARKS: [(&str, &str); 4] = [
+    ("#==== POE 2 HERMES BASLANGIC ====", "#==== POE 2 HERMES BITIS ===="),
+    ("#==== POE 2 HERMES START ====", "#==== POE 2 HERMES END ===="),
+    ("#==== STASH FIYAT BASLANGIC ====", "#==== STASH FIYAT BITIS ===="),
+    ("#==== STASH FIYAT START ====", "#==== STASH FIYAT END ===="),
+];
 const LEVELS: [(Level, [&str; 2]); 3] = [(Level::Vurgula, ["vurgula", "highlight"]), (Level::Goster, ["goster", "show"]), (Level::Gizle, ["gizle", "hide"])];
 
 /// The level one of our blocks names.
 fn level_of(note: &str) -> Option<Level> {
-    let word = note.strip_prefix("Stash Fiyat: ")?;
+    let word = ["PoE 2 Hermes: ", "Stash Fiyat: "].iter().find_map(|p| note.strip_prefix(p))?;
     LEVELS.iter().find(|(_, w)| w.contains(&word)).map(|(l, _)| *l)
 }
 
@@ -416,7 +422,7 @@ fn written(text: &str, rules: &Rules, english: bool) -> String {
     }
     let nl = if rest.contains("\r\n") { "\r\n" } else { "\n" };
     // Without Turkish letters: the game reads these files in its own way.
-    let about = if english { "# Written by the Stash Fiyat program. To remove it delete everything between the two marker lines." } else { "# Bu bolumu Stash Fiyat programi yazar. Silmek icin iki isaret satiri arasini sil." };
+    let about = if english { "# Written by the PoE 2 Hermes program. To remove it delete everything between the two marker lines." } else { "# Bu bolumu PoE 2 Hermes programi yazar. Silmek icin iki isaret satiri arasini sil." };
     let (first, last) = MARKS[english as usize];
     let mut lines = vec![first.to_string(), about.into()];
     // Things with the same rule share one block; highlights come first, then the larger stacks.
@@ -440,7 +446,7 @@ fn written(text: &str, rules: &Rules, english: bool) -> String {
     for ((level, std::cmp::Reverse(stack), quality, look), names) in kinds {
         let word = if level == Level::Gizle { "Hide" } else { "Show" };
         let name = LEVELS.iter().find(|(l, _)| *l == level).map_or("", |(_, w)| w[english as usize]);
-        lines.push(format!("{word} # Stash Fiyat: {name}"));
+        lines.push(format!("{word} # PoE 2 Hermes: {name}"));
         lines.push(format!("\tBaseType == {}", names.join(" ")));
         let op = if level == Level::Gizle { "<" } else { ">=" };
         for (key, v) in [("StackSize", stack), ("Quality", quality)] {
@@ -596,6 +602,10 @@ mod tests {
         // A rule written before with our plain look gets the filter's own at the next change.
         let before = "#==== STASH FIYAT START ====\nShow # Stash Fiyat: show\n\tBaseType == \"Mirror of Kalandra\"\n".to_string() + &Look::of(Level::Goster).lines().join("\n") + "\n#==== STASH FIYAT END ====\n" + &text;
         assert_eq!(own_rules(&before), Rules::from([("Mirror of Kalandra".to_string(), Level::Goster.into())]));
+        // Changing it leaves one section, with today's name.
+        let after = written(&before, &rules, true);
+        assert!(after.contains("POE 2 HERMES START") && !after.to_lowercase().contains("stash fiyat"));
+        assert_eq!(with_rules(&before, &Rules::new()), text);
         // A look chosen by hand and a highlight are ours alone.
         let chosen = Rule { look: Some(Look { size: 30, ..Look::of(Level::Goster) }), ..Level::Goster.into() };
         let hand = Rules::from([("Mirror of Kalandra".to_string(), chosen), ("Regal Orb".into(), Level::Vurgula.into())]);
@@ -611,7 +621,7 @@ mod tests {
 
     #[test]
     fn an_earlier_copy_can_be_put_back() {
-        let dir = std::env::temp_dir().join(format!("stash-fiyat-geri-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("poe2-hermes-geri-{}", std::process::id()));
         let (file, kept) = (dir.join("a.filter"), dir.join("yedek"));
         std::fs::create_dir_all(&kept).unwrap();
         std::fs::write(&file, F).unwrap();
@@ -677,12 +687,12 @@ mod tests {
             assert_eq!((new.matches("#====").count(), own_rules(&new) == rules), (2, true));
             assert_eq!(written(&new, &Rules::new(), to).trim_start(), text);
         }
-        assert!(written(text, &rules, true).contains("Show # Stash Fiyat: highlight"));
+        assert!(written(text, &rules, true).contains("Show # PoE 2 Hermes: highlight"));
     }
 
     #[test]
     fn saving_keeps_the_original() {
-        let dir = std::env::temp_dir().join(format!("stash-fiyat-filtre-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("poe2-hermes-filtre-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (file, copies) = (dir.join("a.filter"), dir.join("yedek"));
         std::fs::write(&file, F).unwrap();

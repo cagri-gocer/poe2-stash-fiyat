@@ -689,9 +689,9 @@ fn about(u: &mut Ui, ui: &mut egui::Ui, a: &Audit, wish: &mut Option<Do>) {
 fn rule(v: &Verdict) -> String {
     // Our own blocks were written in the language of their day.
     let own = v.own.map(|l| match l {
-        Level::Vurgula => tr("Stash Fiyat: vurgula", "Stash Fiyat: highlight"),
-        Level::Goster => tr("Stash Fiyat: göster", "Stash Fiyat: show"),
-        Level::Gizle => tr("Stash Fiyat: gizle", "Stash Fiyat: hide"),
+        Level::Vurgula => tr("PoE 2 Hermes: vurgula", "PoE 2 Hermes: highlight"),
+        Level::Goster => tr("PoE 2 Hermes: göster", "PoE 2 Hermes: show"),
+        Level::Gizle => tr("PoE 2 Hermes: gizle", "PoE 2 Hermes: hide"),
     });
     match v.line {
         Some(l) if own.is_some() => tf!("satır {l} · {}", "line {l} · {}", own.unwrap_or_default()),

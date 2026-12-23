@@ -1,8 +1,8 @@
 [package]
-name = "stash-fiyat"
-version = "0.6.0"
+name = "poe2-hermes"
+version = "0.6.1"
 edition = "2021"
-description = "Path of Exile 2 stash fiyat katmanı"
+description = "Path of Exile 2 yardımcısı"
 
 [dependencies]
 ab_glyph = "0.2"

@@ -120,7 +120,7 @@ mod tests {
 
     #[test]
     fn survives_a_damaged_part() {
-        let f = std::env::temp_dir().join(format!("stash-fiyat-sayfa-{}.json", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2-hermes-sayfa-{}.json", std::process::id()));
         std::fs::write(&f, r#"{"not":"merhaba","regex":7,"eski":1,"modlar":{"group":"Belts","ilvl":70},"aramalar":[{"ad":"a","metin":"b"}],"yildiz":["Currency/Divine Orb"]}"#).unwrap();
         let mut k = Kept::load(&f);
         assert!(k.note == "merhaba" && k.marks.kind == "waystone" && k.stars.len() == 1);

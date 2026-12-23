@@ -8,7 +8,7 @@ use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const UA: &str = concat!("stash-fiyat/", env!("CARGO_PKG_VERSION"), " (PoE2 price overlay)");
+const UA: &str = concat!("poe2-hermes/", env!("CARGO_PKG_VERSION"), " (PoE2 price overlay)");
 const TRADE: &str = "https://www.pathofexile.com/api/trade2";
 
 /// How long leagues and mod names are used without asking again.
@@ -493,7 +493,7 @@ mod tests {
 
     #[test]
     fn saved_site_data_needs_no_request() {
-        let file = std::env::temp_dir().join(format!("stash-fiyat-test-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("poe2-hermes-test-{}.json", std::process::id()));
         std::fs::write(&file, r#"{"result":[1]}"#).unwrap();
         // An unknown name would fail if it were requested.
         let v = Net::new().trade_data("yok-boyle-bir-sey", &file);
@@ -503,7 +503,7 @@ mod tests {
 
     #[test]
     fn a_closed_site_does_not_hold_up_the_start() {
-        let file = std::env::temp_dir().join(format!("stash-fiyat-kapali-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("poe2-hermes-kapali-{}.json", std::process::id()));
         let mut net = Net::new();
         net.site.block(Instant::now(), 600);
         let began = Instant::now();
@@ -578,7 +578,7 @@ mod tests {
 
     #[test]
     fn a_restart_forgets_nothing() {
-        let file = std::env::temp_dir().join(format!("stash-fiyat-istek-{}.json", std::process::id()));
+        let file = std::env::temp_dir().join(format!("poe2-hermes-istek-{}.json", std::process::id()));
         let now = unix();
         // The last one lies in the future, as after setting the clock back.
         let mut requests: Vec<u64> = (0..QUIET.0 as u64).map(|i| now - 60 + i).collect();

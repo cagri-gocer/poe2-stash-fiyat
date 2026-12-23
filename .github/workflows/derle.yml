@@ -24,7 +24,7 @@ jobs:
         shell: pwsh
       - uses: actions/upload-artifact@v4
         with:
-          name: StashFiyat
+          name: Poe2Hermes
           path: |
-            StashFiyat.zip
-            StashFiyat.zip.sha256
+            Poe2Hermes.zip
+            Poe2Hermes.zip.sha256

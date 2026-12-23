@@ -251,7 +251,7 @@ mod tests {
 
     #[test]
     fn a_trade_is_written_once_and_survives_a_restart() {
-        let f = std::env::temp_dir().join(format!("stash-fiyat-defter-{}.json", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2-hermes-defter-{}.json", std::process::id()));
         let _ = std::fs::remove_file(&f);
         let mut t = crate::log::Tracker::default();
         t.line("2026/12/21 10:00:00 1 a [INFO Client 1] @From Ada: Hi, I would like to buy your Ring listed for 3 divine in Standard");

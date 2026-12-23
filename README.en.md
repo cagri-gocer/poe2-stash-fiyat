@@ -1,13 +1,13 @@
 <p align="center"><a href="README.md">Türkçe</a> · <b>English</b></p>
 
-<p align="center"><img src="docs/img/hideout.png" alt="The hideout home screen of Stash Fiyat" width="900"></p>
+<p align="center"><img src="docs/img/hideout.png" alt="The hideout home screen of PoE 2 Hermes" width="900"></p>
 
-<h1 align="center">Stash Fiyat</h1>
+<h1 align="center">PoE 2 Hermes</h1>
 
 <p align="center">Price checks, stash value, trading, map tracking and more for Path of Exile 2, in one program.<br>
 One exe, no installer, no ads, never asks for a password. Written entirely in Rust.</p>
 
-<p align="center"><a href="https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest"><b>⬇ Download the latest version</b></a> · Windows 10/11</p>
+<p align="center"><a href="https://github.com/cagri-gocer/poe2-hermes/releases/latest"><b>⬇ Download the latest version</b></a> · Windows 10/11</p>
 
 ## What does it do for you?
 
@@ -28,15 +28,15 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 ## Installation
 
-1. Download **StashFiyat.zip** from the [latest release](https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest).
+1. Download **Poe2Hermes.zip** from the [latest release](https://github.com/cagri-gocer/poe2-hermes/releases/latest).
 2. Right-click the zip and choose **Extract All**. Do not run it from inside the zip.
-3. Open **stash-fiyat.exe**.
+3. Open **poe2-hermes.exe**.
 4. If Windows says it "protected your PC": this appears because the program has no digital signature. If you downloaded it from this page, choose **More info › Run anyway**.
 5. A short introduction asks for the language, your account name (`Name#1234`) and the keys. It never asks for a password.
 
 Two game settings are needed: the game language must be **English**, and the display mode **Windowed Fullscreen** or **Windowed**.
 
-**To update,** copy the files from the new zip over the old ones; your settings stay.
+**To update,** copy the files from the new zip over the old ones; your settings stay. If there is a `stash-fiyat.exe` in the folder, the old name of the program, you can delete it.
 
 **To remove it**
 
@@ -128,7 +128,7 @@ Your account name goes only to `pathofexile.com`. No usage statistics are collec
 The program is not signed, so Windows and sometimes antivirus programs may warn about it. To see that your file is the one that was published, run this in PowerShell in the folder it is in:
 
 ```powershell
-Get-FileHash StashFiyat.zip
+Get-FileHash Poe2Hermes.zip
 ```
 
 The SHA-256 it prints has to match the one on the release page (capital letters make no difference). This shows that the file was not damaged or changed; it does not replace a digital signature.
@@ -147,7 +147,7 @@ The SHA-256 it prints has to match the one on the release page (capital letters 
 
 ## Report a problem
 
-Choose **Settings › Copy problem report** in the program, then [report it here](https://github.com/cagri-gocer/poe2-stash-fiyat/issues/new/choose). Your account name is not in the report. Hide your name if it shows in a screenshot.
+Choose **Settings › Copy problem report** in the program, then [report it here](https://github.com/cagri-gocer/poe2-hermes/issues/new/choose). Your account name is not in the report. Hide your name if it shows in a screenshot.
 
 ## For developers
 

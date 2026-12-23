@@ -71,7 +71,7 @@ pub fn use_real_pixels() {
 /// running without it, so the window is closed instead.
 unsafe extern "system" fn overlay_proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == WM_CLOSE {
-        PostMessageW(FindWindowW(w!("StashFiyatPencere"), w!("Stash Fiyat")), WM_CLOSE, 0, 0);
+        PostMessageW(FindWindowW(w!("StashFiyatPencere"), null()), WM_CLOSE, 0, 0);
         return 0;
     }
     DefWindowProcW(h, msg, wp, lp)
@@ -144,7 +144,7 @@ impl Overlay {
             let hwnd = CreateWindowExW(
                 WS_EX_LAYERED | extra | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
-                w!("Stash Fiyat"),
+                w!("PoE 2 Hermes"),
                 WS_POPUP,
                 0,
                 0,
@@ -531,7 +531,8 @@ pub fn attach_console() {
     unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
 }
 
-/// `false` if another copy is already running. Held until the program ends.
+/// `false` if another copy is already running. Held until the program ends. The mutex and the window
+/// classes keep the first name of the program, so that an older version counts as a copy too.
 pub fn only_copy() -> bool {
     unsafe {
         let h = CreateMutexW(null(), 0, w!("Local\\StashFiyatTekKopya"));
@@ -551,6 +552,7 @@ pub fn windows_version() -> String {
 }
 
 const RUN: *const u16 = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+/// The first name of the program: with another one, those who update would have it started twice.
 const RUN_NAME: *const u16 = w!("StashFiyat");
 
 /// Whether the user switched off animations in Windows; asked once.
@@ -665,7 +667,7 @@ pub fn pick_picture() -> Option<String> {
     unsafe {
         let mut o: OPENFILENAMEW = std::mem::zeroed();
         o.lStructSize = size_of::<OPENFILENAMEW>() as u32;
-        o.hwndOwner = FindWindowW(w!("StashFiyatPencere"), w!("Stash Fiyat"));
+        o.hwndOwner = FindWindowW(w!("StashFiyatPencere"), null());
         o.lpstrFilter = filter.as_ptr();
         o.lpstrFile = path.as_mut_ptr();
         o.nMaxFile = path.len() as u32;
@@ -681,7 +683,7 @@ pub fn pick_picture() -> Option<String> {
 
 pub fn alert(text: &str) {
     let text: Vec<u16> = text.encode_utf16().chain([0]).collect();
-    unsafe { MessageBoxW(null_mut(), text.as_ptr(), w!("Stash Fiyat"), MB_OK | MB_ICONERROR | MB_TOPMOST) };
+    unsafe { MessageBoxW(null_mut(), text.as_ptr(), w!("PoE 2 Hermes"), MB_OK | MB_ICONERROR | MB_TOPMOST) };
 }
 
 #[cfg(test)]

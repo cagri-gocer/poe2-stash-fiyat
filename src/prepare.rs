@@ -1,5 +1,5 @@
 //! Oyun verisini (repoe-fork.github.io/poe2) programın kullandığı küçük dosyaya çevirir.
-//! `stash-fiyat veri <indirilen json'ların klasörü>` data/oyun.json yazar; yalnızca geliştirme sürümünde.
+//! `poe2-hermes veri <indirilen json'ların klasörü>` data/oyun.json yazar; yalnızca geliştirme sürümünde.
 //! Gerekenler: mods, mbb (mods_by_base), base_items, item_classes, world_areas.
 
 use anyhow::{Context, Result};

@@ -382,7 +382,7 @@ mod tests {
 
     #[test]
     fn one_bad_setting_does_not_reset_the_rest() {
-        let d = std::env::temp_dir().join(format!("stash-fiyat-ayar-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("poe2-hermes-ayar-{}", std::process::id()));
         std::fs::create_dir_all(d.join("cache")).unwrap();
         let mut cfg: Config = toml::from_str(TEMPLATE).unwrap();
         cfg.dir = d.clone();
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn older_settings_are_kept_and_filled_in() {
         let mut cfg: Config = toml::from_str(TEMPLATE).unwrap();
-        cfg.dir = std::env::temp_dir().join(format!("stash-fiyat-menu-{}", std::process::id()));
+        cfg.dir = std::env::temp_dir().join(format!("poe2-hermes-menu-{}", std::process::id()));
         std::fs::create_dir_all(cfg.dir.join("cache")).unwrap();
         assert!(!Prefs::load(&cfg).menu_acik);
         std::fs::write(cfg.cache("pencere.json"), r#"{"olcek":1.25}"#).unwrap();

@@ -1,9 +1,9 @@
-﻿STASH FIYAT (Path of Exile 2)
-https://github.com/cagri-gocer/poe2-stash-fiyat
+﻿POE 2 HERMES (Path of Exile 2)
+https://github.com/cagri-gocer/poe2-hermes
 
 INSTALLATION
 1. Right-click the zip and choose "Extract All". Do not run it from the zip.
-2. Open stash-fiyat.exe.
+2. Open poe2-hermes.exe.
 3. If Windows says it "protected your PC": the program has no digital
    signature. If you got it from the address above, "More info" > "Run anyway".
 4. Choose your language and enter your account name (Name#1234) in the

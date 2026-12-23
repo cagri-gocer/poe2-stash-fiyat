@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn pasted_paths() {
-        let f = std::env::temp_dir().join(format!("stash fiyat {}.PNG", std::process::id()));
+        let f = std::env::temp_dir().join(format!("poe2 hermes {}.PNG", std::process::id()));
         std::fs::write(&f, b"x").unwrap();
         let p = f.to_string_lossy().into_owned();
         assert_eq!(picture_path(&format!(" \"{p}\"\n")), Some(p.clone()));

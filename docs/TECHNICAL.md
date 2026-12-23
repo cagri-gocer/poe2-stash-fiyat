@@ -14,7 +14,7 @@ cargo test
 ./paketle.ps1
 ```
 
-`paketle.ps1` builds the program and writes `StashFiyat.zip` with its SHA-256 file. Only the exe and the texts in `paket/` go into the zip, never your settings or cache.
+`paketle.ps1` builds the program and writes `Poe2Hermes.zip` with its SHA-256 file. Only the exe and the texts in `paket/` go into the zip, never your settings or cache.
 
 ## How it works
 
@@ -42,11 +42,11 @@ cargo test
 | `cache/` | Settings, notes, ledger, history, price cache. Settings › Back up puts them into one file |
 | `data/` | Game data and hideout pictures, built into the exe |
 
-Mod data after a game patch: `stash-fiyat veri <folder>` in a development build renews `data/oyun.json`.
+Mod data after a game patch: `poe2-hermes veri <folder>` in a development build renews `data/oyun.json`.
 
 ## Trying it without the game
 
-In a development build, when `STASH_DENEME` points to a folder, the program reads filters and the log from there and writes nothing to the real game. `stash-fiyat dene steps.txt` uses the interface without a window and takes pictures; the steps are described at the top of `src/ui/trial.rs`.
+In a development build, when `STASH_DENEME` points to a folder, the program reads filters and the log from there and writes nothing to the real game. `poe2-hermes dene steps.txt` uses the interface without a window and takes pictures; the steps are described at the top of `src/ui/trial.rs`.
 
 ## Known limits
 

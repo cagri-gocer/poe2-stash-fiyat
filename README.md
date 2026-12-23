@@ -1,13 +1,13 @@
 <p align="center"><b>Türkçe</b> · <a href="README.en.md">English</a></p>
 
-<p align="center"><img src="docs/resim/hideout.png" alt="Stash Fiyat'ın hideout ana ekranı" width="900"></p>
+<p align="center"><img src="docs/resim/hideout.png" alt="PoE 2 Hermes'in hideout ana ekranı" width="900"></p>
 
-<h1 align="center">Stash Fiyat</h1>
+<h1 align="center">PoE 2 Hermes</h1>
 
 <p align="center">Path of Exile 2 için tek programda fiyat bakma, stash sayma, ticaret, harita takibi ve fazlası.<br>
 Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
-<p align="center"><a href="https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest"><b>⬇ Son sürümü indir</b></a> · Windows 10/11</p>
+<p align="center"><a href="https://github.com/cagri-gocer/poe2-hermes/releases/latest"><b>⬇ Son sürümü indir</b></a> · Windows 10/11</p>
 
 ## Ne işine yarar?
 
@@ -28,15 +28,15 @@ Tek exe, kurulum yok, reklam yok, şifre istemez. Baştan sona Rust.</p>
 
 ## Kurulum
 
-1. [Son sürüm](https://github.com/cagri-gocer/poe2-stash-fiyat/releases/latest) sayfasından **StashFiyat.zip** dosyasını indir.
+1. [Son sürüm](https://github.com/cagri-gocer/poe2-hermes/releases/latest) sayfasından **Poe2Hermes.zip** dosyasını indir.
 2. Zip'e sağ tıkla, **Tümünü ayıkla** de. Zip'in içinden çalıştırma.
-3. **stash-fiyat.exe** dosyasını aç.
+3. **poe2-hermes.exe** dosyasını aç.
 4. Windows "bilgisayarınızı korudu" derse: programın dijital imzası olmadığı için bu uyarı çıkar. Dosyayı bu sayfadan indirdiysen **Ek bilgi › Yine de çalıştır**.
 5. Açılıştaki kısa tanıtım dili, hesap adını (`İsim#1234`) ve tuşları sorar. Şifre istenmez.
 
 Oyunda iki ayar gerekli: oyun dili **English**, ekran **Windowed Fullscreen** ya da **Windowed**.
 
-**Güncellemek için** yeni zip'teki dosyaları eskilerinin üzerine kopyala; ayarların kalır.
+**Güncellemek için** yeni zip'teki dosyaları eskilerinin üzerine kopyala; ayarların kalır. Klasörde eski adıyla `stash-fiyat.exe` varsa silebilirsin.
 
 **Kaldırmak için**
 
@@ -128,7 +128,7 @@ Hesap adın yalnızca `pathofexile.com`'a gider. Kullanım istatistiği toplanma
 Program imzasızdır; bu yüzden Windows, bazen de antivirüsler uyarı verebilir. İndirdiğin dosyanın yayımlananla aynı olduğunu görmek için, dosyanın bulunduğu klasörde PowerShell'de:
 
 ```powershell
-Get-FileHash StashFiyat.zip
+Get-FileHash Poe2Hermes.zip
 ```
 
 Çıkan SHA-256 değeri sürüm sayfasındakiyle aynı olmalı (büyük küçük harf fark etmez). Bu, dosyanın bozulmadığını ve değişmediğini gösterir; dijital imzanın yerini tutmaz.
@@ -147,7 +147,7 @@ Get-FileHash StashFiyat.zip
 
 ## Hata bildir
 
-Programda **Ayarlar › Hata raporunu kopyala** de, sonra [buradan bildir](https://github.com/cagri-gocer/poe2-stash-fiyat/issues/new/choose). Raporda hesap adın yoktur. Ekran görüntüsünde adın görünüyorsa kapat.
+Programda **Ayarlar › Hata raporunu kopyala** de, sonra [buradan bildir](https://github.com/cagri-gocer/poe2-hermes/issues/new/choose). Raporda hesap adın yoktur. Ekran görüntüsünde adın görünüyorsa kapat.
 
 ## Geliştiriciler için
 

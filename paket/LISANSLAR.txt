@@ -1,5 +1,5 @@
-Stash Fiyat includes the following open source Rust libraries.
-Stash Fiyat aşağıdaki açık kaynak Rust kütüphanelerini içerir.
+PoE 2 Hermes includes the following open source Rust libraries.
+PoE 2 Hermes aşağıdaki açık kaynak Rust kütüphanelerini içerir.
 
 
 ==============================================================================

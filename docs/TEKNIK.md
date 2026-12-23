@@ -14,7 +14,7 @@ cargo test
 ./paketle.ps1
 ```
 
-`paketle.ps1` programı derler, `StashFiyat.zip` ile SHA-256 dosyasını yazar. Zip'e yalnızca exe ve `paket/` içindeki metinler girer; ayarların ve önbelleğin girmez.
+`paketle.ps1` programı derler, `Poe2Hermes.zip` ile SHA-256 dosyasını yazar. Zip'e yalnızca exe ve `paket/` içindeki metinler girer; ayarların ve önbelleğin girmez.
 
 ## Nasıl çalışıyor
 
@@ -42,11 +42,11 @@ cargo test
 | `cache/` | Ayarlar, notlar, defter, geçmiş, fiyat önbelleği. Ayarlar › Yedek al bunları tek dosyaya koyar |
 | `data/` | Oyun verisi ve hideout resimleri; exe'nin içine gömülür |
 
-Oyun yaması sonrası mod verisi: geliştirme sürümünde `stash-fiyat veri <klasör>` komutu `data/oyun.json` dosyasını yeniler.
+Oyun yaması sonrası mod verisi: geliştirme sürümünde `poe2-hermes veri <klasör>` komutu `data/oyun.json` dosyasını yeniler.
 
 ## Oyunsuz deneme
 
-Geliştirme derlemesinde `STASH_DENEME` bir klasörü gösterirse program filtreleri ve günlüğü oradan okur, gerçek oyuna hiçbir şey yazmaz. `stash-fiyat dene adimlar.txt` arayüzü penceresiz kullanır ve resim alır; adımlar `src/ui/trial.rs` dosyasının başında yazılıdır.
+Geliştirme derlemesinde `STASH_DENEME` bir klasörü gösterirse program filtreleri ve günlüğü oradan okur, gerçek oyuna hiçbir şey yazmaz. `poe2-hermes dene adimlar.txt` arayüzü penceresiz kullanır ve resim alır; adımlar `src/ui/trial.rs` dosyasının başında yazılıdır.
 
 ## Bilinen sınırlar
 

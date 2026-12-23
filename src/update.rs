@@ -5,8 +5,8 @@ use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-pub const REPO: &str = "https://github.com/cagri-gocer/poe2-stash-fiyat";
-const LATEST: &str = "https://api.github.com/repos/cagri-gocer/poe2-stash-fiyat/releases/latest";
+pub const REPO: &str = "https://github.com/cagri-gocer/poe2-hermes";
+const LATEST: &str = "https://api.github.com/repos/cagri-gocer/poe2-hermes/releases/latest";
 
 /// The newer version there is, once one was seen.
 static NEWER: OnceLock<String> = OnceLock::new();
@@ -33,7 +33,7 @@ pub fn look() {
         return;
     }
     std::thread::spawn(|| {
-        let agent = crate::net::builder().user_agent("stash-fiyat").timeout(Duration::from_secs(15)).build();
+        let agent = crate::net::builder().user_agent("poe2-hermes").timeout(Duration::from_secs(15)).build();
         let answer = agent.get(LATEST).call().ok().and_then(|r| r.into_json::<serde_json::Value>().ok());
         let tag = answer.as_ref().and_then(|v| v["tag_name"].as_str()).unwrap_or("");
         let sane = tag.len() < 20 && tag.chars().all(|c| c.is_ascii_alphanumeric() || ".-_".contains(c));
@@ -77,7 +77,7 @@ pub fn report(app: &App) -> String {
     let crash = std::fs::read_to_string(app.cfg.cache("hata.txt")).unwrap_or_default();
     let items: usize = s.pages.iter().map(|p| p.items.len()).sum();
     let text = [
-        format!("Stash Fiyat {}", env!("CARGO_PKG_VERSION")),
+        format!("PoE 2 Hermes {}", env!("CARGO_PKG_VERSION")),
         format!("Windows {}", crate::window::windows_version()),
         format!("ekran/screen: {}x{}", screen.w, screen.h),
         format!("oyun/game: {}", game.map_or("kapalı/closed".into(), |g| format!("{}x{}", g.0.w, g.0.h))),
@@ -119,16 +119,16 @@ pub fn backup(cache: &Path, to: &Path) -> Result<usize, String> {
         }
     }
     let n = all.len();
-    let v = serde_json::json!({ "stash-fiyat": env!("CARGO_PKG_VERSION"), "dosyalar": all });
+    let v = serde_json::json!({ "poe2-hermes": env!("CARGO_PKG_VERSION"), "dosyalar": all });
     std::fs::write(to, v.to_string()).map_err(|e| e.to_string())?;
     Ok(n)
 }
 
 /// Puts a backup back; what it does not hold stays. The program has to start again afterwards.
 pub fn restore(cache: &Path, from: &Path) -> Result<usize, String> {
-    let bad = || crate::lang::t("Bu bir Stash Fiyat yedeği değil", "This is not a Stash Fiyat backup").to_string();
+    let bad = || crate::lang::t("Bu bir PoE 2 Hermes yedeği değil", "This is not a PoE 2 Hermes backup").to_string();
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(from).map_err(|e| e.to_string())?).map_err(|_| bad())?;
-    let files = v["dosyalar"].as_object().filter(|_| v["stash-fiyat"].is_string()).ok_or_else(bad)?;
+    let files = v["dosyalar"].as_object().filter(|_| ["poe2-hermes", "stash-fiyat"].iter().any(|k| v[*k].is_string())).ok_or_else(bad)?;
     // A name from the file must not lead out of our folder.
     let sane = |n: &str| n.strip_suffix(".json").is_some_and(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'));
     if !files.keys().all(|n| sane(n)) {
@@ -163,7 +163,7 @@ mod tests {
 
     #[test]
     fn a_backup_comes_back() {
-        let d = std::env::temp_dir().join(format!("stash-fiyat-yedek-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("poe2-hermes-yedek-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("sayfa.json"), r#"{"not":"a"}"#).unwrap();
         std::fs::write(d.join("sekmeler.json"), "{}").unwrap();
@@ -178,6 +178,9 @@ mod tests {
         assert!(!std::fs::read_to_string(&f).unwrap().contains("gizli"));
         restore(&d, &f).unwrap();
         assert_eq!(std::fs::read_to_string(d.join("pencere.json")).unwrap(), mine);
+        // Backups from before the program was renamed.
+        std::fs::write(&f, r#"{"stash-fiyat":"1","dosyalar":{"eski.json":1}}"#).unwrap();
+        assert_eq!(restore(&d, &f), Ok(1));
         std::fs::write(&f, r#"{"stash-fiyat":"1","dosyalar":{"../x.json":1}}"#).unwrap();
         assert!(restore(&d, &f).is_err() && !d.parent().unwrap().join("x.json").exists());
         std::fs::remove_dir_all(d).unwrap();

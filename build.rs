@@ -32,12 +32,12 @@ BEGIN
   BEGIN
     BLOCK "040904B0"
     BEGIN
-      VALUE "FileDescription", "Stash Fiyat"
-      VALUE "ProductName", "Stash Fiyat"
+      VALUE "FileDescription", "PoE 2 Hermes"
+      VALUE "ProductName", "PoE 2 Hermes"
       VALUE "FileVersion", "{version}"
       VALUE "ProductVersion", "{version}"
-      VALUE "InternalName", "stash-fiyat"
-      VALUE "OriginalFilename", "stash-fiyat.exe"
+      VALUE "InternalName", "poe2-hermes"
+      VALUE "OriginalFilename", "poe2-hermes.exe"
     END
   END
   BLOCK "VarFileInfo"
