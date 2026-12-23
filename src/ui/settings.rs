@@ -120,8 +120,8 @@ pub fn league(u: &mut Ui, ui: &mut egui::Ui) {
         muted(ui, t("Lig listesi siteden henüz gelmedi; gelince buradan seçilir", "The list of leagues has not come from the site yet; choose here once it has"));
         return;
     }
-    let newest = t("Kendiliğinden: en yeni lig", "By itself: the newest league");
-    let all: Vec<(String, &str)> = std::iter::once((String::new(), newest)).chain(leagues.iter().map(|l| (l.clone(), l.as_str()))).collect();
+    let newest = leagues.first().map_or(String::new(), |l| tf!("Kendiliğinden: en yeni lig ({l})", "By itself: the newest league ({l})"));
+    let all: Vec<(String, &str)> = std::iter::once((String::new(), newest.as_str())).chain(leagues.iter().map(|l| (l.clone(), l.as_str()))).collect();
     // A league that is over is no longer in the list, and the newest one is used.
     let mut now = Some(u.d.prefs.lig.clone()).filter(|l| leagues.contains(l)).unwrap_or_default();
     if combo(ui, "lig", &all, &mut now) {
@@ -174,12 +174,25 @@ fn privacy(ui: &mut egui::Ui) {
     let reads = [
         (t("Pano", "Clipboard"), t("Fiyat tuşuna basınca oyunun kopyaladığı eşya metni", "The item text the game copies when you press the price key")),
         (t("Oyun günlüğü", "Game log"), t("Client.txt: haritalar, ölümler ve ticaret mesajları", "Client.txt: maps, deaths and trade messages")),
-        (t("Loot filtresi", "Loot filter"), t("Seçtiğin filtre dosyası; yalnız sen istersen değiştirilir", "The filter file you choose; changed only when you ask")),
+        (t("Loot filtresi", "Loot filter"), t("Seçtiğin filtre dosyası. Değiştirilen tek oyun dosyası budur: yalnız sen istersen, yedeği alınır ve başına ayrı bir bölüm yazılır", "The filter file you choose. It is the only game file that is changed: only when you ask, after a backup, with a section of its own at the top")),
+        (t("Klavye", "Keyboard"), t("Oyun öndeyken yalnız kendi kısayolları; bastığın tuşlar kaydedilmez", "Only its own shortcuts while the game is in front; what you press is not recorded")),
         (t("Oyun penceresi", "Game window"), t("Yeri ve önde olup olmadığı, açık programların adları; kaydı açarsan görüntü ve ses", "Where it is and whether it is in front, the names of open programs; picture and sound if you turn recording on")),
     ];
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 5.0;
         pairs(ui, &reads);
+    });
+    ui.add_space(8.0);
+    muted(ui, t("Programı kaldırmadan önce:", "Before you remove the program:"));
+    ui.add_space(3.0);
+    let gone = [
+        (t("Loot filtresi", "Loot filter"), t("Filtreni değiştirdiysen Loot filtresi › Değiştirdiklerim › Kurallarımın hepsini kaldır; yedekler program klasöründedir (cache/filtre-yedek) ve onunla silinir", "If you changed your filter: Loot filter › Changed by me › Remove all my rules; the backups are in the program's folder (cache/filtre-yedek) and go with it")),
+        (t("Başlangıç", "Startup"), t("Windows'la başlamasını açtıysan kapat", "If it starts with Windows, turn that off")),
+        (t("Klasör", "Folder"), t("Sonra programı kapatıp klasörünü sil; başka yerde dosyası kalmaz, kayıt klasörünü değiştirdiysen videoların orada durur", "Then close the program and delete its folder; nothing is left elsewhere, except your videos if you chose another folder for them")),
+    ];
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.y = 5.0;
+        pairs(ui, &gone);
     });
     ui.add_space(8.0);
     text(ui, t("GGG üçüncü taraf araçlara onay vermez; kullanım kendi sorumluluğundadır.", "GGG does not approve third-party tools; you use it at your own risk."), SMALL, AMBER);

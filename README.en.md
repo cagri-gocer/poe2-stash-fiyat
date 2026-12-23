@@ -36,7 +36,13 @@ One exe, no installer, no ads, never asks for a password. Written entirely in Ru
 
 Two game settings are needed: the game language must be **English**, and the display mode **Windowed Fullscreen** or **Windowed**.
 
-**To update,** copy the files from the new zip over the old ones; your settings stay. **To remove it,** close the program and delete the folder. If you turned on starting with Windows, turn it off in Settings first.
+**To update,** copy the files from the new zip over the old ones; your settings stay.
+
+**To remove it**
+
+1. If you changed your loot filter with the program, choose **Loot filter › Changed by me › Remove all my rules**; otherwise the section it wrote stays in your filter. The backups of the filter are in the program's folder (`cache/filtre-yedek`) and are deleted with it.
+2. If you turned on starting with Windows, turn it off in Settings.
+3. Close the program and delete its folder. It leaves no files elsewhere; if you chose another folder for recordings, your videos stay there.
 
 ## Your first five minutes
 
@@ -84,13 +90,13 @@ At first the menu shows only the pages used often; Campaign, Loot filter, Mods, 
 | **Campaign** | The way act by act, permanent rewards, your act times |
 | **Notes** | Notes and pictures that can be pinned over the game |
 
-Prices come from the newest league; if you play in another one, choose it under **Settings › League and price search**.
+Prices come from the newest league; if you play in another one, choose it in the title of the price panel in the game or under **Settings › League and price search**. Hardcore and Standard are in the list too.
 
 The program speaks Turkish and English. It follows Windows at first; change it under **Settings › Language and size**.
 
 ## Is it safe?
 
-- It does not read the game's memory, change game files or move your mouse.
+- It does not read the game's memory or move your mouse. It changes no game files, with one exception: your loot filter, if you ask it to.
 - One press sends at most one command to the game. It never sends a message by itself.
 - If you change your loot filter with it, it makes a backup first and writes only its own section.
 - It asks for no password and no site cookie.
@@ -133,7 +139,7 @@ The SHA-256 it prints has to match the one on the release page (capital letters 
 
 **My tab is not in the list.** The tab has to be public and must not be empty. It takes a few minutes to reach the site, sometimes longer.
 
-**Why are rare items counted so slowly?** The trade site accepts few questions: about a minute per item while counting. It goes on as long as the program is open; currency and uniques come at once. Later counts are much shorter, because prices are kept for 6 to 24 hours. Items with low tiers, which are probably cheap, are not looked up and show "?"; **Look them up anyway** counts them too.
+**Why are rare items counted so slowly?** The trade site accepts few questions: 10 items take a few minutes, 40 a little over half an hour. What may be dear is counted first, and with **Count first** you can choose the order yourself; the total and "Sell these first" fill while it counts. It goes on as long as the program is open; currency and uniques come at once. Later counts are much shorter, because prices are kept for 6 to 24 hours. Items with low tiers, which are probably cheap, are not looked up and show "?"; **Look them up anyway** counts them too.
 
 **Are the prices exact?** Prices of rares are estimates based on the cheapest similar listings. Look at the confidence shown with them.
 
