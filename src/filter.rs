@@ -201,7 +201,8 @@ pub fn judge(blocks: &[Block], d: &Drop) -> Verdict {
 type Style = BTreeMap<String, Vec<String>>;
 
 /// How the filter's own rules would show something they hide. `None` if only a rule about anything at
-/// all would show it, which is the filter's way of marking what it does not know.
+/// all would show it, which is the filter's way of marking what it does not know; NeverSink has such
+/// rules for each kind of thing and says so in their names.
 pub fn own_style(blocks: &[Block], d: &Drop) -> Option<Style> {
     let (mut style, mut named) = (Style::new(), false);
     for b in blocks.iter().filter(|b| b.show && level_of(&b.note).is_none()) {
@@ -209,7 +210,7 @@ pub fn own_style(blocks: &[Block], d: &Drop) -> Option<Style> {
             continue;
         }
         style.extend(b.actions.iter().cloned());
-        named |= !b.goes_on && b.conditions.iter().any(|c| ["BaseType", "Class"].contains(&c.key.as_str()));
+        named |= !b.goes_on && !b.note.contains("unknownitem") && b.conditions.iter().any(|c| ["BaseType", "Class"].contains(&c.key.as_str()));
         if !b.goes_on {
             break;
         }
@@ -392,7 +393,8 @@ pub fn own_rules(text: &str) -> Rules {
         let rule = Rule { level, stack: least("StackSize"), quality: least("Quality"), look: None };
         // Larger stacks with another look stand first, the rule itself last.
         for base in b.conditions.iter().filter(|c| c.key == "BaseType").flat_map(|c| &c.values) {
-            let own = level != Level::Gizle && look != Look::first(&rule, base, &rest);
+            // Our plain look was written for every shown thing until 0.6; nobody chose it.
+            let own = level != Level::Gizle && look != Look::of(level) && look != Look::first(&rule, base, &rest);
             out.insert(base.clone(), Rule { look: own.then(|| look.clone()), ..rule.clone() });
         }
     }
@@ -572,7 +574,7 @@ mod tests {
     fn showing_again_keeps_the_filters_own_look() {
         let mirror = "Show # top\n\tBaseType == \"Mirror of Kalandra\"\n\tSetFontSize 45\n\tSetTextColor 255 0 0 255\n\tPlayAlertSound 6 300\n\tPlayEffect Red\n\tMinimapIcon 0 Red Star\n\tCustomAlertSound \"my sound.mp3\" 300\n";
         let regal = "Show\n\tBaseType \"Regal Orb\"\n\tStackSize >= 10\n\tSetFontSize 44\n\tPlayEffect Cyan\nShow\n\tBaseType \"Regal Orb\"\n\tSetFontSize 33\n";
-        let text = format!("Hide\n\tBaseType \"Mirror of Kalandra\" \"Regal Orb\" \"Chaos Orb\"\n{mirror}{regal}Show\n\tSetFontSize 20\n");
+        let text = format!("Hide\n\tBaseType \"Mirror of Kalandra\" \"Regal Orb\" \"Chaos Orb\"\n{mirror}{regal}Show # $tier->restex !utility_unknownitem\n\tBaseType \"Chaos\"\n\tSetFontSize 22\nShow\n\tSetFontSize 20\n");
         let at = |t: &str, base: &str, stack| judge(&parse(t), &Drop { stack, ..Drop::of_base(base, false) });
         assert!(!at(&text, "Mirror of Kalandra", 1.0).shown);
         let rules: Rules = ["Mirror of Kalandra", "Regal Orb", "Chaos Orb"].map(|b| (b.to_string(), Level::Goster.into())).into();
@@ -585,12 +587,15 @@ mod tests {
         // A larger stack keeps its brighter rule.
         let size = |base, stack| at(&new, base, stack).style["SetFontSize"].clone();
         assert_eq!([size("Regal Orb", 1.0), size("Regal Orb", 9.0), size("Regal Orb", 10.0)], ["33", "33", "44"]);
-        // Nothing but the rule for anything knows this one, so it has our look.
+        // Nothing but a rule for what is unknown knows this one, so it has our look.
         assert_eq!(size("Chaos Orb", 1.0), "40");
         // Read back they are the plain rules again, and written again nothing moves.
         assert_eq!(own_rules(&new), rules);
         assert_eq!(written(&new, &rules, true), new);
         assert_eq!(with_rules(&new, &Rules::new()), text);
+        // A rule written before with our plain look gets the filter's own at the next change.
+        let before = "#==== STASH FIYAT START ====\nShow # Stash Fiyat: show\n\tBaseType == \"Mirror of Kalandra\"\n".to_string() + &Look::of(Level::Goster).lines().join("\n") + "\n#==== STASH FIYAT END ====\n" + &text;
+        assert_eq!(own_rules(&before), Rules::from([("Mirror of Kalandra".to_string(), Level::Goster.into())]));
         // A look chosen by hand and a highlight are ours alone.
         let chosen = Rule { look: Some(Look { size: 30, ..Look::of(Level::Goster) }), ..Level::Goster.into() };
         let hand = Rules::from([("Mirror of Kalandra".to_string(), chosen), ("Regal Orb".into(), Level::Vurgula.into())]);
