@@ -43,17 +43,14 @@ struct Draft {
     from: Search,
     rows: Vec<Row>,
     options: Options,
-    /// As last seen, and when that last changed: a search starts by itself only after a pause.
-    seen: Search,
-    touched: f64,
     /// The search before it was loosened at a press, and what it was loosened to.
     undo: Option<(Search, Search)>,
 }
 
-/// Pause after the last change before the search starts by itself, in seconds.
-const PAUSE: f64 = 0.8;
-/// Height of the listings: the same whether they are loading, missing or many.
-const LISTINGS: f32 = 264.0;
+/// Height of the listings: the same whether they are loading, missing or many. Six lines, and more room
+/// for stackables and for a listing that is unfolded.
+const LISTINGS: f32 = 156.0;
+const ROOMY: f32 = 264.0;
 /// Height of a line of the search, and of the rule between the two kinds.
 const LINE_HIGH: f32 = 25.0;
 const GAP: f32 = 7.0;
@@ -66,7 +63,7 @@ impl Draft {
     }
 
     fn of(id: u64, now: Search) -> Draft {
-        Draft { id, rows: now.0.clone(), options: now.1.clone(), seen: now.clone(), from: now, touched: f64::NEG_INFINITY, undo: None }
+        Draft { id, rows: now.0.clone(), options: now.1.clone(), from: now, undo: None }
     }
 
     fn is(&self, s: &Search) -> bool {
@@ -86,23 +83,17 @@ impl Draft {
         }
     }
 
-    /// Notes changes. `typing`: a number may be half written, which counts as one.
-    fn watch(&mut self, now: f64, typing: bool) {
-        let change = !self.is(&self.seen);
-        if change {
-            self.seen = (self.rows.clone(), self.options.clone());
-            if self.undo.as_ref().is_some_and(|(_, to)| !self.is(to)) {
-                self.undo = None;
-            }
-        }
-        if change || typing {
-            self.touched = now;
+    /// An edit after loosening leaves nothing to take back.
+    fn watch(&mut self) {
+        if self.undo.as_ref().is_some_and(|(_, to)| !self.is(to)) {
+            self.undo = None;
         }
     }
 
-    /// Seconds until the search may start by itself; `None` when there is nothing new to look for.
-    fn due(&self, now: f64) -> Option<f64> {
-        self.edited().then(|| (self.touched + PAUSE - now).max(0.0))
+    /// Whether a line has its place while the others are folded away: chosen ones do, and those left out
+    /// just now until the next search, so that a slip can be taken back.
+    fn shows(from: &[Row], r: &Row) -> bool {
+        r.on || from.iter().any(|f| f.on && f.id == r.id)
     }
 
     /// Marks the search as sent, so that one change is never searched twice.
@@ -283,11 +274,21 @@ impl hud::Panel for Lookup {
             state(ui, &c, doing, None);
             return;
         }
-        let mut search = presets(ui, w, &c, x);
-        search |= self.filters(ui, w, &c);
+        let fold = hud::place(self);
+        let mut search = self.filters(ui, w, &c, fold.mods || c.bulk.is_some());
         // The trial has no site to ask, so there is always room.
         let alone = !c.busy && if actions::trial() { !c.error.as_deref().is_some_and(limit) } else { w.app.may_search_alone() };
-        let (go, sure) = self.options(ui, &c, alone, rates, version);
+        let (mut sure, mut go) = (false, false);
+        if c.bulk.is_none() {
+            sure = self.tools(ui, &c, alone, &fold);
+            if fold.filters {
+                go = self.draft.as_mut().is_some_and(|x| presets(ui, w, &c, x));
+            }
+        }
+        if c.bulk.is_some() || fold.filters {
+            let (now, pressed) = self.options(ui, &c, alone, rates, version);
+            (go, sure) = (go | now, sure | pressed);
+        }
         search |= go;
         if let Some(x) = &mut self.draft {
             // Of a fixed height: what stands here must not move the listings.
@@ -298,7 +299,7 @@ impl hud::Panel for Lookup {
                 search = true;
             }
             let o = &x.options;
-            if x.undo.is_none() && !usual(&c, o, &w.app.lock().prefs) {
+            if fold.filters && x.undo.is_none() && !usual(&c, o, &w.app.lock().prefs) {
                 let what = t("Bu tür eşyalar bu hazır ayarla, her arama da bu satış türü, ilan yaşı ve parayla başlar. Ayarlar'dan değişir.", "This kind of item starts with this ready-made search, and every search with this sale, age and currency. Change it in Settings.");
                 if link(&mut ui, t("Hep böyle başla", "Always start so")).on_hover_text(what).clicked() {
                     let kind = check::family(&c.item).to_string();
@@ -318,7 +319,7 @@ impl hud::Panel for Lookup {
                 if wrong {
                     text(ui, page::over_max(), 13.0, BAD);
                 } else if waits && alone {
-                    text(ui, t("Değişiklikler toplanıyor, birazdan aranacak", "Collecting your changes, the search starts in a moment"), 13.0, MOLTEN);
+                    text(ui, t("Arama değişti: Ara'ya ya da Enter'a bas", "The search has changed: press Search or Enter"), 13.0, MOLTEN);
                 } else if waits {
                     text(ui, t("Site sınırına az kaldı: hazır olunca Ara'ya bas", "Near the site's limit: press Search when ready"), 13.0, AMBER);
                 } else if let Some((line, ink)) = warned.filter(|_| !c.busy && c.error.is_none()) {
@@ -338,26 +339,22 @@ impl hud::Panel for Lookup {
             return;
         }
 
-        let now = ui.input(|i| i.time);
-        let typing = ui.ctx().wants_keyboard_input();
         let Some(x) = &mut self.draft else { return };
         // What is half typed may be on its way to more modifiers.
-        if !typing {
+        if !ui.ctx().wants_keyboard_input() {
             check::tidy(&x.rows, &mut x.options);
         }
-        x.watch(now, typing);
+        x.watch();
         if c.busy || check::problem(&x.rows).is_some() {
             return;
         }
-        let wait = x.due(now);
-        if sure || wait.is_some() && (search || alone && !typing && wait == Some(0.0)) {
+        // Only at a press: several changes make one search.
+        if sure || search && x.edited() {
             (self.more, self.open) = (0, None);
             let (rows, options) = x.sent();
             w.app.check_again(rows, options);
-        } else if let (Some(s), false) = (wait, typing) {
-            // Without room for a search the button is lit, and it is looked again now and then.
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if alone { s + 0.02 } else { s.max(3.0) }));
         } else if !alone {
+            // Whether there is room again is looked at now and then.
             ui.ctx().request_repaint_after(std::time::Duration::from_secs(3));
         }
     }
@@ -661,22 +658,26 @@ fn turn(v: f64, up: bool) -> f64 {
 }
 
 impl Lookup {
-    /// The lines of the search and a field for adding one.
-    fn filters(&mut self, ui: &mut Ui, w: &World, c: &Check) -> bool {
+    /// The lines of the search and, with `all` of them, a field for adding one.
+    fn filters(&mut self, ui: &mut Ui, w: &World, c: &Check, all: bool) -> bool {
         let Some(x) = &mut self.draft else { return false };
         let mut search = false;
         let mut todo: Option<(usize, Todo)> = None;
         if !x.rows.is_empty() {
-            search |= numbers(ui, c.id, &mut x.rows);
+            let from = &x.from.0;
+            let shown = |r: &Row| all || Draft::shows(from, r);
+            search |= numbers(ui, c.id, &mut x.rows, &shown);
             let before = x.undo.as_ref().map(|u| &u.0 .0);
-            let own = x.rows.iter().filter(|r| own_number(&r.id).is_none()).map(|r| r.id.starts_with("alan:"));
+            let own = x.rows.iter().filter(|r| own_number(&r.id).is_none() && shown(r)).map(|r| r.id.starts_with("alan:"));
             let high = whole_lines(own, if self.adding.trim().len() < 2 { 286.0 } else { 160.0 });
             // The bar has its place whether there is one or not.
             let wide = ui.available_width() - 10.0;
-            ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(high).show(ui, |ui| {
+            // Without any line there is nothing to keep apart from the rest.
+            if high > 0.0 {
+                ScrollArea::vertical().id_salt(("satirlar", c.id)).max_height(high).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 let mut group = None;
-                for (n, r) in x.rows.iter_mut().enumerate().filter(|(_, r)| own_number(&r.id).is_none()) {
+                for (n, r) in x.rows.iter_mut().enumerate().filter(|(_, r)| own_number(&r.id).is_none() && shown(r)) {
                     // The item's own numbers stand apart from its modifiers.
                     let own = r.id.starts_with("alan:");
                     if group.replace(own).is_some_and(|g| g != own) {
@@ -688,19 +689,21 @@ impl Lookup {
                     search |= line(ui, wide, (c.id, n), r, self.steps.get(&r.id).map_or(&[], |s| s), was, &mut own);
                     todo = own.map(|t| (n, t)).or(todo.take());
                 }
-            });
+                });
+            }
         }
         match todo {
             Some((n, Todo::Drop)) => drop(x.rows.remove(n)),
             Some((n, Todo::Tier(step))) => check::pick_tier(&mut x.rows, n, &step),
             None => {}
         }
-        if c.item.rarity == Rarity::Currency || c.bulk.is_some() {
+        if !all || !adds(c) {
             return search;
         }
         let r = field(ui, &mut self.adding, t("Mod ekle (İngilizce): \"maximum life\", \"fire resist\"…", "Add a modifier: \"maximum life\", \"fire resist\"…"), 0.0);
         if self.adding.trim().len() < 2 {
-            return search;
+            // Nothing to add: Enter searches, as in the boxes.
+            return search | (self.adding.trim().is_empty() && r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)));
         }
         if self.stats.is_empty() {
             let list = std::fs::read(w.app.cfg.cache("modlar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -734,12 +737,45 @@ impl Lookup {
         search
     }
 
+    /// What unfolds the rest, what of it differs from the usual, and the button that searches. `true`: pressed.
+    fn tools(&mut self, ui: &mut Ui, c: &Check, alone: bool, at: &hud::Place) -> bool {
+        let Some(x) = &mut self.draft else { return false };
+        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
+        let mut right = ui.new_child(UiBuilder::new().max_rect(all).layout(Layout::right_to_left(Align::Center)));
+        let sure = go(&mut right, c, x, alone);
+        let room = Rect::from_min_max(all.min, pos2(right.min_rect().left() - 10.0, all.bottom()));
+        let mut left = ui.new_child(UiBuilder::new().max_rect(room).layout(Layout::left_to_right(Align::Center)));
+        let ui = &mut left;
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let hidden = x.rows.iter().filter(|r| !Draft::shows(&x.from.0, r)).count();
+        if hidden > 0 || adds(c) {
+            let label = if hidden > 0 { tf!("+{hidden} mod", "+{hidden} mods") } else { t("Mod ekle", "Add a mod").into() };
+            let tip = if at.mods { t("Yalnız aranan modları göster", "Show only what is searched for") } else { t("Eşyanın öbür modlarını göster, mod ekle. Böyle kalır.", "Show the item's other modifiers and add some. It stays so.") };
+            if pill(ui, &label, at.mods).on_hover_text(tip).clicked() {
+                hud::change(&Lookup::default(), |p| p.mods = !p.mods);
+            }
+        }
+        let tip = if at.filters { t("Filtreleri katla", "Fold the filters away").into() } else { setting(c, x).join("\n") };
+        if pill(ui, t("Filtreler", "Filters"), at.filters).on_hover_text(tip).clicked() {
+            hud::change(&Lookup::default(), |p| p.filters = !p.filters);
+        }
+        let own = unusual(c, x).join(" · ");
+        if !at.filters && !own.is_empty() {
+            // Nothing that narrows the search may do so unseen.
+            let r = ui.add(Label::new(RichText::new(&own).font(body(13.0)).color(AMBER)).truncate().sense(Sense::click()));
+            name(ui, &r, "etkin filtreler");
+            if hand(r).on_hover_text(own).clicked() {
+                hud::change(&Lookup::default(), |p| p.filters = true);
+            }
+        }
+        sure
+    }
+
     /// What is asked of the listing rather than the item. Returns whether to search, and whether even if nothing changed.
     fn options(&mut self, ui: &mut Ui, c: &Check, alone: bool, rates: Rates, version: u64) -> (bool, bool) {
         let Some(x) = &mut self.draft else { return (false, false) };
         let (mut search, mut sure) = (false, false);
         let gear = check::kind_of(&c.item).category.is_some();
-        let edited = x.edited();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let o = &mut x.options;
@@ -794,20 +830,9 @@ impl Lookup {
                     });
                 }
             }
-            together(ui, "ara", |ui| {
-                // Golden only when it is needed: nothing searched yet, or a change that waits for the player.
-                let first = c.link.is_none();
-                let label = if first && c.listings.is_empty() { t("İlanları getir", "Show listings") } else if edited { t("Ara", "Search") } else { t("Yenile", "Refresh") };
-                let lit = first || edited && !c.busy && (!alone || ui.ctx().wants_keyboard_input());
-                // The same question again has to wait for the site, and one nothing can answer is not asked.
-                let resting = !first && !edited && !alone;
-                let ready = !c.busy && !resting && check::problem(&x.rows).is_none();
-                let mut r = ui.add_enabled_ui(ready, |ui| if lit { main_btn(ui, label) } else { btn(ui, label) }).inner;
-                if resting && !c.busy {
-                    r = r.on_disabled_hover_text(t("Site sınırı doldu, birazdan yeniden açılır", "The site's limit is reached, this opens again in a moment"));
-                }
-                sure = r.clicked();
-            });
+            if c.bulk.is_some() {
+                together(ui, "ara", |ui| sure = go(ui, c, x, alone));
+            }
         });
         (search, sure)
     }
@@ -821,9 +846,10 @@ impl Lookup {
         self.plan()?.pay.iter().find(|p| p.listing == n)
     }
 
-    /// Always as tall, whatever there is to show. `true`: the search was loosened.
+    /// As tall whether there is something to show or not. `true`: the search was loosened.
     fn listings(&mut self, ui: &mut Ui, w: &World, c: &Check, r: Rates, alone: bool, fresh: bool) -> bool {
-        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), LISTINGS), Sense::hover());
+        let high = if c.bulk.is_some() || self.open.is_some() { ROOMY } else { LISTINGS };
+        let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), high), Sense::hover());
         let ui = &mut ui.new_child(UiBuilder::new().max_rect(all).layout(Layout::top_down(Align::Min)));
         ui.set_clip_rect(all.intersect(ui.clip_rect()));
         ui.painter().rect_filled(all, 2.0, fade(DEEP, 0.7));
@@ -872,6 +898,57 @@ impl Lookup {
         }
         false
     }
+}
+
+/// Whether modifiers the item does not have can be asked for.
+fn adds(c: &Check) -> bool {
+    c.item.rarity != Rarity::Currency && c.bulk.is_none()
+}
+
+/// The button that searches. `true`: pressed.
+fn go(ui: &mut Ui, c: &Check, x: &Draft, alone: bool) -> bool {
+    // Golden only when it is needed: nothing searched yet, or a change that waits for the player.
+    let (first, edited) = (c.link.is_none(), x.edited());
+    let label = if first && c.listings.is_empty() { t("İlanları getir", "Show listings") } else if edited { t("Ara", "Search") } else { t("Yenile", "Refresh") };
+    // The same question again has to wait for the site, and one nothing can answer is not asked.
+    let resting = !first && !edited && !alone;
+    let ready = !c.busy && !resting && check::problem(&x.rows).is_none();
+    let mut r = ui.add_enabled_ui(ready, |ui| if first || edited && !c.busy { main_btn(ui, label) } else { btn(ui, label) }).inner;
+    if resting && !c.busy {
+        r = r.on_disabled_hover_text(t("Site sınırı doldu, birazdan yeniden açılır", "The site's limit is reached, this opens again in a moment"));
+    }
+    r.clicked()
+}
+
+fn chosen(list: &[(&'static str, &'static str, &'static str)], v: &str) -> String {
+    list.iter().find(|x| x.0 == v).map_or(v.into(), |x| t(x.1, x.2).into())
+}
+
+/// Every filter as it is set now.
+fn setting(c: &Check, x: &Draft) -> Vec<String> {
+    let o = &x.options;
+    let mut out = vec![];
+    if c.item.priced_by_mods() {
+        out.push(o.onayar.name().into());
+    }
+    out.extend([chosen(&SALE, &o.durum), chosen(&LISTED, &o.sure), chosen(&MONEY, &o.fiyat)]);
+    if check::kind_of(&c.item).category.is_some() {
+        out.push(chosen(if c.item.rarity == Rarity::Unique { &UNIQUE } else { &RARITY }, &o.rarity));
+    }
+    out.push(chosen(&CORRUPT, &o.corrupted));
+    let mods = modifiers(&x.rows);
+    if let Some(n) = o.en_az.filter(|n| *n < mods) {
+        out.push(tf!("{mods} moddan en az {n}", "at least {n} of {mods} mods"));
+    }
+    out
+}
+
+/// Those of them that are not what every search of such an item has unless the player says so.
+fn unusual(c: &Check, x: &Draft) -> Vec<String> {
+    let first = check::options(&c.item, &c.first);
+    let usual = Draft { id: x.id, rows: x.rows.clone(), options: Options { en_az: None, ..first }, from: x.from.clone(), undo: None };
+    let usual = setting(c, &usual);
+    setting(c, x).into_iter().filter(|s| !usual.contains(s)).collect()
 }
 
 /// What to know before buying so: pieces far above the going price, or why the cheapest seller is left out.
@@ -980,15 +1057,15 @@ fn own_number(id: &str) -> Option<&'static str> {
     }
 }
 
-fn numbers(ui: &mut Ui, id: u64, rows: &mut [Row]) -> bool {
-    if !rows.iter().any(|r| own_number(&r.id).is_some()) {
+fn numbers(ui: &mut Ui, id: u64, rows: &mut [Row], shown: &dyn Fn(&Row) -> bool) -> bool {
+    if !rows.iter().any(|r| own_number(&r.id).is_some() && shown(r)) {
         return false;
     }
     let mut enter = false;
     ui.horizontal(|ui| {
         ui.set_height(25.0);
         ui.spacing_mut().item_spacing.x = 6.0;
-        let mut own: Vec<&mut Row> = rows.iter_mut().filter(|r| own_number(&r.id).is_some()).collect();
+        let mut own: Vec<&mut Row> = rows.iter_mut().filter(|r| own_number(&r.id).is_some() && shown(r)).collect();
         own.sort_by_key(|r| ["/ilvl", "/quality", "/rune_sockets"].iter().position(|e| r.id.ends_with(e)));
         for r in own {
             let label = own_number(&r.id).unwrap_or_default();
@@ -1227,17 +1304,39 @@ fn heads(rows: &[&Row]) -> Vec<String> {
     rows.iter().enumerate().map(apart).collect()
 }
 
-/// A line's text short enough for the head of a column: without its number and small words.
+/// A line's text short enough for the head of a column: without its number and small words, in the
+/// short forms players use.
 fn short(s: &str) -> String {
-    let skip = |w: &&str| w.chars().any(|c| c.is_ascii_digit() || c == '#') || matches!(w.to_lowercase().as_str(), "to" | "increased" | "reduced" | "of" | "the" | "maximum" | "total" | "toplam" | "items" | "found");
-    let players = |w| match w {
-        "Resistance" | "resistance" => "Res",
-        "Elemental" | "elemental" => "Ele",
-        "Physical" => "Phys",
-        w => w,
+    const SMALL: [&str; 22] = ["to", "increased", "reduced", "more", "less", "of", "the", "maximum", "total", "toplam", "items", "found", "gain", "gained", "gains", "have", "has", "your", "you", "with", "and", "chance"];
+    let s = s.replace(" per Second", " /s").replace(" per second", " /s");
+    let skip = |w: &&str| w.chars().any(|c| c.is_ascii_digit() || c == '#') || SMALL.contains(&w.to_lowercase().as_str());
+    let players = |w: &str| {
+        let short = match w.to_lowercase().as_str() {
+            "resistance" | "resistances" => "Res",
+            "elemental" => "Ele",
+            "physical" => "Phys",
+            "lightning" => "Light",
+            "critical" => "Crit",
+            "damage" => "Dmg",
+            "charges" => "Chrg",
+            "flasks" => "Flask",
+            "charms" => "Charm",
+            "movement" => "Move",
+            "attributes" => "Attr",
+            "strength" => "Str",
+            "dexterity" => "Dex",
+            "intelligence" => "Int",
+            "accuracy" => "Acc",
+            "regeneration" => "Regen",
+            "duration" => "Dur",
+            "recovery" => "Recov",
+            "projectile" => "Proj",
+            _ => w,
+        };
+        short.to_string()
     };
-    let left: Vec<&str> = s.split_whitespace().filter(|w| !skip(w)).map(players).collect();
-    let out = if left.is_empty() { s.to_string() } else { left.join(" ") };
+    let left: Vec<String> = s.split_whitespace().filter(|w| !skip(w)).map(players).collect();
+    let out = if left.is_empty() { s } else { left.join(" ").replace("Energy Shield", "ES") };
     let mut all = out.chars();
     all.next().map_or(String::new(), |f| f.to_uppercase().to_string() + all.as_str())
 }
@@ -1273,9 +1372,18 @@ impl Columns {
 
 /// Names of the columns; pressing one sorts by it, pressing it again turns the order round.
 fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
-    let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
-    ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, AXIS));
     let picked = picked(c);
+    let heads = heads(&picked);
+    // Two lines rather than names cut to the same beginning.
+    let fit = |ui: &Ui, label: &str, room: f32, ink: Color32| {
+        let mut job = text::LayoutJob::simple(label.into(), body(SMALL), ink, room);
+        job.wrap.max_rows = 2;
+        ui.painter().layout_job(job)
+    };
+    let narrow = |r: &Row| VALUE - if x.options.sira == Sort::Mod(r.id.clone()) { 16.0 } else { 6.0 };
+    let tall = picked.iter().zip(&heads).any(|(r, h)| fit(ui, h, narrow(r), INK).rows.len() > 1);
+    let (at, _) = ui.allocate_exact_size(vec2(ui.available_width(), if tall { 38.0 } else { 22.0 }), Sense::hover());
+    ui.painter().hline(at.x_range(), at.bottom(), Stroke::new(1.0_f32, AXIS));
     let cols = Columns::new(at.left(), at.width(), picked.len(), c.bulk.is_some());
     let mut new = None;
     let (now, ters) = (x.options.sira.clone(), x.options.ters);
@@ -1289,11 +1397,13 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
         let on = sort.as_ref() == Some(&now);
         let resp = ui.interact(r, ui.id().with(("sutun", from as i32)), if sort.is_some() { Sense::click() } else { Sense::hover() });
         let ink = if on { MOLTEN } else if resp.hovered() && sort.is_some() { INK } else { INK2 };
-        cut(ui, pos2(from, at.top() + 3.0), to - from - if on { 18.0 } else { 6.0 }, label, SMALL, ink);
+        let g = fit(ui, label, to - from - if on { 16.0 } else { 6.0 }, ink);
+        let size = g.size();
+        ui.painter().galley(pos2(from, at.bottom() - 2.0 - size.y), g, ink);
         if on {
             // Which way it is sorted: up means the smallest number first.
-            let end = from + ui.painter().layout_no_wrap(label.into(), body(SMALL), ink).size().x + 8.0;
-            let c = pos2(end.min(to - 10.0), at.center().y);
+            let end = from + size.x + 8.0;
+            let c = pos2(end.min(to - 10.0), at.bottom() - 11.0);
             // Cheapest first is most pieces for one exalted first.
             let d = if (matches!(now, Sort::Fiyat | Sort::Yeni | Sort::EnAz) != falls) != ters { -3.0 } else { 3.0 };
             ui.painter().add(Shape::convex_polygon(vec![c + vec2(-4.0, -d), c + vec2(4.0, -d), c + vec2(0.0, d)], MOLTEN, Stroke::NONE));
@@ -1315,7 +1425,6 @@ fn columns_head(ui: &mut Ui, c: &Check, x: &mut Draft, rates: Rates) -> bool {
     } else {
         put(cols.price, cols.worth, t("Fiyat", "Price"), Some(Sort::Fiyat), cheap);
     }
-    let heads = heads(&picked);
     for (n, r) in picked.iter().enumerate() {
         let tip = tf!("{}\nEn yüksek önce", "{}\nHighest first", r.text);
         put(cols.values[n], cols.values[n] + VALUE, &heads[n], Some(Sort::Mod(r.id.clone())), &tip);
@@ -1464,35 +1573,33 @@ mod tests {
     }
 
     #[test]
-    fn one_change_is_searched_once_after_a_pause() {
+    fn several_changes_make_one_search() {
         let mut d = draft();
-        d.watch(5.0, false);
-        assert_eq!(d.due(9.0), None);
         d.rows[0].on = false;
-        d.watch(10.0, false);
-        assert!(d.due(10.1).is_some_and(|s| s > 0.6));
-        // Another change starts the pause again.
         d.options.sure = "1day".into();
-        d.watch(10.5, false);
-        assert!(d.due(11.0).is_some_and(|s| s > 0.0));
-        d.watch(11.4, false);
-        assert_eq!(d.due(11.4), Some(0.0));
+        d.watch();
+        assert!(d.edited());
+        // A line left out just now can still be taken back, until the search is sent.
+        assert!(Draft::shows(&d.from.0, &d.rows[0]));
         d.sent();
-        d.watch(11.5, false);
-        assert_eq!(d.due(99.0), None);
+        assert!(!d.edited() && !Draft::shows(&d.from.0, &d.rows[0]));
+        // Changed and changed back: nothing to look for.
+        d.rows[0].on = true;
+        d.rows[0].on = false;
+        assert!(!d.edited());
     }
 
     #[test]
-    fn a_half_typed_number_waits() {
-        let mut d = draft();
-        d.rows[0].min = Some(8.0);
-        for s in 0..5 {
-            d.watch(s as f64, true);
-        }
-        assert!(d.due(4.1).is_some_and(|s| s > 0.6));
-        // Changed back: nothing to look for.
-        d.rows[0].min = Some(80.0);
-        assert_eq!(d.due(50.0), None);
+    fn folded_filters_say_what_they_change() {
+        let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
+        let c = Check::scene(item, &serde_json::json!({}));
+        let mut x = Draft::new(&c);
+        assert!(unusual(&c, &x).is_empty(), "{:?}", unusual(&c, &x));
+        (x.options.sure, x.options.corrupted) = ("3days".into(), "evet".into());
+        assert_eq!(unusual(&c, &x), ["Son 3 gün", "Yalnız corrupted"]);
+        x.rows = vec![draft().rows[0].clone(), Row { id: "explicit.b".into(), ..draft().rows[0].clone() }];
+        x.options.en_az = Some(1);
+        assert_eq!(unusual(&c, &x).last().unwrap(), "2 moddan en az 1");
     }
 
     #[test]
@@ -1541,16 +1648,16 @@ mod tests {
         assert_eq!(fewer(&d.rows, &d.options), Some(1));
         let before = d.sent();
         d.loosen(|rows, _| rows[0].min = Some(72.0));
-        d.watch(1.0, false);
+        d.watch();
         d.loosen(|_, o| o.en_az = Some(1));
-        d.watch(2.0, false);
+        d.watch();
         assert!(d.undo.is_some() && d.edited());
         d.take_back();
         assert!(d.is(&before));
         // An edit of the player's own ends it.
         d.loosen(|rows, _| rows[0].min = Some(72.0));
         d.rows[0].on = false;
-        d.watch(3.0, false);
+        d.watch();
         assert!(d.undo.is_none());
     }
 
@@ -1584,6 +1691,8 @@ mod tests {
         assert_eq!(short("+38% to Fire Resistance"), "Fire Res");
         assert_eq!(short("Toplam elemental resistance"), "Ele Res");
         assert_eq!(short("Total DPS"), "DPS");
+        let belt = ["Flasks gain 0.17 charges per Second", "20% increased Flask Charges gained", "31% increased Charm Effect Duration", "Charms gain 0.2 charges per Second"].map(short);
+        assert_eq!(belt, ["Flask Chrg /s", "Flask Chrg", "Charm Effect Dur", "Charm Chrg /s"]);
         assert_eq!((kind_name("accessory.ring"), kind_name("armour.chest")), ("Ring".into(), "Body Armour".into()));
         let item = crate::item::parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
         let mut c = Check::scene(item, &serde_json::json!({}));

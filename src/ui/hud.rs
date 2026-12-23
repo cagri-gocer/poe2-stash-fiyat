@@ -31,11 +31,14 @@ pub struct Place {
     /// Only the most important, in little space.
     pub small: bool,
     pub scale: f32,
+    /// Parts of the price panel that are folded away until the player wants them.
+    pub mods: bool,
+    pub filters: bool,
 }
 
 impl Default for Place {
     fn default() -> Place {
-        Place { on: true, x: 1.0, y: 0.3, pin: false, opacity: 1.0, small: false, scale: 1.0 }
+        Place { on: true, x: 1.0, y: 0.3, pin: false, opacity: 1.0, small: false, scale: 1.0, mods: false, filters: false }
     }
 }
 
@@ -166,6 +169,8 @@ struct Shown {
     drag: Option<(i32, i32)>,
     inside: bool,
     through: bool,
+    /// Where its upper edge stays while the player folds parts of it, and the place it was at then.
+    held: Option<(f32, i32)>,
     born: Instant,
     key: Option<u64>,
     asked: Option<Instant>,
@@ -219,6 +224,7 @@ impl Shown {
             drag: None,
             inside: false,
             through: false,
+            held: None,
             born: Instant::now(),
             key: None,
             asked: None,
@@ -235,7 +241,7 @@ impl Shown {
         if self.inside {
             self.events.push(Event::PointerGone);
         }
-        (self.made, self.drag, self.inside) = (None, None, false);
+        (self.made, self.drag, self.inside, self.held) = (None, None, false, None);
         self.stop_typing();
         if std::mem::take(&mut self.typing) {
             window::focus_game();
@@ -406,10 +412,18 @@ impl Shown {
     fn spot(&self, screen: &Screen, at: &Place) -> Screen {
         let (w, h) = (self.canvas.w as i32, self.canvas.h as i32);
         let free = |all: i32, own: i32, part: f32| ((all - own).max(0) as f32 * part.clamp(0.0, 1.0)) as i32;
-        Screen { x: screen.x + free(screen.w, w, at.x), y: screen.y + free(screen.h, h, at.y), w, h }
+        let y = match self.held {
+            Some((y, top)) if y == at.y => top.min(screen.y + screen.h - h).max(screen.y),
+            _ => screen.y + free(screen.h, h, at.y),
+        };
+        Screen { x: screen.x + free(screen.w, w, at.x), y, w, h }
     }
 
     fn show(&mut self, screen: &Screen, at: &Place) {
+        // Folding a part under the mouse must not move the button away from it.
+        if self.inside && self.drag.is_none() && self.at.h > 0 && self.at.h != self.canvas.h as i32 && self.held.is_none_or(|h| h.0 != at.y) {
+            self.held = Some((at.y, self.at.y));
+        }
         let mut to = self.spot(screen, at);
         if self.drag.is_some() {
             (to.x, to.y) = (self.at.x, self.at.y);
@@ -582,6 +596,10 @@ pub fn picture(app: &Arc<App>, id: &str, steps: Option<&str>) -> anyhow::Result<
         }
     }
     let mut s = Shown::new(all().into_iter().chain(super::pins::panels()).find(|p| p.id() == id).with_context(|| format!("panel yok: {id}"))?);
+    if let Some(p) = places().all.get_mut(id) {
+        // Every picture starts folded.
+        (p.mods, p.filters) = (false, false);
+    }
     let at = Place { small: small || place(&*s.panel).small, ..s.panel.first() };
     let l = Live { world: World::new(app.clone(), Default::default()), at, zoom };
     s.panel.key(&l.world).context("panelde gösterilecek bir şey yok")?;
@@ -690,6 +708,17 @@ mod tests {
         let game = Screen { x: 50, y: 20, w: 1000, h: 800 };
         let at = |x: f32, y: f32| s.spot(&game, &Place { x, y, ..Place::default() });
         assert_eq!((at(0.0, 0.0).x, at(0.0, 0.0).y), (50, 20));
+        let half = Place { y: 0.5, ..Place::default() };
+        assert_eq!(s.spot(&game, &half).y, 320);
+        // Unfolded under the mouse it keeps its upper edge, as far as the game reaches.
+        s.held = Some((0.5, 320));
+        s.canvas.h = 400;
+        assert_eq!(s.spot(&game, &half).y, 320);
+        s.canvas.h = 700;
+        assert_eq!(s.spot(&game, &half).y, 120);
+        s.held = None;
+        s.canvas.h = 200;
+        let at = |x: f32, y: f32| s.spot(&game, &Place { x, y, ..Place::default() });
         assert_eq!((at(1.0, 1.0).x, at(1.0, 9.0).y), (750, 620));
     }
 
