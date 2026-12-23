@@ -10,6 +10,7 @@ mod capture;
 mod chat;
 mod check;
 mod config;
+mod count;
 mod data;
 mod deals;
 mod filter;

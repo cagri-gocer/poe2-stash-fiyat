@@ -2,6 +2,7 @@
 
 use crate::lang::t as tr;
 use crate::check::{Check, FilterNote, Options, Row};
+use crate::count::Batch;
 use crate::config::{Alarm, Config, Prefs};
 use crate::data::Stats;
 use crate::filter;
@@ -17,11 +18,10 @@ use crate::replay::{self, Recorder};
 use crate::stash;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-const TRADE_TTL: u64 = 6 * 3600;
 const MARKET_TTL: Duration = Duration::from_secs(30 * 60);
 const RETRY: Duration = Duration::from_secs(60);
 /// An item missing from the tabs loads them again, unless they are younger than this.
@@ -70,6 +70,8 @@ pub struct State {
     /// What the worker is doing, if anything notable.
     pub activity: Option<String>,
     prices: HashMap<String, Outcome>,
+    /// Items that look cheap and are to be searched for all the same, by their key.
+    wanted: HashSet<String>,
     market: Option<Arc<Market>>,
     pub account: String,
     pub league: String,
@@ -166,6 +168,9 @@ pub struct Worth {
     /// Value of each tab; missing in older records.
     #[serde(default)]
     pub tabs: Vec<(String, f64)>,
+    /// How it was counted; only counts made the same way can be compared.
+    #[serde(default)]
+    pub rule: u32,
 }
 
 /// What a count still has before it.
@@ -177,8 +182,12 @@ pub struct Left {
     pub until: u64,
 }
 
-/// Requests one item takes on average: the search, sometimes a second one, and the listings.
-const PER_ITEM: f64 = 2.5;
+/// Requests one item takes on average: its search, and its share of one that reads listings of several.
+/// 42 of a real stash take 53.
+const PER_ITEM: f64 = 1.3;
+
+/// The way a stash is counted now, for [`Worth::rule`]: 1 leaves out what looks cheap.
+const RULE: u32 = 1;
 
 const WORTH_EVERY: u64 = 10 * 60;
 
@@ -329,11 +338,17 @@ impl State {
             .map_or(Rates::default(), |m| Rates { exalted: m.exalted_per_divine, chaos: m.chaos_per_divine })
     }
 
+    /// Whether the count leaves the item out because it looks cheap.
+    fn skips(&self, item: &Item) -> bool {
+        crate::check::looks_cheap(item) && !self.wanted.contains(&item.price_key())
+    }
+
     pub fn label(&self, item: &Item) -> Label {
         match self.prices.get(&item.price_key()) {
             Some(Outcome::Priced(p, _)) if self.market.is_some() => Label::Priced(*p),
             Some(Outcome::NoListing(_)) => Label::NoListing,
             Some(Outcome::Failed(_)) => Label::Failed,
+            None if self.skips(item) => Label::Skipped,
             _ => Label::Pending,
         }
     }
@@ -467,7 +482,7 @@ impl State {
 
     /// True once every item on the page has been answered, successfully or not.
     pub fn settled(&self) -> bool {
-        !self.reload && self.page().items.iter().all(|p| self.prices.contains_key(&p.item.price_key()))
+        !self.reload && self.page().items.iter().all(|p| !matches!(self.label(&p.item), Label::Pending))
     }
 
     /// Items that need a trade search, within what the user asked for.
@@ -477,16 +492,17 @@ impl State {
             Scope::Tab => std::slice::from_ref(self.page()),
             Scope::All => &self.pages[..],
         };
-        pages.iter().flat_map(|p| &p.items).map(|p| &p.item).filter(|i| !self.fresh(&i.price_key()))
+        pages.iter().flat_map(|p| &p.items).map(|p| &p.item).filter(|i| !self.fresh(&i.price_key()) && !self.skips(i))
     }
 
-    fn next_search(&self) -> Option<Item> {
-        search_pick(self.unpriced())
+    /// The most promising of them, but for those already on their way.
+    fn next_search(&self, on_way: &Batch) -> Option<Item> {
+        search_pick(self.unpriced().filter(|i| !on_way.holds(&i.price_key())))
     }
 
     /// Equal items are searched once.
     fn searches_left(&self) -> usize {
-        self.unpriced().map(Item::price_key).collect::<std::collections::HashSet<_>>().len()
+        self.unpriced().map(Item::price_key).collect::<HashSet<_>>().len()
     }
 }
 
@@ -534,6 +550,7 @@ impl App {
                 message: None,
                 activity: Some(tr("piyasa verisi yükleniyor", "loading market prices").into()),
                 prices: HashMap::new(),
+                wanted: HashSet::new(),
                 market: None,
                 account,
                 league: String::new(),
@@ -744,6 +761,7 @@ impl App {
         s.activity = Some(tr("piyasa verisi yükleniyor", "loading market prices").into());
         (s.market, s.highlight, s.pending, s.recheck) = (None, None, None, None);
         s.prices.clear();
+        s.wanted.clear();
         // Tabs are listed by league, and so are their prices.
         s.reload = !s.account.is_empty();
         s.pages.truncate(1);
@@ -1041,6 +1059,26 @@ impl App {
         true
     }
 
+    /// Searches for what the count left out as probably cheap: one item, by its tab and place there, or
+    /// all of them. They are counted with the rest from then on, until the program ends.
+    pub fn price_skipped(&self, one: Option<(usize, usize)>) {
+        let mut s = self.lock();
+        let keys: Vec<String> = match one {
+            Some((tab, n)) => s.pages.get(tab).and_then(|p| p.items.get(n)).map(|p| p.item.price_key()).into_iter().collect(),
+            None => s.pages.iter().flat_map(|p| &p.items).filter(|p| crate::check::looks_cheap(&p.item)).map(|p| p.item.price_key()).collect(),
+        };
+        s.wanted.extend(keys);
+        // Without a count there is nothing they could be part of.
+        if s.scope == Scope::Nothing {
+            match one {
+                Some((tab, _)) if tab < s.pages.len() => (s.current, s.scope) = (tab, Scope::Tab),
+                _ => s.scope = Scope::All,
+            }
+        }
+        s.version += 1;
+        self.wake.notify_all();
+    }
+
     /// Changes the account, forgetting the tabs of the previous one.
     pub fn set_account(&self, name: &str) -> Result<()> {
         self.cfg.save_account(name)?;
@@ -1152,6 +1190,8 @@ pub struct Worker<'a> {
     loaded: Instant,
     memory: crate::check::Memory,
     bulk: crate::check::Bulk,
+    /// Items of the count whose listings are still to be read.
+    batch: Batch,
     /// A league whose market could not be read, and when to try again.
     again: Option<(String, Instant)>,
 }
@@ -1209,7 +1249,7 @@ impl<'a> Worker<'a> {
                 s.prices.extend(disk.unlisted.into_iter().map(|(k, t)| (k, Outcome::NoListing(t))));
             }
         });
-        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default(), bulk, again: None })
+        Ok(Worker { app, net, stats, league, market, loaded: Instant::now(), memory: Default::default(), bulk, batch: Default::default(), again: None })
     }
 
     /// Changes the shared state, unless the player has moved to another league meanwhile: then what
@@ -1252,6 +1292,7 @@ impl<'a> Worker<'a> {
     fn settle(&mut self, league: String, market: Market) {
         (self.league, self.market, self.loaded, self.again) = (league, Arc::new(market), Instant::now(), None);
         self.memory = Default::default();
+        self.batch.clear();
         self.tell(|s| {
             s.market = Some(self.market.clone());
             s.activity = None;
@@ -1306,35 +1347,73 @@ impl<'a> Worker<'a> {
         self.note_worth();
         let (next, items) = {
             let s = self.app.lock();
-            (s.next_search(), s.searches_left())
+            (s.next_search(&self.batch), s.searches_left())
         };
         self.note_left(items);
-        let Some(item) = next else {
+        if next.is_none() && self.batch.next().is_none() {
             self.set_activity(None);
             return Duration::from_secs(1);
-        };
+        }
         let wait = self.net.search_delay();
         if !wait.is_zero() {
             self.set_activity(Some(tf!("site sınırı, {} sonra devam", "site limit, continuing in {}", clock(wait))));
             return wait;
         }
-        self.set_activity(Some(tf!("aranıyor: {}", "searching: {}", item.label())));
-        let account = self.app.lock().account.clone();
-        let outcome = match price::from_trade(&mut self.net, &self.market, &self.stats, &self.league, &account, &item) {
-            Ok(Some(p)) => Outcome::Priced(p, unix_now() + TRADE_TTL),
-            Ok(None) => Outcome::NoListing(unix_now() + TRADE_TTL),
-            Err(e) => {
-                eprintln!("{}: {e:#}", item.label());
-                Outcome::Failed(Instant::now())
-            }
-        };
-        self.tell(|s| {
-            s.prices.insert(item.price_key(), outcome);
-        });
-        if !matches!(outcome, Outcome::Failed(_)) {
-            self.save();
+        match next.filter(|_| !self.batch.full()) {
+            Some(item) => self.find(&item),
+            None => self.read(),
         }
         Duration::ZERO
+    }
+
+    /// Finds the listings for an item of the count; they are read together with those of others.
+    fn find(&mut self, item: &Item) {
+        self.set_activity(Some(tf!("aranıyor: {}", "searching: {}", item.label())));
+        match price::look(&mut self.net, &self.stats, &self.league, item) {
+            Ok((_, ids)) if ids.is_empty() => self.answer_count(vec![(item.price_key(), None)]),
+            Ok((query, ids)) => self.batch.add(item.price_key(), query, ids),
+            Err(e) => {
+                eprintln!("{}: {e:#}", item.label());
+                self.fail(vec![item.price_key()]);
+            }
+        }
+    }
+
+    /// Reads the listings that were found.
+    fn read(&mut self) {
+        let Some((query, ids)) = self.batch.next() else { return };
+        self.set_activity(Some(tr("ilanlar okunuyor", "reading listings").into()));
+        let account = self.app.lock().account.clone();
+        match self.net.fetch(&query, &ids) {
+            Ok(list) => {
+                let price = |id: &str| price::asking(list.iter().find(|l| l["id"] == id)?, &self.market, &account);
+                let done = self.batch.take(&ids, price);
+                self.answer_count(done);
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
+                let gone = self.batch.fail(&ids);
+                self.fail(gone);
+            }
+        }
+    }
+
+    fn answer_count(&self, done: Vec<(String, Option<Price>)>) {
+        if done.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        self.tell(|s| {
+            s.prices.extend(done.into_iter().map(|(k, p)| {
+                let until = now + price::keeps(p.map(|p| p.divine));
+                (k, p.map_or(Outcome::NoListing(until), |p| Outcome::Priced(p, until)))
+            }));
+        });
+        self.save();
+    }
+
+    fn fail(&self, keys: Vec<String>) {
+        self.tell(|s| s.prices.extend(keys.into_iter().map(|k| (k, Outcome::Failed(Instant::now())))));
     }
 
     /// Works on a waiting price check. `Some`: how long to wait for the site first.
@@ -1352,6 +1431,10 @@ impl<'a> Worker<'a> {
                     Check::new(s.checks, *item, &self.stats, &self.market, preset, s.prefs.fiyat_pay).sold(&s.prefs)
                 };
                 c.past = self.prices_of(&c.item);
+                c.stash = match s.label(&c.item) {
+                    Label::Priced(p) => Some(p.divine),
+                    _ => None,
+                };
                 (c.watched, c.warnings) = (marked.is_some(), marked.unwrap_or_default());
                 c.filter = note;
                 // The game's text has no picture; the market list knows one for currency and uniques.
@@ -1429,7 +1512,7 @@ impl<'a> Worker<'a> {
         let known = c.verdict().filter(|_| c.error.is_none());
         self.tell(|s| {
             if let Some(p) = known {
-                s.prices.insert(c.item.price_key(), Outcome::Priced(p, c.seen + TRADE_TTL));
+                s.prices.insert(c.item.price_key(), Outcome::Priced(p, c.seen + price::keeps(Some(p.divine))));
             }
             // The user may have moved on to another item or edited the lines meanwhile.
             if s.job.is_none() && s.check.as_ref().is_some_and(|n| n.id == c.id) {
@@ -1614,11 +1697,15 @@ impl<'a> Worker<'a> {
         for page in &s.pages[1..] {
             let mut own = 0.0;
             for p in &page.items {
+                // Never part of it, searched for or not: else asking for them would look like a gain.
+                if crate::check::looks_cheap(&p.item) {
+                    continue;
+                }
                 match s.label(&p.item) {
                     Label::Pending => return,
                     Label::Priced(x) => own += x.divine * p.item.stack as f64,
                     Label::Failed => failed += 1,
-                    Label::NoListing => {}
+                    Label::NoListing | Label::Skipped => {}
                 }
                 items += 1;
             }
@@ -1630,7 +1717,7 @@ impl<'a> Worker<'a> {
         }
         let divine = tabs.iter().map(|t| t.1).sum();
         let exalted = self.market.exalted_per_divine;
-        s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted, tabs });
+        s.worth.push(Worth { at: unix_now(), league: self.league.clone(), divine, items, exalted, tabs, rule: RULE });
         if let Ok(b) = serde_json::to_vec(&s.worth) {
             let _ = std::fs::write(self.app.cfg.cache("servet.json"), b);
         }
@@ -1837,7 +1924,7 @@ mod tests {
         let market: Arc<Market> = Arc::default();
         app.lock().market = Some(market.clone());
         app.lock().prices.insert(ring.price_key(), Outcome::Priced(list, unix_now() + 60));
-        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        let worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "L".into(), market, loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), batch: Default::default(), again: None };
         app.lock().league = "L".into();
         let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
         (c.estimate, c.market) = (Some(listed), Some(list));
@@ -1875,7 +1962,7 @@ mod tests {
         let ring = parse_clipboard("Item Class: Rings\nRarity: Unique\nAndvarius\nGold Ring\n--------\nItem Level: 50\n").unwrap();
         let price = Price { divine: 9.0, samples: 40, rough: false };
         let market: Arc<Market> = Arc::default();
-        let mut worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "A".into(), market: market.clone(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        let mut worker = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: "A".into(), market: market.clone(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), batch: Default::default(), again: None };
         let mut c = Check::scene(ring.clone(), &serde_json::json!({ "ilanlar": [{}] }));
         c.estimate = Some(price);
         {
@@ -1994,6 +2081,44 @@ mod tests {
     }
 
     #[test]
+    fn what_looks_cheap_is_searched_for_when_asked() {
+        let app = test_app("ucuz");
+        let poor = |life: u32| Placed { pos: Pos::Cell { x: life, y: 0, w: 1, h: 1 }, item: parse_clipboard(&format!("Item Class: Rings\nRarity: Rare\nPoor {life}\nGold Ring\n--------\nItem Level: 80\n--------\n{{ Prefix Modifier \"A\" (Tier: 8) }}\n+{life} to maximum Life\n")).unwrap() };
+        app.lock().market = Some(Arc::default());
+        app.lock().adopt(vec![Page { items: vec![poor(5), poor(6)], ..tab("A") }, tab("B")]);
+        let label = |tab: usize, n: usize| {
+            let s = app.lock();
+            format!("{:?}", s.label(&s.pages[tab].items[n].item))
+        };
+        app.select(None);
+        // The two are left out and hold nothing up.
+        assert_eq!(([label(1, 0), label(1, 1), label(2, 0)], app.lock().searches_left()), (["Skipped", "Skipped", "Pending"].map(String::from), 1));
+        app.price_skipped(Some((1, 1)));
+        assert_eq!((label(1, 0), label(1, 1), app.lock().searches_left()), ("Skipped".into(), "Pending".into(), 2));
+        app.price_skipped(Some((9, 9)));
+        app.price_skipped(None);
+        assert_eq!((label(1, 0), app.lock().searches_left()), ("Pending".into(), 3));
+        // A price they have is shown, but the history leaves them out either way.
+        let key = |n: usize| app.lock().pages[n].items[0].item.price_key();
+        let price = |divine| Outcome::Priced(Price { divine, samples: 5, rough: false }, u64::MAX);
+        let (a, b) = (key(1), key(2));
+        app.lock().prices.extend([(a, price(7.0)), (b, price(2.0))]);
+        app.lock().tabs_loaded = Some(Instant::now());
+        let w = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: String::new(), market: Arc::default(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), batch: Default::default(), again: None };
+        w.note_worth();
+        let s = app.lock();
+        assert_eq!(s.worth.iter().map(|w| (w.divine, w.items, w.rule)).collect::<Vec<_>>(), [(2.0, 1, RULE)]);
+        drop(s);
+        // Pressed without a count, it starts one.
+        app.lock().scope = Scope::Nothing;
+        app.price_skipped(Some((1, 0)));
+        let s = app.lock();
+        assert_eq!((s.scope, s.current), (Scope::Tab, 1));
+        drop(s);
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
+    }
+
+    #[test]
     fn a_count_knows_what_is_left() {
         let app = test_app("kalan");
         // The same ring in three tabs is one search.
@@ -2001,11 +2126,11 @@ mod tests {
         assert_eq!(app.lock().searches_left(), 0);
         app.select(None);
         assert_eq!(app.lock().searches_left(), 1);
-        let w = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: String::new(), market: Arc::default(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), again: None };
+        let w = Worker { app: &app, net: Net::new(), stats: Stats::from_json(&serde_json::json!({})), league: String::new(), market: Arc::default(), loaded: Instant::now(), memory: Default::default(), bulk: Default::default(), batch: Default::default(), again: None };
         w.note_left(30);
-        // 75 requests, of which twelve go at once and twelve more every ten minutes.
+        // 39 requests, of which twelve go at once and twelve more every ten minutes.
         let left = app.lock().left.unwrap();
-        assert_eq!((left.items, (left.until - unix_now()).div_ceil(60)), (30, 53));
+        assert_eq!((left.items, (left.until - unix_now()).div_ceil(60)), (30, 23));
         w.note_left(0);
         assert_eq!(app.lock().left, None);
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
@@ -2015,11 +2140,11 @@ mod tests {
     fn only_the_chosen_tab_is_counted() {
         let app = test_app("secim");
         app.lock().adopt(vec![tab("A"), tab("B"), tab("C")]);
-        assert!(app.lock().next_search().is_none());
+        assert!(app.lock().next_search(&Batch::default()).is_none());
         assert!(app.select(Some("B")) && !app.select(Some("yok")));
         let now = || {
             let s = app.lock();
-            (s.page().name.clone(), s.scope, s.pages.len() - 1, s.hidden.len(), s.next_search().is_some())
+            (s.page().name.clone(), s.scope, s.pages.len() - 1, s.hidden.len(), s.next_search(&Batch::default()).is_some())
         };
         assert_eq!(now(), ("B".into(), Scope::Tab, 3, 0, true));
 

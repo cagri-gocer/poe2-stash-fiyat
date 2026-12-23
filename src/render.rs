@@ -37,6 +37,8 @@ pub enum Label {
     Priced(Price),
     NoListing,
     Failed,
+    /// Looks cheap, so the site was not asked.
+    Skipped,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -167,6 +169,7 @@ impl Renderer {
         let price = match label {
             Label::Priced(p) => p,
             Label::Pending => return self.strip(pm, r, k, row, &[("…".into(), GREY)], false),
+            Label::Skipped => return self.strip(pm, r, k, row, &[("?".into(), GREY)], false),
             Label::NoListing => return self.strip(pm, r, k, row, &[(crate::lang::t("ilan yok", "no offers").into(), GREY)], false),
             Label::Failed => return self.strip(pm, r, k, row, &[(crate::lang::t("hata", "error").into(), RED)], false),
         };
