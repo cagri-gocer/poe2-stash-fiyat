@@ -1583,18 +1583,23 @@ impl<'a> Worker<'a> {
         if recent || s.tabs_loaded.is_none() || s.pages.len() < 2 {
             return;
         }
-        let (mut items, mut tabs) = (0, vec![]);
+        let (mut items, mut failed, mut tabs) = (0, 0, vec![]);
         for page in &s.pages[1..] {
             let mut own = 0.0;
             for p in &page.items {
                 match s.label(&p.item) {
                     Label::Pending => return,
                     Label::Priced(x) => own += x.divine * p.item.stack as f64,
-                    _ => {}
+                    Label::Failed => failed += 1,
+                    Label::NoListing => {}
                 }
                 items += 1;
             }
             tabs.push((page.name.clone(), own));
+        }
+        // Without a connection many items have no price; that would look like a loss.
+        if failed * 20 > items {
+            return;
         }
         let divine = tabs.iter().map(|t| t.1).sum();
         let exalted = self.market.exalted_per_divine;
