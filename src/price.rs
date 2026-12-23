@@ -1,4 +1,4 @@
-//! Fiyatlama: toplu piyasa verisi (poe.ninja) + trade sitesinde ilan ortalaması.
+//! Fiyatlama: toplu piyasa verisi (poe.ninja) + trade sitesindeki ilanlar.
 
 use crate::config::Source;
 use crate::data::{self, Stats};
@@ -249,6 +249,20 @@ pub fn near_median(v: &[f64]) -> std::ops::RangeInclusive<f64> {
     let mid = v.len() / 2;
     let median = if v.len() % 2 == 1 { v[mid] } else if mid > 0 { (v[mid - 1] + v[mid]) / 2.0 } else { 0.0 };
     median * 0.4..=median * 2.5
+}
+
+/// Median after discarding listings far from it, for a single thing: a few dear ones do not pull it up.
+pub fn middle(mut v: Vec<f64>) -> Option<Price> {
+    let kept = trimmed_mean(v.clone())?;
+    let near = near_median(&v.iter().copied().filter(|x| x.is_finite() && *x > 0.0).collect::<Vec<_>>());
+    v.retain(|x| x.is_finite() && *x > 0.0 && near.contains(x));
+    if v.is_empty() {
+        return Some(kept);
+    }
+    v.sort_by(f64::total_cmp);
+    let mid = v.len() / 2;
+    let divine = if v.len() % 2 == 1 { v[mid] } else { (v[mid - 1] + v[mid]) / 2.0 };
+    Some(Price { divine, ..kept })
 }
 
 /// Mean after discarding listings far from the median (price fixing, joke prices).
@@ -523,6 +537,17 @@ mod tests {
         let q = &build_query(&a, &stats, 0.8)["query"];
         assert_eq!(q["name"], "Prism of Belief");
         assert_eq!(q["stats"][0]["filters"], json!([{"id":"explicit.s|2","value":{"min":2.0}}]));
+    }
+
+    #[test]
+    fn a_single_thing_is_worth_the_middle_of_its_listings() {
+        let of = |v: &[f64]| middle(v.to_vec()).map(|p| (p.divine, p.samples));
+        assert_eq!(of(&[24.0, 30.0, 30.0, 36.0, 46.0, 46.0, 61.0, 67.0, 91.0]), Some((46.0, 9)));
+        // Bait and jokes go first, whatever the order.
+        assert_eq!(of(&[500.0, 1.0, 0.01, 3.0, 2.0]), Some((2.0, 3)));
+        assert_eq!((of(&[2.0, 4.0]), of(&[5.0]), of(&[]), of(&[0.0, f64::NAN])), (Some((3.0, 2)), Some((5.0, 1)), None, None));
+        // Two that have nothing to do with each other.
+        assert_eq!(of(&[1.0, 100.0]), trimmed_mean(vec![1.0, 100.0]).map(|p| (p.divine, p.samples)));
     }
 
     #[test]

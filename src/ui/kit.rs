@@ -621,7 +621,7 @@ pub fn number(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>, wi
 /// `quiet`: without its box until the mouse or the keyboard comes. `hint` stands in for an empty one.
 pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>, width: f32, hint: &str, quiet: bool) -> Response {
     let id = ui.make_persistent_id(id);
-    let shown = value.map_or(String::new(), |v| if v.fract() == 0.0 { format!("{v:.0}") } else { format!("{v}").replace('.', t(",", ".")) });
+    let shown = value.map_or(String::new(), |v| crate::data::number_text(v, t(",", ".")));
     let mut t = ui.data(|d| d.get_temp::<String>(id)).unwrap_or(shown);
     let quiet = quiet && !ui.memory(|m| m.has_focus(id)) && !ui.ctx().read_response(id).is_some_and(|r| r.hovered());
     let ink = if quiet { INK2 } else { INK };
@@ -652,13 +652,13 @@ pub fn number_as(ui: &mut Ui, id: impl std::hash::Hash, value: &mut Option<f64>,
     }
     r.flags.set(response::Flags::CHANGED, false);
     // The old number stays until a new one can be read, so say that this is none.
-    let bad = !t.trim().is_empty() && !t.trim().replace(',', ".").parse::<f64>().is_ok_and(|v| v.is_finite()) && r.has_focus();
+    let bad = !t.trim().is_empty() && crate::data::typed_number(&t).is_none() && r.has_focus();
     if bad {
         ui.painter().rect_stroke(r.rect, 3.0, Stroke::new(1.5_f32, BAD), StrokeKind::Inside);
     }
     ui.data_mut(|d| d.insert_temp(r.id.with("sayı değil"), bad));
     if typed {
-        let new = t.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite());
+        let new = crate::data::typed_number(&t);
         if new != *value && (new.is_some() || t.trim().is_empty()) {
             *value = new;
             r.mark_changed();

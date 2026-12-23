@@ -62,10 +62,16 @@ fn ends(counts: &[Count], from: i64, to: i64) -> Option<(Count, Count)> {
     Some((*own.next()?, *own.next_back()?))
 }
 
-/// How the stash grew in the latest session. `worth` holds the counts of one league as local time and
-/// divine, oldest first; only those made during the session count.
+/// How the stash grew in the latest session, see [`since`].
 pub fn session(worth: &[(i64, f64)], visits: &[Visit]) -> Option<Pace> {
-    let (start, end) = (session_start(visits)?, visits.last()?.end());
+    since(worth, visits, session_start(visits)?)
+}
+
+/// How the stash grew from a moment on, for each hour played. `worth` holds the counts of one league as
+/// local time and divine, oldest first. Those from before the first known visit are left out: how long
+/// was played after them is not known.
+pub fn since(worth: &[(i64, f64)], visits: &[Visit], from: i64) -> Option<Pace> {
+    let (start, end) = (visits.first()?.at.max(from), visits.last()?.end());
     let (first, last) = ends(worth, start, end)?;
     let played = |from| spent(visits, from).iter().sum::<i64>();
     let secs = played(first.0) - played(last.0);
@@ -108,6 +114,19 @@ mod tests {
         let both = counts(&[all[3].clone(), all[4].clone(), new, next], "A");
         assert_eq!(both.iter().map(|c| c.1).collect::<Vec<_>>(), [4.0, 5.0, 5.0, 6.0]);
         assert_eq!((gain(&c, c[1].0, c[3].0), gain(&c, c[3].0, i64::MAX), counts(&all, "C")), (Some(3.0), None, vec![]));
+    }
+
+    #[test]
+    fn a_week_counts_only_the_hours_played() {
+        // Two evenings of three hours; the days between them are no play.
+        let two = [stay(100 * H, 3 * H), stay(200 * H, 3 * H)];
+        let worth = [(50 * H, 1.0), (101 * H, 10.0), (103 * H, 14.0), (201 * H, 15.0), (203 * H, 20.0)];
+        assert_eq!(since(&worth, &two, 99 * H), Some(Pace { gain: 10.0, secs: 5 * H }));
+        // Everything: not the count from before the log begins.
+        assert_eq!(since(&worth, &two, i64::MIN), since(&worth, &two, 99 * H));
+        assert_eq!(since(&worth, &two, 200 * H), session(&worth, &two));
+        assert_eq!(session(&worth, &two), Some(Pace { gain: 5.0, secs: 2 * H }));
+        assert_eq!((since(&worth, &two, 203 * H), since(&worth, &[], 0)), (None, None));
     }
 
     #[test]

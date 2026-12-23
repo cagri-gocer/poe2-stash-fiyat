@@ -261,6 +261,8 @@ pub struct Prefs {
     pub tus_fiyat: String,
     /// Alt+E looks at prices too, as in another overlay, while that one is not running.
     pub alt_e: bool,
+    /// Alt+E is ours even while PoE Overlay II is running.
+    pub alt_e_bizde: bool,
     pub tus_pencere: String,
     /// Opens the item under the cursor on poe2db.
     pub tus_wiki: String,
@@ -313,6 +315,7 @@ impl Prefs {
             oyun_tuslari: true,
             tus_fiyat: "Ctrl+D".into(),
             alt_e: true,
+            alt_e_bizde: false,
             tus_pencere: "Ctrl+Shift+D".into(),
             tus_wiki: "Ctrl+Shift+W".into(),
             tus_bul: "Ctrl+Shift+F".into(),

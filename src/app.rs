@@ -246,6 +246,11 @@ pub fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
 
+/// Whether a notice is about a price alarm, see `State::ring`.
+fn alarm_text(s: &str) -> bool {
+    s.starts_with(tr("Fiyat alarmı", "Price alarm"))
+}
+
 impl State {
     pub fn page(&self) -> &Page {
         &self.pages[self.current]
@@ -760,6 +765,11 @@ impl App {
         s.league = next;
         s.activity = Some(tr("piyasa verisi yükleniyor", "loading market prices").into());
         (s.market, s.highlight, s.pending, s.recheck) = (None, None, None, None);
+        // An alarm went off at a price of the old league, and may do so at one of the new.
+        s.message.take_if(|m| alarm_text(&m.0));
+        s.toast.take_if(|t| t.0.first().is_some_and(|l| alarm_text(l)));
+        s.prefs.alarmlar.iter_mut().for_each(|a| a.caldi = None);
+        s.prefs.save(&self.cfg);
         s.prices.clear();
         s.wanted.clear();
         // Tabs are listed by league, and so are their prices.
@@ -806,7 +816,7 @@ impl App {
         let fresh = c.rows == rows && c.options == options;
         crate::check::tidy(&rows, &mut options);
         let order = Options { sira: c.options.sira.clone(), ters: c.options.ters, ..options.clone() };
-        if !fresh && c.rows == rows && c.options == order && c.at_hand(&options.sira, options.ters) {
+        if !fresh && c.rows == rows && c.options == order && c.at_hand() {
             c.sort_here(options.sira, options.ters);
             s.version += 1;
             return true;
@@ -814,6 +824,18 @@ impl App {
         (c.rows, c.options, c.busy, c.error) = (rows, options, true, None);
         c.loading = false;
         s.job = Some(Job::Again(fresh));
+        s.version += 1;
+        self.wake.notify_all();
+        true
+    }
+
+    /// Has the site put everything it found in the order the listings at hand are shown in. A search of
+    /// its own, so only at a press; `false` when there is nothing to gain or it is busy.
+    pub fn sort_on_site(&self) -> bool {
+        let mut s = self.lock();
+        let Some(c) = s.check.as_mut().filter(|c| c.partly_sorted() && c.site_sorts()) else { return false };
+        (c.busy, c.loading) = (true, false);
+        s.job = Some(Job::Again(false));
         s.version += 1;
         self.wake.notify_all();
         true
@@ -1490,7 +1512,8 @@ impl<'a> Worker<'a> {
                 if let Some(now) = s.check.as_mut().filter(|n| n.id == c.id && !n.busy && n.link.as_ref() == Some(&link)) {
                     now.loading = false;
                     match res {
-                        Ok(()) => (now.listings, now.rest) = (c.listings, c.rest),
+                        // They may have been put in another order meanwhile.
+                        Ok(()) => now.grow(c.listings, c.rest),
                         Err(e) => now.error = Some(format!("{e:#}")),
                     }
                 }
@@ -1899,6 +1922,16 @@ mod tests {
         app.lock().check = Some(c);
         assert!(app.check_again(rows.clone(), Options { sira: crate::check::Sort::Yeni, ..o.clone() }));
         assert!(app.lock().job.is_none());
+        // Nothing more on the site: no reason to ask it for the order.
+        assert!(!app.sort_on_site() && app.lock().job.is_none());
+        app.lock().check.as_mut().unwrap().rest = vec!["a".into()];
+        assert!(app.check_again(rows.clone(), Options { sira: crate::check::Sort::Seviye, ..o.clone() }));
+        assert!(app.lock().job.is_none() && app.lock().check.as_ref().unwrap().partly_sorted());
+        assert!(app.sort_on_site() && matches!(app.lock().job, Some(Job::Again(false))));
+        // Once is enough.
+        assert!(!app.sort_on_site());
+        app.lock().job = None;
+        app.lock().check.as_mut().unwrap().busy = false;
         assert!(app.check_again(rows, Options { sira: crate::check::Sort::Yeni, fiyat: "divine".into(), ..o }));
         assert!(app.lock().job.is_some());
         std::fs::remove_dir_all(&app.cfg.dir).unwrap();
@@ -2029,6 +2062,24 @@ mod tests {
         assert!(s.ring() && s.prefs.alarmlar[0].caldi.is_some() && s.prefs.alarmlar[1].caldi.is_none());
         assert_eq!(s.toast.as_ref().unwrap().0[1], "Divine Orb: 304 exalted");
         assert!(!s.ring());
+    }
+
+    #[test]
+    fn an_alarm_belongs_to_the_league_it_rang_in() {
+        let app = test_app("alarm-lig");
+        let mut s = app.lock();
+        s.prefs.alarmlar = vec![Alarm { ad: "Divine Orb".into(), tur: "Currency".into(), ustune: true, sinir: 300.0, birim: "exalted".into(), caldi: None }];
+        s.market = Some(Arc::new(Market::sample("Divine Orb", 304.0)));
+        assert!(s.ring() && s.toast.is_some() && s.message.is_some());
+        // Another league has its own prices: the notice goes and the alarm waits again.
+        app.leave(&mut s, "B".into());
+        assert!(s.toast.is_none() && s.message.is_none() && s.prefs.alarmlar[0].caldi.is_none());
+        // Any other notice stays.
+        s.say("kaydedildi");
+        app.leave(&mut s, "C".into());
+        assert!(s.message.is_some());
+        drop(s);
+        std::fs::remove_dir_all(&app.cfg.dir).unwrap();
     }
 
     #[test]

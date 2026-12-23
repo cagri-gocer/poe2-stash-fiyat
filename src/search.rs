@@ -744,7 +744,16 @@ impl Book {
         std::fs::rename(next, file)
     }
 
+    /// The saved search that asks for the very same.
+    pub fn same(&self, search: &Search) -> Option<u64> {
+        self.saved.iter().find(|s| s.search == *search).map(|s| s.id)
+    }
+
+    /// Saves a search. One that is there already stays as it is, and its id comes back.
     pub fn add(&mut self, name: &str, folder: &str, search: Search) -> u64 {
+        if let Some(id) = self.same(&search) {
+            return id;
+        }
         self.next = self.saved.iter().map(|s| s.id).max().unwrap_or(0).max(self.next) + 1;
         self.saved.push(Saved { id: self.next, name: name.trim().into(), folder: folder.into(), search, watch: Watch::default() });
         self.next
@@ -931,7 +940,11 @@ mod tests {
     fn book() {
         let mut b = Book::default();
         assert!(b.add_folder("Build") && !b.add_folder(" Build ") && !b.add_folder(""));
-        let (x, y, z) = (b.add("x", "Build", sample()), b.add("y", "", sample()), b.add("z", "Build", sample()));
+        let of = |term: &str| Search { term: term.into(), ..sample() };
+        let (x, y, z) = (b.add("x", "Build", of("x")), b.add("y", "", of("y")), b.add("z", "Build", of("z")));
+        // The same once more is the one that is there.
+        assert_eq!((b.same(&of("y")), b.same(&of("w")), b.add("again", "Build", of("y")), b.saved.len()), (Some(y), None, y, 3));
+        assert_eq!(b.get(y).map(|s| s.name.as_str()), Some("y"));
         b.shift(z, false);
         assert_eq!(b.saved.iter().map(|s| s.id).collect::<Vec<_>>(), [z, y, x]);
         b.shift(z, false);

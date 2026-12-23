@@ -1,6 +1,6 @@
 //! Stash sayımı: birkaç eşyanın ilanlarını tek istekte okur, pahalı olmayanların hepsini okumaz.
 
-use crate::price::{trimmed_mean, Price};
+use crate::price::{middle, Price};
 
 /// Listings the site hands out for one request, whatever searches they come from.
 pub const FULL: usize = 10;
@@ -20,11 +20,12 @@ struct Job {
     wanted: Vec<usize>,
 }
 
-/// Two that stand for a list sorted by price: one a third from the bottom, one a third from the top.
+/// The middle of a list sorted by price, which is what the price goes by.
 fn picks(n: usize) -> Vec<usize> {
     match n {
         0..=2 => (0..n).collect(),
-        _ => vec![(n - 1) * 3 / 10, ((n - 1) * 7).div_ceil(10)],
+        _ if n % 2 == 1 => vec![n / 2],
+        _ => vec![n / 2 - 1, n / 2],
     }
 }
 
@@ -36,10 +37,10 @@ impl Job {
         }
         let known: Vec<f64> = self.read.iter().filter_map(|r| r.1).filter(|v| v.is_finite() && *v > 0.0).collect();
         if self.read.len() == self.ids.len() {
-            return Some(trimmed_mean(known));
+            return Some(middle(known));
         }
         let (low, high) = known.iter().fold((f64::INFINITY, 0.0f64), |a, v| (a.0.min(*v), a.1.max(*v)));
-        // One is missing, it may be worth something, or the two say different things.
+        // One is missing, it may be worth something, or the two in the middle say different things.
         if known.len() < self.read.len() || high >= DEAR || high > 4.0 * low {
             self.wanted = (0..self.ids.len()).filter(|n| !self.read.iter().any(|r| r.0 == *n)).collect();
             return None;
@@ -145,7 +146,7 @@ mod tests {
         let at = |v: f64| [0.1, 0.1, 0.1, v, 9.0];
         assert_eq!(one(&at(0.2499)).1, 2);
         let full = one(&at(0.25));
-        assert_eq!((full.0[0].map(|p| p.samples), full.1), (trimmed_mean(at(0.25).to_vec()).map(|p| p.samples), 3));
+        assert_eq!((full.0[0].map(|p| p.samples), full.1), (middle(at(0.25).to_vec()).map(|p| p.samples), 3));
         // Bait at the bottom of a dear item does not make it cheap.
         let bait = [0.003, 0.003, 0.003, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.0];
         assert_eq!(one(&bait).0[0].unwrap().divine, 2.0);
@@ -153,7 +154,7 @@ mod tests {
         assert_eq!((one(&[0.01, 0.01, 0.01, 0.0400]).1, one(&[0.01, 0.01, 0.01, 0.0401]).1), (2, 3));
         // One, two, three or none for sale.
         for l in [&[0.02][..], &[0.02, 0.03], &[5.0], &[5.0, 6.0]] {
-            assert_eq!(one(l), (vec![trimmed_mean(l.to_vec())], 2));
+            assert_eq!(one(l), (vec![middle(l.to_vec())], 2));
         }
         assert_eq!(one(&[0.02, 0.02, 0.04]).0[0].unwrap().samples, 3);
         assert_eq!(one(&[]), (vec![None], 1));
