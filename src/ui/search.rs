@@ -128,7 +128,7 @@ fn starters(ui: &mut egui::Ui, p: &mut Page) {
     chips(ui, |ui| {
         for (tr, en, kind, mods) in STARTERS {
             if btn(ui, t(tr, en)).clicked() {
-                let mut s = Search::default();
+                let mut s = p.form.anew();
                 s.options.insert("type_filters/category".into(), kind.into());
                 let known = |id: &str| p.stats.iter().find(|s| s.id == id);
                 s.groups[0].lines = mods.iter().filter_map(|(id, min)| known(id).map(|m| Line { id: m.id.clone(), text: m.text.clone(), range: [Some(*min), None], ..Line::default() })).collect();

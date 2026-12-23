@@ -209,6 +209,8 @@ pub struct Pay {
     pub pieces: u32,
     pub amount: f64,
     pub currency: String,
+    /// The message to the seller, for just these pieces.
+    pub whisper: String,
 }
 
 /// Why nothing is bought from a listing.
@@ -303,6 +305,8 @@ pub struct Listing {
     pub props: Vec<(String, String)>,
     pub mods: Vec<(String, Option<String>)>,
     pub whisper: String,
+    /// The same for stackables, with places for the numbers.
+    ask: String,
     /// The estimate rests on it, see [`Check::counted`].
     counted: bool,
 }
@@ -818,6 +822,7 @@ pub fn listing(l: &Value, market: &Market) -> Option<Listing> {
         props: it.props,
         mods: it.mods.into_iter().map(|m| (m.text, m.tier)).collect(),
         whisper: x["whisper"].as_str().unwrap_or("").into(),
+        ask: String::new(),
         counted: false,
     })
 }
@@ -857,6 +862,24 @@ fn bulk_query(want: &str, o: &Options) -> Value {
     json!({ "engine": "new", "query": { "status": { "option": status }, "have": have, "want": [want] }, "sort": { "have": "asc" } })
 }
 
+/// Where the numbers go in the whisper for a stackable.
+const GET: &str = "{get}";
+const PAID: &str = "{pay}";
+
+fn fill(ask: &str, get: f64, pay: f64) -> String {
+    ask.replace(GET, &get.to_string()).replace(PAID, &((pay * 100.0).round() / 100.0).to_string())
+}
+
+impl Listing {
+    /// The whisper for so many pieces, with what they cost; for anything but stackables it is always the same.
+    pub fn whisper_for(&self, pieces: u32) -> String {
+        if self.ask.is_empty() {
+            return self.whisper.clone();
+        }
+        fill(&self.ask, pieces as f64, self.amount * pieces as f64 / self.lot.max(1) as f64)
+    }
+}
+
 /// The offers of one listing of the exchange.
 fn offers(l: &Value, market: &Market) -> Vec<Listing> {
     let x = &l["listing"];
@@ -867,8 +890,8 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             return None;
         }
         // "{0}" and "{1}" stand for what is bought and paid, each with a "{0}" for its number.
-        let part = |v: &Value, n: f64| v["whisper"].as_str().unwrap_or("").replace("{0}", &n.to_string());
-        let whisper = x["whisper"].as_str().unwrap_or("").replace("{0}", &part(get, lot)).replace("{1}", &part(pay, amount));
+        let part = |v: &Value, to: &str| v["whisper"].as_str().unwrap_or("").replace("{0}", to);
+        let ask = x["whisper"].as_str().unwrap_or("").replace("{0}", &part(get, GET)).replace("{1}", &part(pay, PAID));
         Some(Listing {
             amount,
             currency: currency.into(),
@@ -884,7 +907,8 @@ fn offers(l: &Value, market: &Market) -> Vec<Listing> {
             corrupted: false,
             props: vec![],
             mods: vec![],
-            whisper,
+            whisper: fill(&ask, lot, amount),
+            ask,
             counted: false,
         })
     };
@@ -1113,6 +1137,7 @@ impl Check {
             props: serde_json::from_value(l["props"].clone()).unwrap_or_default(),
             mods: serde_json::from_value(l["mods"].clone()).unwrap_or_default(),
             whisper: text(&l["whisper"]),
+            ask: text(&l["ask"]),
             counted: false,
         };
         let listings: Vec<Listing> = v["ilanlar"].as_array().into_iter().flatten().map(listing).collect();
@@ -1435,7 +1460,7 @@ impl Check {
 
         let from: Vec<(usize, u32)> = cheapest.iter().filter(|n| taken[**n] > 0).map(|n| (*n, taken[*n])).collect();
         let sum = |of: &dyn Fn(usize) -> bool| from.iter().filter(|f| of(f.0)).map(|(n, p)| price(*n).unwrap_or(0.0) * *p as f64).sum::<f64>();
-        let pay = from.iter().map(|(n, p)| Pay { listing: *n, pieces: *p, amount: self.listings[*n].amount * (*p / lot(*n)) as f64, currency: self.listings[*n].currency.clone() });
+        let pay = from.iter().map(|(n, p)| Pay { listing: *n, pieces: *p, amount: self.listings[*n].amount * (*p / lot(*n)) as f64, currency: self.listings[*n].currency.clone(), whisper: self.listings[*n].whisper_for(*p) });
         // The cheapest of all is what the player sees first and would wonder about.
         let first = (0..self.listings.len()).filter(|n| price(*n).is_some()).min_by(|a, b| price(*a).unwrap_or(0.0).total_cmp(&price(*b).unwrap_or(0.0)));
         let dearest = from.last().and_then(|f| price(f.0)).unwrap_or(0.0);
@@ -2217,6 +2242,7 @@ Item Level: 80
         let p = c.plan(2330).unwrap();
         let paid: Vec<_> = p.pay.iter().map(|x| (seller(&c, x.listing), x.pieces, x.amount, x.currency.as_str())).collect();
         assert_eq!(paid, [("s3".into(), 500, 1500.0, "exalted"), ("s0".into(), 1430, 5720.0, "exalted"), ("s1".into(), 400, 10.0, "divine")]);
+        assert_eq!(p.pay[1].whisper, "@someone Hi, I'd like to buy your 1430 Regal Orb for my 5720 Exalted Orb in L");
         // More than there is at the going price.
         let p = c.plan(5000).unwrap();
         assert_eq!((p.fair, p.dear, p.there, p.buy.pieces), (2330, 2670, 38_870, 5000));
