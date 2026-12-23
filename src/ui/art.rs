@@ -143,6 +143,8 @@ impl Fitted {
 pub struct Scene {
     fitted: Option<Fitted>,
     coming: Option<((usize, usize), Receiver<Fitted>)>,
+    /// The size of the last frame: a picture is made only for one that stays.
+    asked: (usize, usize),
     texture: Option<TextureHandle>,
     now: [f32; LAMPS + 1],
     /// When each lamp was lit the first time, so they are lit one after the other.
@@ -151,6 +153,16 @@ pub struct Scene {
 }
 
 impl Scene {
+    /// The size to make the layers in now, if any. The first frame after the zoom has changed is laid out on
+    /// a screen many times too large; a picture of that size takes minutes, so it is not begun, and one on
+    /// the way for another size is given up.
+    fn needed(&mut self, size: (usize, usize)) -> Option<(usize, usize)> {
+        let stays = std::mem::replace(&mut self.asked, size) == size;
+        let have = self.fitted.as_ref().map(|f| (f.w, f.h)) == Some(size);
+        let comes = self.coming.as_ref().is_some_and(|c| c.0 == size);
+        (stays && !have && !comes).then_some(size)
+    }
+
     /// Moves the lights towards `want` and draws the picture into `r`.
     pub fn paint(&mut self, ui: &Ui, p: &Painter, r: Rect, want: &[f32; LAMPS + 1]) {
         let k = ui.ctx().pixels_per_point();
@@ -163,8 +175,10 @@ impl Scene {
                 (self.fitted, self.texture, self.coming) = (Some(f), None, None);
             }
         }
-        let have = self.fitted.as_ref().map(|f| (f.w, f.h));
-        if have != Some(size) && self.coming.is_none() {
+        if self.asked != size {
+            ui.ctx().request_repaint();
+        }
+        if let Some(size) = self.needed(size) {
             let (tx, rx) = channel();
             let ctx = ui.ctx().clone();
             std::thread::spawn(move || {
@@ -299,6 +313,18 @@ mod tests {
         for v in View::ALL.into_iter().filter(|v| !matches!(v, View::Tree | View::Settings)) {
             assert!(place(v).is_some() && head(v).is_some(), "{v:?}");
         }
+    }
+
+    #[test]
+    fn a_size_seen_for_one_frame_holds_nothing_up() {
+        let mut s = Scene::default();
+        // What egui lays out in its first frame at 150%, then the window.
+        assert_eq!((s.needed((9999, 7799)), s.needed((1300, 1014)), s.needed((1300, 1014))), (None, None, Some((1300, 1014))));
+        // One on the way is waited for, unless the window is another one by now.
+        s.coming = Some(((1300, 1014), channel().1));
+        assert_eq!((s.needed((1300, 1014)), s.needed((1100, 858)), s.needed((1100, 858))), (None, None, Some((1100, 858))));
+        (s.coming, s.fitted) = (None, Some(Fitted { w: 1100, h: 858, layers: vec![] }));
+        assert_eq!(s.needed((1100, 858)), None);
     }
 
     #[test]
