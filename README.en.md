@@ -108,7 +108,7 @@ The program speaks Turkish and English. It follows Windows at first; change it u
 - **The game's log** (`Client.txt`): for maps, deaths and trade messages.
 - **Your loot filter,** and which one is chosen.
 - **The game's window and the names of running programs:** to find where the game is, and to leave `Alt+E` to PoE Overlay II while that is running.
-- **The keyboard:** while the game is in front it catches only its own shortcuts; it does not record what you press.
+- **The keyboard:** while the game is in front it catches only its own shortcuts; it does not record what you press. It uses a Windows keyboard hook for this, which some antivirus programs may flag.
 - **The game's picture and sound:** only if you turn recording on. The videos stay on your computer.
 
 ### What it sends, and where

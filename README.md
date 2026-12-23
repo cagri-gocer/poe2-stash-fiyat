@@ -108,7 +108,7 @@ Program Türkçe ve İngilizce'dir; Windows'un dilini kendisi seçer, **Ayarlar 
 - **Oyunun günlüğünü** (`Client.txt`): haritalar, ölümler ve ticaret mesajları için.
 - **Loot filtreni** ve hangi filtrenin seçili olduğunu.
 - **Oyunun penceresini ve açık programların adlarını:** oyunun yerini bulmak ve PoE Overlay II açıksa `Alt+E`'yi ona bırakmak için.
-- **Klavyeyi:** oyun öndeyken yalnızca kendi kısayollarını yakalar; bastığın tuşları kaydetmez.
+- **Klavyeyi:** oyun öndeyken yalnızca kendi kısayollarını yakalar; bastığın tuşları kaydetmez. Bunu Windows'un klavye kancasıyla yapar; bazı antivirüsler buna uyarı verebilir.
 - **Oyunun görüntüsünü ve sesini:** yalnızca kaydı açarsan. Videolar bilgisayarında kalır.
 
 ### Ne gönderir, nereye
